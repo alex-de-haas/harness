@@ -1,6 +1,53 @@
 use super::*;
 
 #[tokio::test]
+async fn legacy_result_pin_follows_final_message_and_old_quote_still_resolves() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Plan this").await;
+    let chat = f.get(&path, "owner", StatusCode::OK).await;
+    let job = chat["queue"][0]["id"].as_str().unwrap();
+    let old = format!("{job}:result");
+    let snapshot = json!({
+        "messages":[{"id":"a","role":"assistant","text":"First"},
+                    {"id":"b","role":"assistant","text":"Last"}],
+        "result":{"messageId":"b","text":"First\n\nLast"}
+    });
+    sqlx::query("UPDATE jobs SET state='succeeded',snapshot=? WHERE id=?")
+        .bind(snapshot.to_string())
+        .bind(job)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO message_pins(job,message) VALUES(?,?)")
+        .bind(job)
+        .bind(&old)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let history = f.get(&path, "owner", StatusCode::OK).await;
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert!(messages[1]["pinned"].is_null());
+    assert_eq!(messages[2]["text"], "Last");
+    assert_eq!(messages[2]["pinned"], true);
+    f.post(
+        &format!("{path}/pin"),
+        "owner",
+        &json!({"messageId":messages[2]["id"],"pinned":false}),
+        StatusCode::OK,
+    )
+    .await;
+    let unpinned = f.get(&path, "owner", StatusCode::OK).await;
+    assert!(unpinned["messages"][2]["pinned"].is_null());
+    let body = json!({"requestId":id(),"messageId":old,
+        "connectionId":chat["chat"]["connectionId"],"model":"model","effort":"high",
+        "prompt":"Explain", "quote":"First\n\nLast"});
+    f.post(&format!("{path}/consult"), "owner", &body, StatusCode::OK)
+        .await;
+    f.app.db.close().await;
+}
+
+#[tokio::test]
 async fn pins_and_consultations_are_private_and_children_receive_only_the_selected_text() {
     let f = Fixture::new().await;
     let worker = tokio::spawn(engine::serve(f.app.clone()));

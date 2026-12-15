@@ -1,5 +1,5 @@
-//! Agent v2 may evict old messages and tool calls from its presentation
-//! snapshot. Only in that case, fill the gap up to the exact snapshot watermark.
+//! Agent v2 snapshots split messages and tools into separate arrays, and may
+//! evict earlier entries. Use one journal pass up to their common watermark.
 //! State, approvals and run ownership always come from the snapshot itself.
 use super::*;
 use std::collections::HashMap;
@@ -30,7 +30,34 @@ pub async fn restore(
     }
     let missing_messages = next["coverage"]["messages"] == "truncated";
     let missing_tools = next["coverage"]["tools"] == "truncated";
+    let mut order = timeline::Order::previous(old);
     if !missing_messages && !missing_tools {
+        // A complete snapshot can still contain two separate, interleaved
+        // arrays. Read only on new blocks, never on every text update.
+        if order.needs_events(next) {
+            let retry = old["timelineRetryAt"].as_i64().unwrap_or_default();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            if retry > now && next["stopConfirmed"] != true {
+                next["timelineRetryAt"] = json!(retry);
+            } else {
+                let from = if order.needs_events(old) {
+                    &Value::Null
+                } else {
+                    old
+                };
+                if let Ok(Some(events)) =
+                    tokio::time::timeout(Duration::from_secs(2), read(agent, job, from, next)).await
+                {
+                    for event in events {
+                        order.note(&event);
+                    }
+                }
+                if order.needs_events(next) {
+                    next["timelineRetryAt"] = json!(now + 10);
+                }
+            }
+        }
+        order.store(next);
         return Ok(());
     }
     let legacy_gap = old["historyPartial"].is_null()
@@ -66,11 +93,13 @@ pub async fn restore(
         }
         if let Ok(Some(events)) = batch {
             if rebuilt {
+                order = timeline::Order::default();
                 messages = Blocks::default();
                 tools = Blocks::default();
                 partial = false;
             }
             for event in events {
+                order.note(&event);
                 let kind = event["type"].as_str().unwrap_or_default();
                 if missing_messages && kind.starts_with("message.") {
                     messages.event(&event, "messageId", kind);
@@ -90,6 +119,7 @@ pub async fn restore(
     }
     next["historyPartial"] = json!(partial);
     next["replayAttempts"] = json!(if partial { repairs } else { 0 });
+    order.store(next);
     Ok(())
 }
 
@@ -99,20 +129,50 @@ async fn read(
     old: &Value,
     next: &Value,
 ) -> Option<Vec<Value>> {
+    let mut events = vec![];
+    walk(
+        agent,
+        job,
+        old,
+        &next["generation"],
+        Some(number(&next["lastSequence"])?),
+        |event: Value| {
+            if event["type"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("message.") || s.starts_with("tool."))
+            {
+                events.push(event);
+            }
+            std::future::ready(true)
+        },
+    )
+    .await?;
+    Some(events)
+}
+
+pub(super) async fn walk<F: Future<Output = bool> + Send>(
+    agent: &hosty_app::Agent,
+    job: &str,
+    old: &Value,
+    generation: &Value,
+    end: Option<u64>,
+    mut on_event: impl FnMut(Value) -> F,
+) -> Option<()> {
     let mut position = if old.is_null() {
         0
     } else {
         number(&old["lastSequence"])?
     };
-    let end = number(&next["lastSequence"])?;
-    if end.checked_sub(position)? > MAX_EVENTS || position >= end {
+    if let Some(end) = end
+        && (end.checked_sub(position)? > MAX_EVENTS || position >= end)
+    {
         return None;
     }
+    let start = position;
     let mut response = agent.events(job, old["cursor"].as_str()).await.ok()?;
     let mut bytes = 0;
     let mut line = Vec::new();
     let mut data = Vec::new();
-    let mut events = vec![];
     while let Some(chunk) = response.chunk().await.ok()? {
         bytes += chunk.len();
         if bytes > MAX_BYTES {
@@ -141,20 +201,15 @@ async fn read(
                 if event["schemaVersion"] != "agent-event.1"
                     || !event["source"]["agentId"].is_string()
                     || event["runId"] != job
-                    || event["generation"] != next["generation"]
-                    || number(&event["sequence"])? != position + 1
+                    || event["generation"] != *generation
+                    || number(&event["sequence"])? != position.checked_add(1)?
+                    || position - start >= MAX_EVENTS
                 {
                     return None;
                 }
                 position += 1;
-                if event["type"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("message.") || s.starts_with("tool."))
-                {
-                    events.push(event);
-                }
-                if position == end {
-                    return Some(events);
+                if !on_event(event).await || Some(position) == end {
+                    return Some(());
                 }
             }
             line.clear();
@@ -164,13 +219,13 @@ async fn read(
 }
 
 #[derive(Default)]
-struct Blocks {
+pub(super) struct Blocks {
     items: Vec<Value>,
     indices: HashMap<String, usize>,
 }
 
 impl Blocks {
-    fn new(snapshot: &Value, key: &str) -> Self {
+    pub(super) fn new(snapshot: &Value, key: &str) -> Self {
         let mut blocks = Self::default();
         for entry in snapshot[key].as_array().into_iter().flatten() {
             if let Some(id) = entry["id"].as_str() {
@@ -183,14 +238,14 @@ impl Blocks {
         }
         blocks
     }
-    fn slot(&mut self, id: &str) -> &mut Value {
+    pub(super) fn slot(&mut self, id: &str) -> &mut Value {
         let index = self.indices.entry(id.to_owned()).or_insert_with(|| {
             self.items.push(json!({"id":id}));
             self.items.len() - 1
         });
         &mut self.items[*index]
     }
-    fn event(&mut self, e: &Value, id_key: &str, kind: &str) {
+    pub(super) fn event(&mut self, e: &Value, id_key: &str, kind: &str) {
         let data = &e["data"];
         let Some(id) = data[id_key].as_str() else {
             return;

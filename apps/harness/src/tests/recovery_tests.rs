@@ -1,6 +1,12 @@
 use super::*;
 
 pub(super) async fn events(Param(job): Param<String>, uri: Uri) -> Response {
+    if job == "live" {
+        return super::live_tests::events(uri);
+    }
+    if job.starts_with("timeline-") {
+        return super::timeline_tests::events(&job, uri);
+    }
     let from_start = job == "repair" && uri.query().is_none();
     if uri.query() != Some("after=1") && !from_start {
         return StatusCode::GONE.into_response();

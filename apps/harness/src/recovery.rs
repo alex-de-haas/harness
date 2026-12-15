@@ -9,11 +9,14 @@ use axum::{
 use sqlx::Row;
 use std::collections::BTreeMap;
 
+mod live;
 mod replay;
+pub(crate) mod timeline;
 pub use replay::restore;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/api/chats/{chat}/live/{job}", get(live::stream))
         .route("/api/chats/{chat}/runs/{job}/check", post(check))
         .route("/api/chats/{chat}/runs/{job}/agents/{agent}", get(detail))
 }

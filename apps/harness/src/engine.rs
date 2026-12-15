@@ -328,14 +328,14 @@ async fn build_context(
         .fetch(&app.db);
         use futures_util::TryStreamExt;
         while let Some(row) = rows.try_next().await? {
-            let answer = api::answer(&saved(&row, "snapshot")?);
+            let snapshot = saved(&row, "snapshot")?;
             let block = if mode == "last" {
-                answer
+                api::answer(&snapshot)
             } else {
                 format!(
                     "Пользователь: {}\nАссистент: {}",
                     row.get::<&str, _>("text"),
-                    answer
+                    answer::all(&snapshot)
                 )
             };
             size += block.len() + 2;

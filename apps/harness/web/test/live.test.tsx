@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { useLiveHistory } from '../src/LiveTimeline'
+import type { History } from '../src/model'
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const start = 9007199254740992n
+const history: History = {
+  chat: { id: 'chat', title: '', updatedAt: '', status: 'running', connectionId: 'c', model: 'm', profileId: null, effort: null },
+  live: { job: 'run', sequence: String(start) },
+  messages: [{ id: 'run:one', role: 'assistant', text: 'начало', pinned: true }],
+  queue: [],
+}
+function frame(seq: number, id: string, text: string, job = 'run') {
+  const message = { id, role: id === 'run:tool' ? 'tool' : 'assistant', text, streaming: true }
+  return JSON.stringify({ job, sequence: String(start + BigInt(seq)), message }) + '\n'
+}
+
+function fixture() {
+  vi.useFakeTimers()
+  const feeds: { signal: AbortSignal; stream: ReadableStreamDefaultController<Uint8Array>; path: string }[] = []
+  vi.stubGlobal('fetch', async (path: string, { signal }: RequestInit) => {
+    const body = new ReadableStream<Uint8Array>({ start(stream) { feeds.push({ path, signal: signal!, stream }) } })
+    return new Response(body, { headers: { 'Content-Type': 'application/x-ndjson; charset=UTF-8' } })
+  })
+  const hook = renderHook(useLiveHistory, { initialProps: history })
+  return { ...hook, feeds }
+}
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it('batches split UTF-8 frames, preserves pins and first appearance, and reconciles each id independently', async () => {
+  const { feeds, result, rerender } = fixture()
+  expect(feeds[0].path).toBe('/api/chats/chat/live/run')
+  const bytes = new TextEncoder().encode(
+    frame(1, 'run:one', 'продолжение') + frame(2, 'run:two', 'текст') + frame(3, 'run:tool', 'чтение') +
+    frame(4, 'run:two', 'текст целиком') + frame(2, 'run:two', 'устарело') +
+    frame(5, 'run:other', 'чужое', 'other') + frame(6, 'other:id', 'чужое') + '{"job":')
+  const split = bytes.findIndex(b => b > 127) + 1
+  feeds[0].stream.enqueue(bytes.slice(0, split))
+  feeds[0].stream.enqueue(bytes.slice(split))
+  feeds[0].stream.close()
+  await advance(40)
+  expect(result.current).toBe(history)
+  await advance(30)
+  expect(result.current?.messages.map(m => m.text)).toEqual(['продолжение', 'текст целиком', 'чтение'])
+  expect(result.current?.messages[0]).toMatchObject({ pinned: true, streaming: true })
+  rerender({ ...history, live: { job: 'run', sequence: String(start + 1n) } })
+  expect(result.current?.messages.map(m => m.text)).toEqual(['начало', 'текст целиком', 'чтение'])
+  expect(feeds).toHaveLength(1)
+  const final = { ...history, live: undefined }
+  rerender(final)
+  expect(result.current).toBe(final)
+  await advance(1200)
+  expect(feeds).toHaveLength(1)
+})
+
+it('retains the last preview through reconnects and stops on hide, navigation and unmount', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const { feeds, result, rerender, unmount } = fixture()
+  feeds[0].stream.enqueue(new TextEncoder().encode(frame(1, 'run:one', 'new')))
+  await advance(100)
+  feeds[0].stream.error(new Error('disconnected'))
+  await advance(1100)
+  expect(feeds).toHaveLength(2)
+  expect(result.current?.messages[0].text).toBe('new')
+  hidden.mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(feeds[1].signal.aborted).toBe(true)
+  await advance(1200)
+  expect(feeds).toHaveLength(2)
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  const next = { ...history, chat: { ...history.chat, id: 'next' } }
+  rerender(next)
+  expect(result.current).toBe(next)
+  expect(feeds[2].signal.aborted).toBe(true)
+  expect(feeds[3].path).toBe('/api/chats/next/live/run')
+  rerender({ ...next, live: { job: 'followup', sequence: '1' } })
+  expect(feeds[3].signal.aborted).toBe(true)
+  expect(feeds[4].path).toBe('/api/chats/next/live/followup')
+  unmount()
+  expect(feeds[4].signal.aborted).toBe(true)
+})

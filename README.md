@@ -19,6 +19,12 @@ This repository contains the new application. The Rust client for the platform i
 - Group chats in a workspace, attach an application's repositories, review local changes and PRs, and manage test environments. The activation dialog shows the exact set of eligible apps and Core before switching. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. Hosted pull requests and remote branches remain on GitHub.
 - The pull request list reads current open PRs from Core in pages of 100. The history view adds PRs linked to retained workspaces. While visible, the page listens for Core changes and falls back to timed refreshes. The Core GitHub scheduler determines how fresh the observations are.
 
+### Reading a turn
+
+The open chat listens for live updates to the current run. Short bursts of text are displayed together, with word-by-word updates disabled for reduced motion. Refreshes, reconnects and completed turns reconcile against the saved history. The live view never starts a run or writes to the conversation.
+
+Harness orders replies and tool groups by their first provider event. On opening a previously saved chat, Harness attempts to recover missing positions in the background using the original provider and the signed-in owner's access. If that journal has expired, the saved messages and calls remain available in snapshot order. A combined result from the provider does not add another copy of the displayed answers. A handoff of the last answer includes only the final reply.
+
 ### Collaboration
 
 - Pin individual prompts and replies. The pin button in the header jumps to any saved message. Pins stay local to the chat and are never added to an agent's prompt.

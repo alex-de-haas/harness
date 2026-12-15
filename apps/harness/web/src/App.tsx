@@ -7,7 +7,7 @@ import { route } from './model'
 import type { Chat, Connection, History, Profile } from './model'
 import { Button, IconButton, Loading, Logo, Modal, Retry, cn } from './ui'
 import { Sidebar, type ChatAction } from './Sidebar'
-import { Timeline } from './Timeline'
+import { LiveTimeline } from './LiveTimeline'
 import { Composer, draftKey } from './Composer'
 import { useShellReadiness } from './shell'
 import { ManageArea, stopChat, type AreaAction, type AreaControls } from './WorkspaceActions'
@@ -192,7 +192,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
             {missing ? chats.error ? <Retry error={chats.error} refresh={chats.refresh} /> : !chats.data ? <Loading /> :
               <Retry error={new Error('Рабочая область недоступна.')} refresh={chats.refresh} /> :
               waiting ? !error && <Loading /> : <>
-                <Timeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh}
+                <LiveTimeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh}
                   select={followLink} inspect={inspect} />
                 {area?.completed || area?.deleteRequestId ?
                   <div className="column mb-3 flex items-center justify-between gap-2 rounded-xl border bg-panel p-3 text-muted">
