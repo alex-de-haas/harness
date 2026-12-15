@@ -1,0 +1,6 @@
+[workspace]
+members = ["apps/harness"]
+resolver = "2"
+[profile.release]
+strip = true
+lto = "thin"

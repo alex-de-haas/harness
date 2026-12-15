@@ -1,0 +1,364 @@
+use super::*;
+use auth::Actor;
+use sqlx::{Row, sqlite::SqliteRow};
+use std::collections::HashSet;
+
+// One scheduler per database. Jobs remain durable across restarts. A new process
+// only reconciles them after receiving a revalidated user grant.
+pub async fn serve(app: App) {
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut busy = HashSet::new();
+    loop {
+        while let Some(task) = tasks.try_join_next() {
+            if let Ok(chat) = task {
+                busy.remove(&chat);
+            }
+        }
+        let users = app.credentials.lock().await.clone();
+        for (user, token) in users {
+            let Ok(rows)=sqlx::query_scalar::<_,String>("SELECT c.id FROM chats c JOIN jobs j ON c.id=j.chat
+              WHERE c.owner=? AND (j.state IN ('starting','running','stopping') OR (j.state='queued' AND c.paused=0))
+              GROUP BY c.id HAVING MIN(j.retry_at)<=unixepoch() ORDER BY MIN(j.seq)")
+                .bind(&user).fetch_all(&app.db).await else {continue};
+            if rows.is_empty() {
+                continue;
+            }
+            let actor = match auth::verify(&app, &token).await {
+                Ok((actor, _)) if actor.user == user => actor,
+                Err(Problem(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _)) => {
+                    let mut tokens = app.credentials.lock().await;
+                    if tokens.get(&user) == Some(&token) {
+                        tokens.remove(&user);
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            for chat in rows {
+                if busy.contains(&chat) {
+                    continue;
+                }
+                let Ok(Some(row)) = claim(&app, &actor, &chat).await else {
+                    continue;
+                };
+                busy.insert(chat.clone());
+                let (app, actor) = (app.clone(), actor.clone());
+                tasks.spawn(async move {
+                    let job: String = row.get("id");
+                    if let Err(problem) = advance(&app, &actor, &row).await {
+                        let _ = defer(&app, &job, problem).await;
+                    }
+                    chat
+                });
+            }
+        }
+        tokio::select! { _=tokio::time::sleep(Duration::from_millis(1100))=>{}, _=app.wake.notified()=>{} }
+    }
+}
+
+async fn claim(app: &App, actor: &Actor, chat: &str) -> Result<Option<SqliteRow>> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(row)=sqlx::query("SELECT j.*,c.paused,c.selection AS current_selection,c.session_id AS current_session,
+        c.binding AS current_binding FROM jobs j JOIN chats c ON c.id=j.chat
+        WHERE j.chat=? AND c.owner=? AND j.state IN ('queued','starting','running','stopping') ORDER BY j.seq LIMIT 1")
+        .bind(chat).bind(&actor.user).fetch_optional(&mut *tx).await? else{return Ok(None)};
+    if row.get::<i64, _>("retry_at") > time::OffsetDateTime::now_utc().unix_timestamp() {
+        return Ok(None);
+    }
+    if row.get::<&str, _>("state") == "queued" {
+        if row.get::<bool, _>("paused") {
+            return Ok(None);
+        }
+        let full:bool=sqlx::query_scalar("SELECT COUNT(*)>=COALESCE((SELECT max_runs FROM settings WHERE owner=?),4)
+          FROM jobs j JOIN chats c ON c.id=j.chat WHERE c.owner=? AND j.state IN ('starting','running','stopping')")
+          .bind(&actor.user).bind(&actor.user).fetch_one(&mut *tx).await?;
+        let job = row.get::<&str, _>("id");
+        if full {
+            sqlx::query("UPDATE jobs SET reason='Достигнут лимит одновременных запусков',retry_at=unixepoch()+2 WHERE id=?")
+                .bind(job).execute(&mut *tx).await?;
+            tx.commit().await?;
+            return Ok(None);
+        }
+        sqlx::query("UPDATE jobs SET state='starting' WHERE id=?")
+            .bind(job)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Some(row))
+}
+
+fn saved(row: &SqliteRow, column: &str) -> Result<Value> {
+    row.get::<Option<&str>, _>(column)
+        .map(read_json)
+        .unwrap_or(Ok(Value::Null))
+}
+async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
+    let job = row.get::<&str, _>("id");
+    let chat = row.get::<&str, _>("chat");
+    let status = row.get::<&str, _>("state");
+    let selection = saved(row, "selection")?;
+    let mut binding = saved(row, "binding")?;
+    let mut sid = row
+        .get::<Option<String>, _>("session_id")
+        .unwrap_or_default();
+    let mut body = saved(row, "session_body")?;
+    let mut command = saved(row, "command")?;
+    if status == "stopping" && command.is_null() {
+        return finish_stopped(app, job).await;
+    }
+    if binding.is_null() {
+        let reuse = selection == saved(row, "current_selection")?
+            && !saved(row, "current_binding")?.is_null();
+        if reuse {
+            binding = saved(row, "current_binding")?;
+            sid = row.get("current_session");
+        } else {
+            binding = providers::resolve(app, actor, &selection).await?;
+            sid = id();
+            body = json!({"configuration":{"connection":binding["connection"]}});
+        }
+        let result = sqlx::query(
+            "UPDATE jobs SET binding=?,session_id=?,session_body=? WHERE id=? AND state='starting'",
+        )
+        .bind(binding.to_string())
+        .bind(&sid)
+        .bind(body.to_string())
+        .bind(job)
+        .execute(&app.db)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Ok(());
+        }
+    }
+    let agent = app.core.agent(&actor.token, &binding["provider"])?;
+    if status == "stopping" {
+        let mut stop = saved(row, "stop_body")?;
+        if stop.is_null() {
+            stop = json!({"requestId":row.get::<&str, _>("stop_id")});
+            if row.get::<Option<String>, _>("snapshot").is_none() {
+                stop["fenceIfNotAdmitted"] =
+                    json!({"sessionId":sid,"startDigest":providers::fingerprint(&command)});
+            }
+            sqlx::query("UPDATE jobs SET stop_body=? WHERE id=? AND state='stopping'")
+                .bind(stop.to_string())
+                .bind(job)
+                .execute(&app.db)
+                .await?;
+        }
+        agent.cancel(job, &stop).await?;
+    }
+    let snapshot = if matches!(status, "running" | "stopping") {
+        agent.run(job).await?
+    } else {
+        if command.is_null() {
+            let session = if !body.is_null() {
+                agent.create_session(&sid, &body).await?
+            } else {
+                agent.session(&sid).await?
+            };
+            let continuation = match session["nativeState"].as_str() {
+                Some("not_created") => "start",
+                Some("available") => {
+                    if !agent.capabilities().await?["capabilities"]
+                        .as_array()
+                        .is_some_and(|c| c.iter().any(|v| v == "session.resume"))
+                    {
+                        return Err(conflict(
+                            "Провайдер не поддерживает продолжение этой сессии",
+                        ));
+                    }
+                    "resume"
+                }
+                _ => return Err(conflict("Нативная сессия недоступна")),
+            };
+            if session["ref"]["id"] != sid
+                || !session["revision"].is_string()
+                || !session["configurationRevision"].is_string()
+            {
+                return Err(providers::unavailable());
+            }
+            command = json!({"expectedSessionRevision":session["revision"],"configurationRevision":session["configurationRevision"],
+                "continuation":continuation,"input":{"text":row.get::<&str,_>("text")},
+                "selection":{"model":selection["model"],"reasoningEffort":selection["effort"]}});
+            let mode = if selection == saved(row, "current_selection")? {
+                "none"
+            } else {
+                row.get("context")
+            };
+            let context = build_context(app, actor, chat, &selection, mode).await?;
+            if !context.is_empty() {
+                command["context"] = Value::Array(context)
+            }
+            if sqlx::query("UPDATE jobs SET command=? WHERE id=? AND state='starting'")
+                .bind(command.to_string())
+                .bind(job)
+                .execute(&app.db)
+                .await?
+                .rows_affected()
+                == 0
+            {
+                return Ok(());
+            }
+        }
+        match agent.start_run(&sid, job, &command).await {
+            Ok(data) => data,
+            Err(e) if matches!(e.code(), "provider_busy" | "session_busy") => {
+                let reason = if e.code() == "provider_busy" {
+                    "Все слоты провайдера заняты"
+                } else {
+                    "Провайдер завершает предыдущий запуск"
+                };
+                sqlx::query("UPDATE jobs SET state='queued',retry_at=unixepoch()+4,reason=? WHERE id=? AND state='starting'")
+                    .bind(reason).bind(job).execute(&app.db).await?;
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    if snapshot["ref"]["id"] != job || snapshot["sessionId"] != sid {
+        return Err(providers::unavailable());
+    }
+    save(app, job, chat, &sid, &binding, &selection, &snapshot).await
+}
+
+async fn build_context(
+    app: &App,
+    actor: &Actor,
+    chat: &str,
+    selection: &Value,
+    mode: &str,
+) -> Result<Vec<Value>> {
+    let mut blocks = vec![];
+    let common = sqlx::query_scalar::<_, String>("SELECT instructions FROM settings WHERE owner=?")
+        .bind(&actor.user)
+        .fetch_optional(&app.db)
+        .await?;
+    if let Some(instructions) = common.filter(|v| !v.trim().is_empty()) {
+        blocks.push(json!({"id":"general","text":instructions}));
+    }
+    if let Some(profile) = selection["profileId"].as_str() {
+        let raw =
+            sqlx::query_scalar::<_, String>("SELECT data FROM profiles WHERE owner=? AND id=?")
+                .bind(&actor.user)
+                .bind(profile)
+                .fetch_optional(&app.db)
+                .await?
+                .ok_or_else(|| conflict("Профиль удалён. Выберите исполнителя."))?;
+        let p = read_json(&raw)?;
+        if let Some(instructions) = p["instructions"].as_str().filter(|s| !s.trim().is_empty()) {
+            blocks.push(json!({"id":"profile","text":instructions}));
+        }
+    }
+    if mode != "none" {
+        let mut history = vec![];
+        let mut size = 0;
+        let mut rows = sqlx::query(
+            "SELECT text,snapshot FROM jobs WHERE chat=? AND state='succeeded' ORDER BY seq DESC",
+        )
+        .bind(chat)
+        .fetch(&app.db);
+        use futures_util::TryStreamExt;
+        while let Some(row) = rows.try_next().await? {
+            let answer = api::answer(&saved(&row, "snapshot")?);
+            let block = if mode == "last" {
+                answer
+            } else {
+                format!(
+                    "Пользователь: {}\nАссистент: {}",
+                    row.get::<&str, _>("text"),
+                    answer
+                )
+            };
+            size += block.len() + 2;
+            if size > 240_000 {
+                return Err(conflict(
+                    "История слишком велика для переноса. Выберите последнее сообщение.",
+                ));
+            }
+            if !block.trim().is_empty() {
+                history.push(block)
+            }
+            if mode == "last" {
+                break;
+            }
+        }
+        history.reverse();
+        if !history.is_empty() {
+            blocks.push(json!({"id":"conversation","text":history.join("\n\n")}))
+        }
+    }
+    Ok(blocks)
+}
+async fn save(
+    app: &App,
+    job: &str,
+    chat: &str,
+    sid: &str,
+    binding: &Value,
+    selection: &Value,
+    snapshot: &Value,
+) -> Result<()> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let current = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
+        .bind(job)
+        .fetch_one(&mut *tx)
+        .await?;
+    let state = match snapshot["state"].as_str() {
+        Some(s @ ("succeeded" | "cancelled" | "failed")) if snapshot["stopConfirmed"] == true => s,
+        _ if current == "stopping" => "stopping",
+        _ => "running",
+    };
+    let pending = snapshot["pending"].as_array().map_or(0, Vec::len) as i64;
+    let mut compact = snapshot.clone();
+    if let Some(tools) = compact["tools"].as_array_mut() {
+        for tool in tools {
+            *tool = json!({"id":tool["id"],"name":tool["name"],"state":tool["state"],
+                "durationMs":tool["command"]["durationMs"].as_u64().or_else(||tool["durationMs"].as_u64())});
+        }
+    }
+    let data = compact.to_string();
+    let changed=sqlx::query("UPDATE jobs SET snapshot=?,state=?,retry_at=0,pending=? WHERE id=? AND (snapshot IS NOT ? OR state!=? OR retry_at>0)")
+        .bind(&data).bind(state).bind(pending).bind(job).bind(&data).bind(state).execute(&mut *tx).await?;
+    if changed.rows_affected() > 0 {
+        let problem = (state == "failed").then_some("Провайдер завершил запуск с ошибкой");
+        sqlx::query("UPDATE chats SET updated=?,session_id=?,binding=?,selection=?,problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END WHERE id=?")
+            .bind(now()).bind(sid).bind(binding.to_string()).bind(selection.to_string()).bind(problem)
+            .bind(matches!(state,"failed"|"cancelled")).bind(chat).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+async fn finish_stopped(app: &App, job: &str) -> Result<()> {
+    sqlx::query("UPDATE jobs SET state='cancelled' WHERE id=? AND state='stopping'")
+        .bind(job)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+async fn defer(app: &App, job: &str, problem: Problem) -> Result<()> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let status = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
+        .bind(job)
+        .fetch_one(&mut *tx)
+        .await?;
+    // Unknown delivery must retain the exact run identity and its slot. Only
+    // an explicit admission refusal before the first snapshot is conclusive.
+    let rejected =
+        status == "starting" && matches!(problem.0.as_u16(), 400 | 404 | 409 | 413 | 422);
+    if rejected {
+        sqlx::query("UPDATE jobs SET state='failed' WHERE id=?")
+            .bind(job)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE jobs SET retry_at=unixepoch()+5 WHERE id=?")
+            .bind(job)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE chats SET problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END,updated=? WHERE id=(SELECT chat FROM jobs WHERE id=?)")
+        .bind(problem.1).bind(rejected).bind(now()).bind(job).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}

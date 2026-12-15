@@ -1,0 +1,161 @@
+import { expect, test } from '@playwright/test'
+
+const target = { model: 'one', effort: 'medium', connectionId: 'conn', profileId: null }
+const models = [
+  { id: 'one', name: 'Model One', efforts: ['medium', 'high'] },
+  { id: 'two', name: 'Model Two', efforts: [] },
+]
+const catalog = [
+  { id: 'unavailable', provider: 'Offline', name: 'Legacy', ready: false, models: [], reason: 'Нет связи' },
+  { id: 'conn', provider: 'Agent', name: 'Основной', ready: true, models },
+]
+
+async function mock(page) {
+  const calls = []
+  const chat = { ...target, id: 'c1', title: 'Проверка кэша', status: 'running', pendingCount: 1 }
+  const history = {
+    chat,
+    messages: [
+      { id: 'm1', role: 'user', text: 'Как растёт память на длинных историях?' },
+      { id: 'm2', role: 'tool', text: 'read_file', durationMs: 120 },
+      { id: 'm3', role: 'assistant', text: 'Подготовил выборку из **50 разговоров**. Сравниваю потребление памяти.' },
+    ],
+    queue: [{ id: 'j1', ...target, reason: 'Достигнут лимит одновременных запусков', text: 'Проверь нагрузку' }],
+    pending: [{ id: 'd1', title: 'Разрешить действие?', revision: '9007199254740993', kind: 'approval' }],
+  }
+  const profiles = []
+  const responses = {
+    'auth/me': { active: true, userId: 'u1', appId: 'haas.harness', hostRole: 'host.admin' },
+    chats: { chats: [chat] },
+    'chats/c1': history,
+    connections: { connections: catalog },
+    profiles: { profiles },
+    settings: { maxRuns: 4, instructions: '' },
+  }
+  await page.route('**/api/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.slice(5)
+    if (req.method() === 'GET') return route.fulfill({ json: responses[path] })
+    const body = req.postDataJSON()
+    const key = req.method() + ' ' + path
+    calls.push({ key, body, marker: req.headers()['x-harness-request'] })
+    if (key === 'POST chats/c1/stop') { chat.status = 'interrupted'; chat.paused = true }
+    if (key === 'POST chats/c1/respond') history.pending = []
+    if (key === 'DELETE chats/c1/queue/j1') history.queue = []
+    if (key === 'DELETE chats/c1') responses.chats.chats = []
+    if (key === 'PATCH chats/c1') chat.title = body.title
+    if (key === 'POST profiles') profiles.push({ ...body, id: 'p' })
+    if (key === 'DELETE profiles/p') profiles.length = 0
+    return route.fulfill({ json: { id: 'c1', ok: true } })
+  })
+  return calls
+}
+
+const btn = (page, name) => page.getByRole('button', { name, exact: true })
+const input = page => page.getByRole('textbox', { name: 'Сообщение' })
+
+test('assistant keeps draft unsent, sends once on Enter, stays compact', async ({ page }) => {
+  const calls = await mock(page)
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('/assistant#draft=' + encodeURIComponent('Первый вопрос'))
+  await expect(input(page)).toHaveValue('Первый вопрос')
+  await expect(btn(page, 'Открыть меню')).toBeVisible()
+  await expect(btn(page, 'Без профиля')).toBeVisible()
+  await input(page).press('End')
+  await input(page).press('Shift+Enter')
+  await input(page).press('Control+Enter')
+  expect(calls).toHaveLength(0)
+  await input(page).press('Enter')
+  await expect(page.getByText('Агент работает')).toBeVisible()
+  expect(calls).toEqual([{ key: 'POST chats', marker: '1', body: { ...target, text: 'Первый вопрос\n', requestId: expect.any(String) } }])
+  await expect(page.getByText('Достигнут лимит одновременных запусков')).toBeVisible()
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+  await page.screenshot({path: 'test-results/mobile.png'})
+})
+
+test('running chat, switch, decision, stop, cancel', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/?chat=c1')
+  await expect(page.getByText('Агент работает')).toBeVisible()
+  await page.screenshot({path: 'test-results/desktop.png'})
+  await page.getByText('Вызовы инструментов', {exact:false}).click()
+  await expect(page.getByText('read_file')).toBeVisible()
+  await btn(page, 'Разрешить').click()
+  await expect(btn(page, 'Разрешить')).toHaveCount(0)
+  expect(calls[0].body).toMatchObject({ decisionId: 'd1', decisionRevision: '9007199254740993', response: { kind: 'approval', decision: 'allow' } })
+  await btn(page, 'Agent · Основной · Model One · medium').click()
+  await page.getByLabel('Модель').selectOption('two')
+  await btn(page, 'Применить').click()
+  await page.getByLabel('Новый исполнитель').selectOption('last')
+  await input(page).fill('Проверь ещё раз')
+  await btn(page, 'Отправить').click()
+  await expect.poll(() => calls[1]?.body).toMatchObject({ ...target, model: 'two', effort: null, context: 'last', text: 'Проверь ещё раз' })
+  await btn(page, 'Остановить агента').click()
+  await expect(btn(page, 'Продолжить')).toBeVisible()
+  await btn(page, 'Отменить сообщение 1').click()
+  await expect(btn(page, 'Продолжить')).toHaveCount(0)
+  expect(calls.at(-1)).toMatchObject({ key: 'DELETE chats/c1/queue/j1', marker: '1' })
+})
+
+test('profile is opt-in and removable', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/')
+  await btn(page, 'Настройки').click()
+  await btn(page, 'Создать').click()
+  await page.getByLabel('Название профиля').fill('Архитектор')
+  await page.getByRole('checkbox').check()
+  await btn(page, 'Сохранить').click()
+  await page.getByText('Архитектор').click()
+  await btn(page, 'Удалить').click()
+  expect(calls[0].body).toEqual({ connectionId: 'conn', name: 'Архитектор', instructions: '', mcpLaunch: true, model: 'one', effort: 'medium' })
+  await btn(page, 'Удалить').click()
+  await expect(page.getByText('Архитектор')).toHaveCount(0)
+  await expect.poll(() => calls.at(-1)?.key).toBe('DELETE profiles/p')
+})
+
+test('rename and delete a running chat from its context menu', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/?chat=c1')
+  await page.getByRole('navigation').getByText('Проверка кэша').click({ button: 'right' })
+  await page.getByRole('menuitem', {name:'Переименовать'}).click()
+  await page.getByLabel('Название', {exact:true}).fill('Тест')
+  await btn(page, 'Сохранить').click()
+  await page.getByRole('navigation').getByText('Тест').click({ button: 'right' })
+  await page.getByRole('menuitem', {name:'Удалить'}).click()
+  expect(calls).toHaveLength(1)
+  await btn(page, 'Остановить и удалить').click()
+  await expect(page.getByText('Чем помочь?')).toBeVisible()
+  expect(calls.map(c => c.key)).toEqual(['PATCH chats/c1','POST chats/c1/stop','DELETE chats/c1'])
+})
+
+test('Core intent signs in through a cross-origin popup bound to the app', async ({page, context, baseURL}) => {
+  await mock(page)
+  let loggedIn = false
+  let challenge
+  const origin = 'http://127.0.0.1:5258'
+  await page.route('**/api/auth/me', route => loggedIn ? route.fallback() : route.fulfill({ status: 401, json: {} }))
+  await page.route('**/api/config', route => route.fulfill({ json: { appId: 'haas.harness', coreOrigin: origin, protocol: 2 } }))
+  await context.route(origin + '/api/apps/haas.harness/sign-in-intent', route => {
+    const form = route.request().postDataJSON()
+    expect(route.request().headers().origin).toBe(baseURL)
+    expect(form.responseMode).toBe('web_message')
+    expect(form.codeChallengeMethod).toBe('S256')
+    expect(form.state).toMatch(/^[a-f0-9]{64}$/)
+    challenge = form.codeChallenge
+    const message = { type: 'hosty:app-auth-code', state: form.state, code: 'grant' }
+    return route.fulfill({ contentType: 'text/html', body:
+      '<script>opener.postMessage(' + JSON.stringify(message) + ', "' + baseURL + '"); window.close()</script>' })
+  })
+  await page.route('**/api/auth/exchange', async route => {
+    const {createHash} = await import('node:crypto')
+    const body = route.request().postDataJSON()
+    expect(body.code).toBe('grant')
+    expect(createHash('sha256').update(body.codeVerifier).digest('base64url')).toBe(challenge)
+    loggedIn = true
+    await route.fulfill({ json: { accessToken: 'test-only' } })
+  })
+  await page.goto('/')
+  await btn(page, 'Войти через Core').click()
+  await expect(btn(page, 'Без профиля')).toBeVisible()
+})

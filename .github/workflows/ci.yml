@@ -1,0 +1,64 @@
+name: Harness CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked --workspace
+
+  web:
+    name: React
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/harness/web
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+
+  container:
+    name: Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker build --tag harness:ci .
+      - name: Smoke test
+        run: |
+          set -eu
+          docker run -d --name harness-ci -p 127.0.0.1:8080:8080 \
+            -e HOSTY_APP_ID=haas.harness -e HOSTY_APP_SERVICE_TOKEN=ci-only \
+            -e HOSTY_CORE_ORIGIN=http://127.0.0.1:1 -e HOSTY_CORE_PUBLIC_ORIGIN=http://127.0.0.1:1 harness:ci
+          trap 'docker logs harness-ci; docker rm -f harness-ci' EXIT
+          curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:8080/health
+          docker exec harness-ci /usr/local/bin/haas-harness healthcheck
+          curl -fsS http://127.0.0.1:8080/assistant | grep -q '<!doctype html>' -i
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/chats)" = 401
