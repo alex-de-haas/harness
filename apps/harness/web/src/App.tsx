@@ -9,6 +9,7 @@ import { Sidebar, type ChatAction } from './Sidebar'
 import { Timeline } from './Timeline'
 import { Composer, draftKey } from './Composer'
 import { Preferences } from './Settings'
+import { useShellReadiness } from './shell'
 
 function ManageChat({ action, close, done }: {
   action: ChatAction; close: () => void; done: (deleted?: string) => void
@@ -108,6 +109,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   }
   const error = history.error || connections.error || profiles.error
   const waiting = view.chat ? !history.data : !connections.data || !profiles.data
+  useShellReadiness(user, waiting ? null : view.chat, view.compact)
 
   return <div className="flex h-dvh overflow-hidden">
     <Sidebar chats={list} error={chats.error} refresh={chats.refresh} current={view.chat} manage={manage}
