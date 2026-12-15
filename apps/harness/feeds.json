@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "app-feeds.0.1",
+  "appId": "haas.harness",
+  "feeds": [
+    {
+      "id": "preview",
+      "manifestRef": "https://raw.githubusercontent.com/alex-de-haas/harness/preview/apps/harness/manifest.json",
+      "default": true
+    }
+  ]
+}
