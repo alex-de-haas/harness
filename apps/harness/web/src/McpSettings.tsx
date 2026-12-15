@@ -15,7 +15,7 @@ type Tool = { name: string; description?: string; definition: string; group: str
 type Target = {
   id: string; name: string; offered: boolean; identity: string; denied: string[]; ready: boolean; tools?: Tool[]; permissionsUnknown?: boolean
 }
-type Provider = { name: string; core?: boolean; apps?: boolean }
+type Provider = { name: string; core?: boolean; apps?: boolean; workflow?: boolean }
 type Catalog = Settings & { directory: string; providers: Provider[]; targets: Target[] }
 type Row = Tool & { effective: Mode; rule?: Rule; stale: boolean; denied: boolean }
 const modes = ['run', 'ask', 'disabled'] as const
@@ -122,7 +122,8 @@ function Editor({ catalog, refresh }: { catalog: Catalog; refresh: () => void })
   const pick = catalog.providers[provider]
   const sources = catalog.targets.map(target => {
     const access = getAccess(policy, target.id)
-    const capable = (target.id === 'hosty:core' ? pick?.core : pick?.apps) === true
+    const capable = (target.id === 'harness:delegation' ? pick?.workflow :
+      target.id === 'hosty:core' ? pick?.core : pick?.apps) === true
     return { target, access, status: targetStatus(target, capable), items: rows(target, access, policy.default, capable) }
   })
   const all = sources.flatMap(source => source.items)

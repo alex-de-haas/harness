@@ -1,5 +1,53 @@
 use super::*;
 
+#[test]
+fn delegation_is_opt_in_and_materializes_inherited_ask_on_every_tool() {
+    let target = workflow_catalog("test");
+    let mut policy = Policy::default();
+    assert!(workflow_selection(&policy, "test").is_none());
+    policy.targets.insert(
+        WORKFLOW.into(),
+        Access {
+            enabled: true,
+            identity: target["identity"].as_str().unwrap().into(),
+            rules: BTreeMap::new(),
+        },
+    );
+    assert!(workflow_selection(&policy, "other").is_none());
+    let selection = workflow_selection(&policy, "test").unwrap();
+    for tool in &DELEGATION {
+        assert_eq!(selection["policy"]["tools"][tool.0], json!({"mode":"ask"}));
+    }
+    let access = policy.targets.get_mut(WORKFLOW).unwrap();
+    access.rules.insert(
+        "subagent_profiles".into(),
+        Rule {
+            mode: Mode::Run,
+            definition: "0".repeat(64),
+        },
+    );
+    access.rules.insert(
+        "subagent_spawn".into(),
+        Rule {
+            mode: Mode::Disabled,
+            definition: "0".repeat(64),
+        },
+    );
+    policy.default = Mode::Run;
+    let update = workflow_selection(&policy, "test").unwrap();
+    assert_eq!(
+        update["tools"],
+        json!(["subagent_profiles", "subagent_status"])
+    );
+    let rules = &update["policy"]["tools"];
+    assert!(rules["subagent_spawn"].is_null());
+    assert_eq!(rules["subagent_profiles"], json!({"mode":"ask"}));
+    assert_eq!(
+        rules["subagent_status"],
+        json!({"mode":"run","definition":DELEGATION[2].2})
+    );
+}
+
 fn target() -> Value {
     json!({"id":"notes","installationId":"v1","offered":true,"deniedTools":["revoked"],
         "interfaces":[{"key":"default","readiness":"ready","url":"https://notes.invalid"}]})

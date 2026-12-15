@@ -245,7 +245,7 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(unavailable)
 }
 
-fn provider_ref(p: &Value) -> Result<Value> {
+pub(crate) fn provider_ref(p: &Value) -> Result<Value> {
     let mut reference = json!({"appId":field(p,"appId")?, "installationId":field(p,"installationId")?,
         "key":field(p,"key")?});
     if !p["implementationId"].is_null() {
@@ -254,7 +254,7 @@ fn provider_ref(p: &Value) -> Result<Value> {
     Ok(reference)
 }
 
-fn endpoint(base: &str, path: &str) -> Result<String> {
+pub(crate) fn endpoint(base: &str, path: &str) -> Result<String> {
     let mut url = Url::parse(base).map_err(|_| unavailable())?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
@@ -274,7 +274,7 @@ fn endpoint(base: &str, path: &str) -> Result<String> {
     Ok(format!("{}{path}", url.as_str().trim_end_matches('/')))
 }
 
-fn client(seconds: u64) -> Result<Client> {
+pub(crate) fn client(seconds: u64) -> Result<Client> {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -283,7 +283,7 @@ fn client(seconds: u64) -> Result<Client> {
         .map_err(|_| unavailable())
 }
 
-async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     if !response.status().is_success() {
         return Err(match response.status().as_u16() {
             400 | 403 | 404 | 409 | 413 | 415 | 422 => Problem(

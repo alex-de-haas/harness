@@ -8,8 +8,11 @@ use axum::{
 };
 use tower::ServiceExt;
 mod area_tests;
+mod diagnostics_tests;
 mod input_tests;
+mod link_tests;
 mod output_tests;
+mod recovery_tests;
 mod tool_tests;
 
 // Only Core and the provider are doubles. The Harness router, SDK, worker and
@@ -269,6 +272,7 @@ fn agent_routes(log: SharedLog) -> Router {
         }))
         .route("/sessions/{id}/runs/{run}", put(start_run))
         .route("/runs/{id}", get(read_run))
+        .route("/runs/{id}/events", get(recovery_tests::events))
         .route("/runs/{id}/outputs/{key}", get(output_tests::download))
         .route("/runs/{id}/outputs/{key}/ack", put(output_tests::receipt))
         .route("/runs/{id}/stop", put(stop_run))

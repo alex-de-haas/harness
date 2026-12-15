@@ -47,7 +47,7 @@ it.each([{ runId: 'r2' }, { generation: 'g2' }])('discards stale form state when
   const chat: Chat = {
     id: 'c', title: 'Chat', status: 'running', updatedAt: '', connectionId: 'conn', profileId: null, model: 'm', effort: null,
   }
-  const timeline = (item: Decision) => <Timeline path="chats/c" refresh={() => {}}
+  const timeline = (item: Decision) => <Timeline path="chats/c" refresh={() => {}} select={() => {}} inspect={() => {}}
     history={{ chat, messages: [], queue: [], pending: [item] }} catalog={{ profiles: [], connections: [] }} />
   const view = render(timeline(question))
   fireEvent.click(screen.getByText('Вариант'))

@@ -9,6 +9,8 @@ export type Catalog = { connections: Connection[]; profiles: Profile[] }
 export type Settings = { instructions: string; maxRuns: number }
 export type Chat = Selection & {
   id: string
+  parentId?: string | null
+  linkKind?: 'consult' | 'delegate' | null
   workspaceId?: string
   title: string
   status: 'idle' | 'running' | 'queued' | 'error' | 'interrupted'
@@ -28,7 +30,10 @@ export type RunOutput = {
 }
 export type Message = {
   id: string
-  role: 'user' | 'assistant' | 'tool' | 'system' | 'output'
+  pinned?: boolean
+  role: 'user' | 'assistant' | 'tool' | 'system' | 'output' | 'native'
+  agents?: import('./NativeAgents').AgentSummary[]
+  job?: string
   text: string
   files?: { id: string; name: string; sizeBytes: number; mediaType: string }[]
   output?: RunOutput
@@ -59,6 +64,9 @@ export type Decision = {
 }
 export type History = {
   chat: Chat
+  recovery?: { job: string; interrupted: boolean; stopping: boolean }
+  metrics?: import('./Diagnostics').Metrics | null
+  links?: import('./Links').Related[]
   messages: Message[]
   queue: Queued[]
   pending?: Decision[]

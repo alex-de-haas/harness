@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { ChevronRight, FolderGit2, MessageSquare, PanelLeft, PanelRight, Trash2 } from 'lucide-react'
+import { ChartNoAxesColumn, ChevronRight, FolderGit2, MessageSquare, PanelLeft, PanelRight, Trash2 } from 'lucide-react'
+import { Pins } from './Links'
 import { api, forget, HttpError, login, read, save } from './api'
 import { useAction, useData } from './data'
 import { route } from './model'
@@ -15,6 +16,7 @@ import { workspacePath, type Workspace } from './workspaces'
 const Preferences = lazy(async () => ({ default: (await import('./Settings')).Preferences }))
 const WorkspacePanel = lazy(async () => ({ default: (await import('./WorkspacePanel')).WorkspacePanel }))
 const PullRequests = lazy(async () => ({ default: (await import('./PullRequests')).PullRequests }))
+const Diagnostics = lazy(async () => ({ default: (await import('./Diagnostics')).Diagnostics }))
 
 function ManageChat({ action, close, done }: {
   action: ChatAction; close: () => void; done: (deleted?: string) => void
@@ -70,6 +72,7 @@ function initialView() {
     area: !current.chat && /^[\w-]+$/.test(workspace) ? workspace : '',
     panel: url.searchParams.get('panel') === 'area',
     pulls: !current.draft && url.searchParams.get('screen') === 'pulls',
+    diagnostics: !current.draft && !!(current.chat || workspace) && url.searchParams.get('screen') === 'diagnostics',
   }
 }
 
@@ -99,16 +102,22 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   const current = useRef(view)
   current.current = view
 
-  function select(chat: string, area = '', panel = false) {
+  function select(chat: string, area = '', panel = false, draft = '') {
     showDrawer(false)
     configure(false)
-    setView(previous => ({ ...previous, chat, area, panel, pulls: false, draft: '' }))
+    setView(previous => ({ ...previous, chat, area, panel, pulls: false, diagnostics: false, draft }))
+  }
+  const inspect = () => setView(old => ({ ...old, diagnostics: true, pulls: false }))
+  const followLink = (chat: string, draft = '') => {
+    chats.refresh()
+    select(chat, '', false, draft)
   }
 
   useEffect(() => {
     const url = new URL(location.href)
     const params = {
-      chat: view.chat, workspace: view.chat ? '' : view.area, panel: view.panel ? 'area' : '', screen: view.pulls ? 'pulls' : '',
+      chat: view.chat, workspace: view.chat ? '' : view.area, panel: view.panel ? 'area' : '',
+      screen: view.pulls ? 'pulls' : view.diagnostics ? 'diagnostics' : '',
     }
     for (const [key, value] of Object.entries(params)) {
       if (value) url.searchParams.set(key, value)
@@ -137,7 +146,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   const refresh = (newId?: string) => {
     chats.refresh()
     const latest = current.current
-    if (latest.chat !== view.chat || latest.area !== view.area || latest.pulls) return
+    if (latest.chat !== view.chat || latest.area !== view.area || latest.pulls || latest.diagnostics) return
     if (newId) select(newId, areaId, latest.panel)
     else history.refresh()
   }
@@ -149,15 +158,15 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   return <div className="flex h-dvh overflow-hidden">
     <Sidebar chats={list} error={chats.error} refresh={chats.refresh} current={view.chat} manage={manage}
       areas={areas} controls={controls} currentArea={areaId} pulls={view.pulls} openCount={openCount}
-      showPulls={() => { showDrawer(false); setView(old => ({ ...old, pulls: true })) }}
+      showPulls={() => { showDrawer(false); setView(old => ({ ...old, pulls: true, diagnostics: false })) }}
       mobile={mobile} open={open} close={() => mobile ? showDrawer(false) : collapse(true)}
       select={select} settings={openSettings} logout={logout} dark={dark} toggle={toggle} />
     <main className="flex min-w-0 flex-1 flex-col">
       <header className="bar gap-3 border-b px-4 sm:px-6">
         {!open && <IconButton title="Открыть меню" onClick={() => mobile ? showDrawer(true) : collapse(false)}><PanelLeft /></IconButton>}
-        {view.pulls ? <>
-          <h1 className="min-w-0 flex-1 truncate text-base font-semibold">Pull requests</h1>
-          <Button size="sm" variant="ghost" onClick={() => setView(old => ({ ...old, pulls: false }))}>
+        {view.pulls || view.diagnostics ? <>
+          <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{view.pulls ? 'Pull requests' : 'Диагностика'}</h1>
+          <Button size="sm" variant="ghost" onClick={() => setView(old => ({ ...old, pulls: false, diagnostics: false }))}>
             <MessageSquare />Вернуться в чат
           </Button>
         </> : <>
@@ -166,11 +175,15 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
             {history.data?.chat.title || active?.title || (view.chat ? 'Чат' : 'Новый чат')}
           </h1>
+          {(view.chat || area) && <IconButton title="Диагностика" onClick={inspect}><ChartNoAxesColumn /></IconButton>}
+          {history.data && <Pins key={view.chat} history={history.data} refresh={refresh} />}
           {area && <IconButton title="Рабочая область" aria-expanded={view.panel} onClick={togglePanel}
             className={cn(view.panel && 'bg-selected text-active')}><PanelRight /></IconButton>}
         </>}
       </header>
-      {view.pulls ? <Suspense fallback={<Loading />}>
+      {view.diagnostics ? <Suspense fallback={<Loading />}>
+        <Diagnostics key={view.chat || areaId} chatId={view.chat || undefined} workspaceId={areaId || undefined} onChat={followLink} />
+      </Suspense> : view.pulls ? <Suspense fallback={<Loading />}>
         <PullRequests areas={areas} open={controls.open} onCount={setOpenCount} />
       </Suspense> :
         <div className="flex min-h-0 flex-1">
@@ -179,7 +192,8 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
             {missing ? chats.error ? <Retry error={chats.error} refresh={chats.refresh} /> : !chats.data ? <Loading /> :
               <Retry error={new Error('Рабочая область недоступна.')} refresh={chats.refresh} /> :
               waiting ? !error && <Loading /> : <>
-                <Timeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh} />
+                <Timeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh}
+                  select={followLink} inspect={inspect} />
                 {area?.completed || area?.deleteRequestId ?
                   <div className="column mb-3 flex items-center justify-between gap-2 rounded-xl border bg-panel p-3 text-muted">
                     {area.deleteRequestId ? 'Область удаляется' : 'Область завершена'}
@@ -189,7 +203,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
                     </Button>
                   </div> :
                   <Composer key={'composer-' + view.chat} user={user} workspaceId={areaId || undefined}
-                    catalog={catalog} incoming={view.draft}
+                    catalog={catalog} incoming={view.draft} inspect={inspect}
                     consume={() => setView(current => ({ ...current, draft: '' }))}
                     refreshCatalog={() => { profiles.refresh(); connections.refresh() }}
                     history={history.data} openSettings={openSettings} completed={refresh} />}

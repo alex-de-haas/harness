@@ -9,10 +9,12 @@ import { Picker, Transfer } from './Selection'
 import { AttachedFiles, mentions, useInputMenu } from './InputMenu'
 import type { Attachment } from './InputMenu'
 import { Dictation } from './Voice'
+import { UsageIndicator } from './Usage'
 import './composer.css'
 
 // Undefined text follows Shell's draft. An explicit empty string is a local edit.
 type Draft = {
+  fresh?: boolean
   text?: string; selected?: Selection; mode: ContextMode; requestId: string; submittedMode?: ContextMode
   appIds?: string[]; files?: Attachment[]
 }
@@ -62,6 +64,7 @@ function Queue({ history, catalog, action, busy }: {
 }
 
 type Props = {
+  inspect: () => void
   user: string; history?: History; catalog: Catalog; incoming: string; workspaceId?: string
   refreshCatalog: () => void; openSettings: () => void; consume: () => void
   completed: (newId?: string) => void
@@ -72,7 +75,7 @@ export function Composer(props: Props) {
   return <Editor key={key} storageKey={key} {...props} />
 }
 
-function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, storageKey: key }: Props & { storageKey: string }) {
+function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key }: Props & { storageKey: string }) {
   const chat = history?.chat
   const [draft, setDraft] = useState(() => loadDraft(key, incoming))
   const shell = history?.draft
@@ -97,7 +100,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   useEffect(() => {
     if (incoming) consume()
   }, [incoming, consume])
-  const keepDraft = !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
+  const keepDraft = !!draft.fresh || !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
   useEffect(() => {
     save(key, keepDraft ? JSON.stringify(draft) : null)
   }, [key, draft, keepDraft])
@@ -117,7 +120,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
     menu.close()
     void run(async () => {
       // Preserve the exact target and id on retries after a lost response.
-      const context = draft.submittedMode ?? (switching ? draft.mode : 'none')
+      const context = draft.submittedMode ?? (switching || draft.fresh ? draft.mode : 'none')
       setDraft({ ...draft, text, selected, appIds, submittedMode: context })
       const response = await api<{ id: string }>(chat ? path + '/messages' : path, 'POST', {
         ...choice(selected), requestId: draft.requestId,
@@ -126,6 +129,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
         ...(appIds.length ? { appIds } : {}),
         ...(!chat && workspaceId ? { workspaceId } : {}),
         ...(chat ? { context } : {}),
+        ...(chat && draft.fresh ? { freshSession: true } : {}),
       })
       const stored = read(key)
       if (stored && JSON.parse(stored).requestId === draft.requestId) save(key, null)
@@ -137,7 +141,11 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   return <div className="column composer">
     {shell && draft.text === undefined && <p className="px-1 pb-2 text-sm text-muted">Черновик из приложения. Проверьте текст перед отправкой.</p>}
     {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} />}
-    {switching && <Transfer mode={draft.mode} change={mode => modify({ mode })} />}
+    {(switching || draft.fresh) && <div className="flex items-start gap-1">
+      <Transfer fresh={draft.fresh} mode={draft.mode} change={mode => modify({ mode })} />
+      {draft.fresh && <IconButton title="Отменить новый контекст" disabled={locked} size="xs"
+        onClick={() => modify({ fresh: false, mode: 'none' })}><X /></IconButton>}
+    </div>}
     {!valid && <div className="mb-1 flex items-center justify-between gap-2 text-sm text-caution">
       <span>{connection?.reason || (!catalog.connections.length ? 'Нет подключений. Настройте провайдера.' :
         'Выберите доступную модель или профиль.')}</span>
@@ -175,10 +183,20 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
         </div>
       </div>
     </div>
-    <div role="status" className="flex min-h-7 items-center gap-1.5 px-1 text-xs text-muted">
-      {running && <><Activity className="live text-active" />Агент работает</>}
+    <div className="flex min-h-7 flex-wrap items-center gap-1.5 px-1 text-xs text-muted">
+      <span role="status" className="flex items-center gap-1.5">
+      {running && (chat.error || history?.recovery ? 'Проверяем состояние' : <><Activity className="live text-active" />Агент работает</>)}
       {chat?.status === 'queued' && <><Clock3 />В очереди</>}
       {chat?.status === 'interrupted' && 'Работа остановлена'}
+      </span>
+      {history && chat && <>
+        {history.messages.length > 0 && !draft.fresh && !switching && <button className="hover:text-ink disabled:opacity-50"
+          title="Следующее сообщение начнёт новую сессию провайдера. История чата сохранится."
+          disabled={locked} onClick={() => modify({ fresh: true, mode: 'last' })}>Новый контекст</button>}
+        <button className="ml-auto empty:hidden hover:text-ink" onClick={inspect}>
+          <UsageIndicator chatId={chat.id} metrics={history.metrics} connectionId={chat.connectionId} />
+        </button>
+      </>}
     </div>
   </div>
 }
