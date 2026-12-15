@@ -69,6 +69,23 @@ fn core_routes(provider: String) -> Router {
                 )
             }),
         )
+        .route("/api/internal/apps/haas.harness/app-directory",get(async |headers:HeaderMap| {
+            assert!(!headers.contains_key("x-hosty-user-token"));
+            Json(json!({"apps":[{"id":"shell"}]}))
+        }))
+        .route("/api/internal/apps/haas.harness/provider/introspect",post(async |headers:HeaderMap,Json(body):Json<Value>| {
+            assert!(!headers.contains_key("x-hosty-user-token"));
+            assert_eq!(body["kind"],"assistant");
+            assert_eq!(body["key"],"default");
+            let (user,role,installation)=match body["token"].as_str(){
+                Some("shell")=>("alice","host.admin","current"),
+                Some("new-shell")=>("alice","host.admin","replacement"),
+                Some("shell-bob")=>("bob","host.admin","current"),
+                Some("shell-user")=>("guest","host.user","current"),
+                _=>return StatusCode::UNAUTHORIZED.into_response()
+            };
+            Json(json!({"kind":"assistant","key":"default","callerAppId":"shell","callerInstallation":installation,"userId":user,"hostRole":role})).into_response()
+        }))
         .layer(from_fn(async |req: Request<Body>, next: Next| {
             assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer service");
             next.run(req).await
@@ -352,6 +369,77 @@ impl Fixture {
         let _ = worker.await;
         self.app.db.close().await;
     }
+}
+
+#[tokio::test]
+async fn shell_handoff_is_private_and_requires_manual_submit() {
+    let f = Fixture::new().await;
+    let route = "/api/assistant/v1/handoffs";
+    let ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+    let request = Uuid::from_u128(((ms as u128) << 80) | (7 << 76) | (2 << 62));
+    let draft = json!({"requestId":request, "prompt":"Check settings", "appIds":["shell"]});
+    f.post(route, "owner", &draft, StatusCode::UNAUTHORIZED)
+        .await;
+    f.post(route, "shell-user", &draft, StatusCode::FORBIDDEN)
+        .await;
+    f.post(
+        route,
+        "shell",
+        &json!({"requestId":request,"prompt":"Check","appIds":["removed"]}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let received = f.post(route, "shell", &draft, StatusCode::CREATED).await;
+    assert_eq!(
+        received,
+        f.post(route, "shell", &draft, StatusCode::OK).await
+    );
+    let key = received["handoffId"].as_str().unwrap();
+    let handoff = format!("{route}/{key}");
+    let finalize = format!("{handoff}/finalize");
+    let body = json!({"attachmentIds":[]});
+    for token in ["new-shell", "shell-bob"] {
+        f.get(&handoff, token, StatusCode::NOT_FOUND).await;
+        f.post(&finalize, token, &body, StatusCode::NOT_FOUND).await;
+    }
+    let chat = format!("/api/chats/{key}");
+    f.get(&chat, "owner", StatusCode::NOT_FOUND).await;
+    let result = f.post(&finalize, "shell", &body, StatusCode::OK).await;
+    assert_eq!(result["result"]["disposition"], "draft");
+    assert_eq!(
+        result["result"]["open"]["path"],
+        format!("/assistant?chat={key}")
+    );
+    assert_eq!(
+        result,
+        f.post(&finalize, "shell", &body, StatusCode::OK).await
+    );
+    f.get(&chat, "other", StatusCode::NOT_FOUND).await;
+    let messages = format!("{chat}/messages");
+    f.post(
+        &messages,
+        "owner",
+        &json!({"text":"No target","requestId":id()}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let snapshot = f.get(&chat, "owner", StatusCode::OK).await;
+    assert_eq!(
+        snapshot["draft"],
+        json!({"prompt":"Check settings","appIds":["shell"]})
+    );
+    assert_eq!(snapshot["queue"], json!([]));
+    assert_eq!(snapshot["messages"], json!([]));
+    let catalog = f.get("/api/connections", "owner", StatusCode::OK).await;
+    let submit = json!({"requestId":id(),"connectionId":catalog["connections"][0]["id"],"model":"model","effort":"high","text":"Edited"});
+    f.post(&messages, "owner", &submit, StatusCode::OK).await;
+    f.post(&messages, "owner", &submit, StatusCode::OK).await;
+    f.post(&finalize, "shell", &body, StatusCode::OK).await;
+    let sent = f.get(&chat, "owner", StatusCode::OK).await;
+    assert!(sent.get("draft").is_none());
+    assert_eq!(sent["chat"]["model"], "model");
+    assert_eq!(sent["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["queue"][0]["text"], "Edited");
 }
 
 #[tokio::test]

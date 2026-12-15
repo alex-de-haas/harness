@@ -1,6 +1,8 @@
 mod api;
+mod assistant;
 mod auth;
 mod engine;
+mod invocation;
 mod providers;
 
 use axum::{
@@ -121,6 +123,9 @@ async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&db)
         .await?;
+    sqlx::raw_sql(include_str!("assistant.sql"))
+        .execute(&db)
+        .await?;
     Ok(db)
 }
 fn router(app: App, dist: PathBuf) -> Router {
@@ -132,6 +137,7 @@ fn router(app: App, dist: PathBuf) -> Router {
         .route("/api/auth/exchange", post(auth::exchange))
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/logout", post(auth::logout))
+        .merge(assistant::routes())
         .merge(api::routes(app.clone()))
         .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(SetResponseHeaderLayer::overriding(
@@ -200,6 +206,15 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "127.0.0.1"
     };
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
+    let maintenance = app.db.clone();
+    tokio::spawn(async move {
+        loop {
+            if assistant::sweep(&maintenance).await.is_err() {
+                eprintln!("Could not expire assistant handoffs");
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
     tokio::spawn(engine::serve(app.clone()));
     axum::serve(listener, router(app, dist)).await?;
     Ok(())

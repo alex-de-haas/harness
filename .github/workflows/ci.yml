@@ -60,9 +60,16 @@ jobs:
             -e HOSTY_APP_ID=haas.harness -e HOSTY_APP_SERVICE_TOKEN=ci-only \
             -e HOSTY_CORE_ORIGIN=http://127.0.0.1:1 -e HOSTY_CORE_PUBLIC_ORIGIN=http://127.0.0.1:1 harness:ci
           trap 'docker logs harness-ci; docker rm -f harness-ci' EXIT
-          curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:8080/health
-          docker exec harness-ci /usr/local/bin/haas-harness healthcheck
+          # Docker can accept and reset a connection before the service binds.
+          # Only retry this idempotent readiness probe, with a bounded delay.
+          wait_ready() {
+            curl --retry 12 --retry-all-errors --retry-delay 1 --max-time 3 -fsS http://127.0.0.1:8080/health
+            docker exec harness-ci /usr/local/bin/haas-harness healthcheck
+          }
+          wait_ready
           test -s "$RUNNER_TEMP/conversations/harness.sqlite3"
           test "$(stat -c %u "$RUNNER_TEMP/conversations/harness.sqlite3")" = "$(id -u)"
+          docker restart --timeout 2 harness-ci
+          wait_ready
           curl -fsS http://127.0.0.1:8080/assistant | grep -q '<!doctype html>' -i
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/chats)" = 401

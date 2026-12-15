@@ -88,6 +88,47 @@ test('assistant keeps draft unsent, sends once on Enter, stays compact', async (
   await page.screenshot({path: 'test-results/mobile.png'})
 })
 
+test('Shell draft is editable, local to its chat, and sent only on request', async ({ page }) => {
+  const calls = await mock(page)
+  const chat = { id: 'shell', title: 'Вопрос из Shell', status: 'idle', connectionId: '', model: '', profileId: null, effort: null }
+  const history = { chat, messages: [], queue: [], draft: { appIds: ['one.app', 'another.app'], prompt: 'Проверить настройки' } }
+  await page.route('**/api/chats/shell', route => route.fulfill({ json: history }))
+  await page.route('**/api/chats/shell/messages', async route => {
+    Object.assign(chat, target)
+    delete history.draft
+    await route.fallback()
+  })
+
+  await page.goto('/assistant?chat=shell')
+  await expect(input(page)).toHaveValue('@one.app\n@another.app\nПроверить настройки')
+  await expect(btn(page, 'Без профиля')).toBeVisible()
+  await expect(btn(page, 'Отправить')).toBeEnabled()
+  await expect(page.getByText('Новый исполнитель')).toHaveCount(0)
+  await input(page).fill('@one.app\nМой текст')
+  const poll = page.waitForResponse('**/api/chats/shell')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await poll
+  await expect(input(page)).toHaveValue('@one.app\nМой текст')
+  await page.goto('/assistant?chat=c1')
+  await expect(input(page)).toHaveValue('')
+  await page.goto('/assistant?chat=shell')
+  await expect(input(page)).toHaveValue('@one.app\nМой текст')
+  await input(page).clear()
+  await page.reload()
+  await expect(input(page)).toHaveValue('')
+  await expect(btn(page, 'Отправить')).toBeDisabled()
+  expect(calls).toHaveLength(0)
+
+  await input(page).fill('Только этот текст')
+  await btn(page, 'Отправить').click()
+  await expect(input(page)).toHaveValue('')
+  await page.reload()
+  await expect(input(page)).toHaveValue('')
+  expect(calls).toEqual([{ key: 'POST chats/shell/messages', marker: '1', body: {
+    ...target, text: 'Только этот текст', context: 'none', requestId: expect.any(String),
+  } }])
+})
+
 test('running chat, switch, decision, stop, cancel', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/?chat=c1')

@@ -7,13 +7,14 @@ import type { Catalog, ContextMode, History, Queued, Selection } from './model'
 import { Badge, Button, IconButton } from './ui'
 import { Picker, Transfer } from './Selection'
 
-type Draft = { text: string; selected?: Selection; mode: ContextMode; requestId: string; submittedMode?: ContextMode }
+// Undefined text follows Shell's draft. An explicit empty string is a local edit.
+type Draft = { text?: string; selected?: Selection; mode: ContextMode; requestId: string; submittedMode?: ContextMode }
 export const draftKey = (user: string, chat: string) => 'draft:' + encodeURIComponent(user) + ':' + chat
 
 function loadDraft(key: string, incoming: string): Draft {
   let previous: Draft | undefined
   try { previous = JSON.parse(read(key) || 'null') } catch { /* Discard malformed storage. */ }
-  if (previous && !incoming) return previous
+  if (!incoming) return previous ?? { mode: 'none', requestId: requestId() }
   const text = [previous?.text, incoming].filter(Boolean).join('\n\n')
   return { text, mode: 'none', requestId: requestId() }
 }
@@ -36,7 +37,8 @@ function Queue({ history, catalog, action, busy }: {
     {expanded && <ol className="divide-y">
       {queue.map((item: Queued, index) => {
         const { label, profile } = settingsOf(catalog, item)
-        const switching = different(item, queue[index - 1] ?? chat)
+        const prior = queue[index - 1] ?? chat
+        const switching = !!prior.connectionId && different(item, prior)
         return <li key={item.id} className="flex items-center gap-2 py-1.5 pl-2">
           <span className="text-xs text-muted">{index + 1}</span>
           <div className="min-w-0 flex-1">
@@ -62,7 +64,9 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
   const chat = history?.chat
   const key = draftKey(user, chat?.id ?? '')
   const [draft, setDraft] = useState(() => loadDraft(key, incoming))
-  const previous = history?.queue.at(-1) ?? chat
+  const shell = history?.draft
+  const text = draft.text ?? (shell ? [...shell.appIds.map(id => '@' + id), shell.prompt].join('\n') : '')
+  const previous = history?.queue.at(-1) ?? (chat?.connectionId || chat?.model ? chat : undefined)
   const selected = draft.selected ?? (previous ? choice(previous) : initialTarget(catalog.connections))
   const switching = !!previous && different(selected, previous)
   const { connection, valid } = settingsOf(catalog, selected)
@@ -70,21 +74,24 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
   const { run, busy } = useAction()
   const path = chat ? 'chats/' + encodeURIComponent(chat.id) : 'chats'
   const running = chat?.status === 'running'
-  const canSend = draft.text.trim().length > 0 && valid && !busy
+  const canSend = text.trim().length > 0 && valid && !busy
   const modify = (changes: Partial<Draft>) => {
     setDraft(current => ({ ...current, ...changes, submittedMode: undefined, requestId: requestId() }))
   }
   useEffect(() => {
     if (incoming) consume()
   }, [incoming, consume])
+  const keepDraft = !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
   useEffect(() => {
-    save(key, draft.text || draft.selected ? JSON.stringify(draft) : null)
+    save(key, keepDraft ? JSON.stringify(draft) : null)
+  }, [key, draft, keepDraft])
+  useEffect(() => {
     const field = textArea.current
     if (field) {
       field.style.height = 'auto'
       field.style.height = field.scrollHeight + 'px'
     }
-  }, [key, draft])
+  }, [text])
   const action = (suffix: string, method: string) => run(async () => {
     await api(path + '/' + suffix, method)
     completed()
@@ -94,9 +101,9 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
     void run(async () => {
       // Preserve the exact target and id on retries after a lost response.
       const context = draft.submittedMode ?? (switching ? draft.mode : 'none')
-      setDraft({ ...draft, selected, submittedMode: context })
+      setDraft({ ...draft, text, selected, submittedMode: context })
       const response = await api<{ id: string }>(chat ? path + '/messages' : path, 'POST', {
-        ...choice(selected), text: draft.text, requestId: draft.requestId,
+        ...choice(selected), text, requestId: draft.requestId,
         ...(chat ? { context } : {}),
       })
       const stored = read(key)
@@ -107,6 +114,7 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
     })
   }
   return <div className="column composer">
+    {shell && draft.text === undefined && <p className="px-1 pb-2 text-sm text-muted">Черновик из приложения. Проверьте текст перед отправкой.</p>}
     {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} />}
     {switching && <Transfer mode={draft.mode} change={mode => modify({ mode })} />}
     {!valid && <div className="mb-1 flex items-center justify-between gap-2 text-sm text-caution">
@@ -116,7 +124,7 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
     </div>}
     <div className="editor">
       <textarea ref={textArea} rows={2} placeholder="Напишите сообщение…" aria-label="Сообщение"
-        value={draft.text} readOnly={busy} onChange={event => modify({ text: event.target.value })}
+        value={text} readOnly={busy} onChange={event => modify({ text: event.target.value })}
         onKeyDown={event => { if (isSend(event)) { event.preventDefault(); send() } }} />
       <div className="flex items-center gap-1">
         <div className="target">
