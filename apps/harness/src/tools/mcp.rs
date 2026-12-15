@@ -1,0 +1,453 @@
+use super::*;
+use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod tests;
+
+const CORE: &str = "hosty:core";
+const REFRESH: &str = "Список инструментов или правила изменились. Обновите настройки.";
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Ask,
+    Run,
+    Disabled,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Rule {
+    mode: Mode,
+    // Agent v2 requires a SHA-256 of the reviewed tool definition for automatic execution.
+    definition: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Access {
+    enabled: bool,
+    identity: String,
+    rules: BTreeMap<String, Rule>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Policy {
+    default: Mode,
+    targets: BTreeMap<String, Access>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Edit {
+    revision: String,
+    policy: Policy,
+}
+
+async fn read(app: &App, owner: &str) -> Result<(String, Policy)> {
+    let saved: Option<(String, String)> =
+        sqlx::query_as("SELECT revision,policy FROM mcp_settings WHERE owner=?")
+            .bind(owner)
+            .fetch_optional(&app.db)
+            .await?;
+    if let Some((revision, data)) = saved {
+        return Ok((revision, serde_json::from_str(&data).map_err(|_| bad())?));
+    }
+    Ok(Default::default())
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 200 && !name.chars().any(char::is_control)
+}
+
+async fn write(db: &SqlitePool, owner: &str, edit: Edit) -> Result<String> {
+    let policy = edit.policy;
+    if policy.default == Mode::Disabled
+        || policy.targets.len() > 200
+        || policy
+            .targets
+            .values()
+            .filter(|target| target.enabled)
+            .count()
+            > 16
+        || policy.targets.iter().any(|(name, target)| {
+            !valid_name(name)
+                || !digest(&target.identity)
+                || target.rules.len() > 512
+                || target
+                    .rules
+                    .iter()
+                    .any(|(key, rule)| !valid_name(key) || !digest(&rule.definition))
+        })
+    {
+        return Err(bad());
+    }
+    let data = serde_json::to_string(&policy).map_err(|_| bad())?;
+    let revision = id();
+    // Never let an old tab silently undo exceptions added by another editor.
+    let result = if edit.revision.is_empty() {
+        sqlx::query("INSERT INTO mcp_settings(owner,revision,policy) VALUES(?,?,?) ON CONFLICT(owner) DO NOTHING")
+            .bind(owner).bind(&revision).bind(data).execute(db).await?
+    } else {
+        sqlx::query("UPDATE mcp_settings SET revision=?,policy=? WHERE owner=? AND revision=?")
+            .bind(&revision)
+            .bind(data)
+            .bind(owner)
+            .bind(edit.revision)
+            .execute(db)
+            .await?
+    };
+    if result.rows_affected() != 1 {
+        return Err(conflict(REFRESH));
+    }
+    Ok(revision)
+}
+
+pub(super) async fn save(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Json(edit): Json<Edit>,
+) -> Reply {
+    let revision = write(&app.db, &actor.user, edit).await?;
+    Ok(Json(json!({"revision":revision})))
+}
+
+async fn directory(app: &App) -> Result<Value> {
+    let snapshot = app
+        .bridge
+        .service(Method::GET, "/app-directory", None)
+        .await?;
+    let agents = snapshot["agents"].clone();
+    if !agents["revision"].is_string() || !agents["targets"].is_array() {
+        return Err(providers::unavailable());
+    }
+    Ok(agents)
+}
+
+fn ready(target: &Value) -> Option<&Value> {
+    target["interfaces"]
+        .as_array()?
+        .iter()
+        .filter(|item| {
+            item["key"].is_string() && item["readiness"] == "ready" && item["url"].is_string()
+        })
+        .min_by_key(|item| item["key"] != "default")
+}
+
+fn identity(target: &Value) -> String {
+    providers::fingerprint(&json!([
+        target["id"],
+        target["installationId"],
+        target["installedAt"],
+        ready(target).map(|i| &i["key"])
+    ]))
+}
+
+fn supports(capabilities: &Value, id: &str) -> bool {
+    let needs = if id == CORE { "mcp.core" } else { "mcp.apps" };
+    capabilities["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|cap| cap == needs))
+}
+
+fn selection(agents: &Value, capabilities: &Value, policy: &Policy) -> Vec<Value> {
+    let mut entries = Vec::new();
+    for target in agents["targets"].as_array().into_iter().flatten() {
+        let Some(id) = target["id"].as_str() else {
+            continue;
+        };
+        let Some(access) = policy.targets.get(id) else {
+            continue;
+        };
+        let Some(interface) = ready(target) else {
+            continue;
+        };
+        if !access.enabled
+            || target["offered"] != true
+            || !supports(capabilities, id)
+            || access.identity != identity(target)
+        {
+            continue;
+        }
+        let reference = if id == CORE {
+            json!({"kind":"core"})
+        } else {
+            if !target["installationId"].is_string() {
+                continue;
+            }
+            json!({"kind":"app","appId":id,"installationId":target["installationId"],"key":interface["key"]})
+        };
+        let mut rules = serde_json::Map::new();
+        for (name, rule) in &access.rules {
+            // A Core denial always wins, even over a locally reviewed 'run' rule.
+            if target["deniedTools"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|n| n == name))
+            {
+                continue;
+            }
+            let mut item = json!({"mode":rule.mode});
+            if rule.mode == Mode::Run {
+                item["definition"] = json!(rule.definition);
+            }
+            rules.insert(name.clone(), item);
+        }
+        entries.push(json!({"target":reference,"policy":{"default":policy.default,"tools":rules}}));
+    }
+    entries
+}
+
+pub async fn attach_mcp(
+    app: &App,
+    actor: &Actor,
+    binding: &Value,
+    command: &mut Value,
+) -> Result<()> {
+    // Read the user's current settings at dispatch time, including on an existing session.
+    // The full catalogs are only needed by the settings editor, never in the run hot path.
+    let (_, policy) = read(app, &actor.user).await?;
+    if !policy.targets.values().any(|access| access.enabled) {
+        return Ok(());
+    }
+    let agent = app.core.agent(&actor.token, &binding["provider"])?;
+    let (agents, capabilities) = tokio::try_join!(directory(app), async {
+        Ok::<_, Problem>(agent.capabilities().await?)
+    })?;
+    let targets = selection(&agents, &capabilities, &policy);
+    if !targets.is_empty() {
+        command["mcp"] = json!({"targets":targets});
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct WireCatalog {
+    tools: Vec<Box<RawValue>>,
+}
+
+// Core can escape non-ASCII characters, the agent hashes JSON.stringify(tool).
+// Preserve key order and normalize the string escapes and insignificant spaces.
+fn definition(raw: &str) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut bytes = raw.bytes().enumerate();
+    while let Some((start, byte)) = bytes.next() {
+        if byte == b'"' {
+            loop {
+                let (end, current) = bytes.next().ok_or_else(bad)?;
+                match current {
+                    b'\\' => {
+                        bytes.next();
+                    }
+                    b'"' => {
+                        let s: String =
+                            serde_json::from_str(&raw[start..=end]).map_err(|_| bad())?;
+                        hash.update(json!(s).to_string().as_bytes());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else if !byte.is_ascii_whitespace() {
+            hash.update([byte]);
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn parse_catalog(data: &str) -> Result<Vec<Value>> {
+    let catalog: WireCatalog = serde_json::from_str(data).map_err(|_| providers::unavailable())?;
+    let mut seen = HashSet::new();
+    let mut tools = Vec::new();
+    for raw in catalog.tools {
+        let tool = read_json(raw.get())?;
+        let name = tool["name"]
+            .as_str()
+            .filter(|s| valid_name(s))
+            .ok_or_else(bad)?;
+        if !seen.insert(name.to_owned()) {
+            return Err(bad());
+        }
+        let definition = definition(raw.get())?;
+        let metadata = &tool["_meta"]["io.hosty/core-tool"];
+        let feature = &metadata["feature"];
+        let group = feature["title"]
+            .as_str()
+            .or(feature["id"].as_str())
+            .or_else(|| name.split_once('_').map(|pair| pair.0))
+            .unwrap_or("Другие");
+        tools.push(
+            json!({"name":name,"description":tool["description"].as_str(),"group":group,
+            "definition":definition,"permission":metadata["authority"]["appPermission"].as_str()}),
+        );
+    }
+    Ok(tools)
+}
+
+fn apply_permissions(view: &mut Value, permissions: &Value) {
+    // Core's tools/list includes operations that an assistant cannot call. Core checks
+    // these grants on tools/call, independently of target approval and agent settings.
+    let granted = permissions["granted"].as_array();
+    if granted.is_none() {
+        view["permissionsUnknown"] = json!(true);
+    }
+    if let Some(tools) = view["tools"].as_array_mut() {
+        for tool in tools {
+            if !tool["permission"].is_string() {
+                tool["blocked"] = json!("Недоступно приложениям");
+            } else if let Some(list) = granted {
+                if !list.contains(&tool["permission"]) {
+                    tool["blocked"] = json!(format!(
+                        "В Core требуется {}",
+                        tool["permission"].as_str().unwrap_or_default()
+                    ));
+                }
+            } else {
+                tool["blocked"] = json!("Права Harness в Core неизвестны");
+            }
+        }
+    }
+}
+
+async fn inspect(
+    app: &App,
+    actor: &Actor,
+    target: &Value,
+    deadline: tokio::time::Instant,
+) -> Value {
+    let id = target["id"].as_str().unwrap_or("");
+    let available = ready(target).is_some() && (id == CORE || target["installationId"].is_string());
+    let mut view = json!({
+        "id":id, "name":target["displayName"].as_str().unwrap_or(id),
+        "identity":identity(target), "ready":available, "offered":target["offered"] == true,
+        "denied":target["deniedTools"].as_array().cloned().unwrap_or_default()
+    });
+    if available
+        && (id == CORE
+            || !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                && id != "."
+                && id != "..")
+    {
+        let path = format!("/mcp/catalog/{}", id.replace(':', "%3A"));
+        if let Ok(Ok(data)) =
+            tokio::time::timeout_at(deadline, app.bridge.catalog(&actor.token, &path)).await
+            && let Ok(tools) = parse_catalog(&data)
+        {
+            view["tools"] = json!(tools);
+        }
+    }
+    view
+}
+
+async fn providers_for_preview(app: &App, actor: &Actor) -> Result<Vec<Value>> {
+    let mut providers = vec![];
+    for provider in app.core.providers(&actor.token).await? {
+        let mut view = json!({"name":provider["displayName"].as_str().unwrap_or("Провайдер")});
+        if provider["available"] == true
+            && let Ok(agent) = app.core.agent(&actor.token, &provider)
+            && let Ok(caps) = agent.capabilities().await
+        {
+            view["core"] = json!(supports(&caps, CORE));
+            view["apps"] = json!(supports(&caps, "app"));
+        }
+        providers.push(view);
+    }
+    Ok(providers)
+}
+
+pub(super) async fn catalog(State(app): State<App>, Extension(actor): Extension<Actor>) -> Reply {
+    let (revision, policy) = read(&app, &actor.user).await?;
+    let agents = directory(&app).await?;
+    let targets = agents["targets"]
+        .as_array()
+        .ok_or_else(providers::unavailable)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(19);
+    let requests: Vec<_> = targets
+        .iter()
+        .map(|t| inspect(&app, &actor, t, deadline))
+        .collect();
+    let (mut catalog, providers, permissions) = tokio::join!(
+        stream::iter(requests).buffered(6).collect::<Vec<_>>(),
+        tokio::time::timeout_at(deadline, providers_for_preview(&app, &actor)),
+        tokio::time::timeout_at(
+            deadline,
+            app.bridge.service(Method::GET, "/permissions", None)
+        ),
+    );
+    if let Some(core) = catalog.iter_mut().find(|t| t["id"] == CORE) {
+        apply_permissions(
+            core,
+            &permissions.ok().and_then(Result::ok).unwrap_or_default(),
+        );
+    }
+    Ok(Json(json!({
+        "targets":catalog, "providers":providers.ok().and_then(Result::ok).unwrap_or_default(), "directory":agents["revision"],
+        "revision":revision, "policy":policy
+    })))
+}
+
+// Access can only be granted by an operator on Core's approval page. Preserve existing
+// tool denials unless the operator explicitly requests review of one denied tool.
+pub(super) async fn request_access(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Json(data): Json<Value>,
+) -> Reply {
+    let agents = directory(&app).await?;
+    if data["directory"] != agents["revision"] {
+        return Err(conflict(REFRESH));
+    }
+    let target = agents["targets"]
+        .as_array()
+        .and_then(|list| list.iter().find(|t| t["id"] == data["id"]))
+        .ok_or_else(bad)?;
+    let mut denied = target["deniedTools"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(name) = data["tool"].as_str() {
+        if target["offered"] != true || !denied.iter().any(|item| item == name) {
+            return Err(bad());
+        }
+        denied.retain(|item| item != name);
+    } else if target["offered"] == true {
+        return Err(bad());
+    }
+    let body = json!({"assistantAccess":{"assistantId":APP_ID,"revision":agents["revision"],"requestId":id(),
+        "targets":[{"targetId":target["id"],"enabled":true,"deniedTools":denied}]}});
+    let path = format!("/api/internal/apps/{APP_ID}/installations");
+    let mut request = app
+        .bridge
+        .identity(&actor.token, Method::POST, &path, Some(&body))
+        .await?;
+    if request["status"] == "draft" {
+        let key = request["id"]
+            .as_str()
+            .filter(|id| {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            })
+            .ok_or_else(bad)?;
+        request = app
+            .bridge
+            .identity(
+                &actor.token,
+                Method::POST,
+                &format!("{path}/{key}/submit"),
+                Some(&json!({})),
+            )
+            .await?;
+    }
+    let url = request["approvalUrl"]
+        .as_str()
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .ok_or_else(providers::unavailable)?;
+    Ok(Json(json!({"approvalUrl":url})))
+}

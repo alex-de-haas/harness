@@ -158,7 +158,7 @@ test('profile is opt-in and removable', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/')
   await btn(page, 'Настройки').click()
-  await btn(page, 'Создать').click()
+  await btn(page.getByRole('dialog', { name: 'Настройки' }), 'Создать').click()
   await page.getByLabel('Название профиля').fill('Архитектор')
   await page.getByRole('checkbox').check()
   await btn(page, 'Сохранить').click()

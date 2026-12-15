@@ -1,11 +1,14 @@
 import { useLayoutEffect, useRef } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Bot, Check, ChevronRight, CircleHelp, LoaderCircle, Terminal, X } from 'lucide-react'
+import { Bot, Check, ChevronRight, CircleHelp, Download, LoaderCircle, Terminal, X } from 'lucide-react'
+import { attachmentFile } from './api'
+import { useAction } from './data'
 import { groupMessages, settingsOf } from './model'
 import type { Catalog, History, Message } from './model'
 import { Respond } from './Decisions'
 import { Output } from './Output'
+import { SpeakButton } from './Voice'
 import { cn } from './ui'
 
 function Tools({ group }: { group: Message[] }) {
@@ -28,17 +31,42 @@ function Tools({ group }: { group: Message[] }) {
   </details>
 }
 
+function Sent({ message, chat }: { message: Message; chat: string }) {
+  const files = message.files ?? []
+  const { busy, run } = useAction()
+  const text = message.text === files.map(f => '📎 ' + f.name).join('\n') ? '' : message.text
+  return <article className="user-message">
+    {text}
+    {!!files.length && <div className={cn('flex flex-wrap gap-2', text && 'mt-2')}>
+      {files.map(file => <button key={file.id} disabled={busy} title={'Скачать ' + file.name}
+        className="flex min-w-0 items-center gap-2 rounded-lg border bg-paper px-2 py-1 text-sm hover:text-active disabled:opacity-60"
+        onClick={() => run(async () => {
+          const blob = await attachmentFile(chat, message.id, file)
+          const link = document.createElement('a')
+          const url = URL.createObjectURL(blob)
+          link.href = url
+          link.download = file.name
+          link.click()
+          window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+        })}>
+        <Download /><span className="truncate">{file.name}</span>
+      </button>)}
+    </div>}
+  </article>
+}
+
 const plugins = [remarkGfm]
 
 function Entry({ group, chatId }: { group: Message[]; chatId: string }) {
   const first = group[0]
   if (first.role === 'tool') return <Tools group={group} />
   if (first.role === 'output' && first.output) return <Output chatId={chatId} output={first.output} />
-  if (first.role === 'user') return <article className="user-message">{first.text}</article>
+  if (first.role === 'user') return <Sent message={first} chat={chatId} />
   if (first.role === 'system') return <p className={cn('text-sm whitespace-pre-wrap text-muted', first.failed && 'text-danger')}>{first.text}</p>
   return <article className="space-y-3">
     <strong className="flex items-center gap-2">
       <span className="grid size-7 place-items-center rounded-lg border"><Bot /></span>Агент
+      <SpeakButton text={first.text} />
     </strong>
     <div className="prose">
       <Markdown remarkPlugins={plugins} skipHtml

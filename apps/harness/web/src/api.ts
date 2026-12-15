@@ -27,12 +27,12 @@ async function request(path: string, method: string, body?: unknown, signal?: Ab
   const headers = new Headers({ Accept: accept })
   if (grant) headers.set('Authorization', 'Bearer ' + grant)
   if (method !== 'GET') headers.set('X-Harness-Request', '1')
-  if (body !== undefined) headers.set('Content-Type', 'application/json')
+  if (body !== undefined) headers.set('Content-Type', body instanceof Blob ? body.type || 'application/octet-stream' : 'application/json')
   let result: Response
   try {
     result = await fetch('/api/' + path, {
       method, headers, signal: signal ?? AbortSignal.timeout(45_000),
-      body: JSON.stringify(body), credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      body: body instanceof Blob ? body : JSON.stringify(body), credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     })
   } catch {
     throw new Error('Нет связи с Harness. Проверьте подключение и повторите попытку.')
@@ -57,6 +57,11 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
   return data
 }
 
+export async function speech(text: string, signal: AbortSignal) {
+  const response = await request('inputs/speech', 'POST', { text }, signal, 'audio/pcm')
+  return new Int16Array(await response.arrayBuffer())
+}
+
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const outputRoute = new RegExp(`^/api/chats/(${uuid})/outputs/${uuid}/(${uuid})$`)
 const maxBytes = 32 * 1024 * 1024
@@ -67,15 +72,25 @@ export async function outputFile(chatId: string, output: RunOutput, signal: Abor
   const match = output.url?.match(outputRoute)
   if (!match || match[1] !== chatId || match[2] !== output.id || output.state !== 'ready')
     throw new Error('Некорректная ссылка на файл.')
-  if ((output.sizeBytes ?? 0) > maxBytes) throw new Error('Файл слишком большой.')
-  const reply = await request(match[0].slice(5), 'GET', undefined,
+  return downloadResource(match[0].slice(5), output.sizeBytes, signal)
+}
+
+const resourceId = new RegExp('^' + uuid + '$')
+export async function attachmentFile(chat: string, job: string, file: { id: string; sizeBytes: number }) {
+  if (![chat, job, file.id].every(s => resourceId.test(s))) throw new Error('Некорректная ссылка на вложение.')
+  return downloadResource('chats/' + chat + '/inputs/' + job + '/' + file.id, file.sizeBytes, AbortSignal.timeout(60000))
+}
+
+async function downloadResource(path: string, size: number | null | undefined, signal: AbortSignal) {
+  if ((size ?? 0) > maxBytes) throw new Error('Файл слишком большой.')
+  const reply = await request(path, 'GET', undefined,
     AbortSignal.any([signal, AbortSignal.timeout(60_000)]), 'application/octet-stream')
   if (Number(reply.headers.get('content-length')) > maxBytes) {
     await reply.body?.cancel()
     throw new Error('Файл слишком большой.')
   }
   const blob = await reply.blob().catch(() => null)
-  if (!blob || blob.size > maxBytes || (output.sizeBytes != null && blob.size !== output.sizeBytes))
+  if (!blob || blob.size > maxBytes || (size != null && blob.size !== size))
     throw new Error('Не удалось получить файл целиком.')
   // An arbitrary document (including SVG or HTML) must never be navigable
   // as an active document in Harness's origin via its object URL.

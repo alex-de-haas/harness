@@ -7,7 +7,10 @@ use axum::{
     routing::put,
 };
 use tower::ServiceExt;
+mod area_tests;
+mod input_tests;
 mod output_tests;
+mod tool_tests;
 
 // Only Core and the provider are doubles. The Harness router, SDK, worker and
 // file-backed SQLite store exercise the same paths as a running installation.
@@ -286,13 +289,19 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_routes(Router::new()).await
+    }
+
+    async fn with_routes(extra: Router) -> Self {
         let log = SharedLog::default();
         let provider = serve_local(agent_routes(log.clone())).await;
-        let public = serve_local(core_routes(provider)).await;
+        let public = serve_local(core_routes(provider).merge(extra)).await;
         let dir = tempfile::tempdir().unwrap();
         let app = App {
             output_dir: dir.path().to_owned(),
             core: Arc::new(hosty_app::Client::new(&public, APP_ID, "service").unwrap()),
+            bridge: bridge::Bridge::new(&public, "service").unwrap(),
+            views: Default::default(),
             db: database(&dir.path().join("test.sqlite3")).await.unwrap(),
             public,
             credentials: Default::default(),

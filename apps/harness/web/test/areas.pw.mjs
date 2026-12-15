@@ -1,0 +1,296 @@
+import { expect, test } from '@playwright/test'
+
+const btn = (page, name) => page.getByRole('button', { name, exact: true })
+const item = (page, name) => page.getByRole('menuitem', { name, exact: true })
+const url = 'https://github.com/acme/demo/pull/42'
+const target = { model: 'one', effort: null, connectionId: 'conn', profileId: null }
+
+async function mock(page) {
+  const calls = []
+  const chat = { ...target, id: 'c', title: 'Вопрос', status: 'idle' }
+  const main = { ...target, id: 'chat', title: 'Активная сессия', status: 'running', workspaceId: 'w', pendingCount: 2 }
+  const area = { id: 'w', title: 'Редактор', pinned: true, completed: false, coreId: 'core' }
+  const state = { chats: [chat, main], workspaces: [area] }
+  const environments = [{ id: 'env', revision: 1, state: 'running', label: 'Staging', previewUrl: 'http://localhost:7890' }]
+  const receipt = { freshness: 'fresh', completeness: 'complete' }
+  const open = {
+    title: 'Update UI', url, repositoryId: 'r', number: 42, state: 'open', author: 'A', receipt,
+    checks: { total: 2, completeness: 'complete', items: [{ state: 'passed' }, { state: 'running' }] },
+  }
+  const pulls = {
+    receipt, items: [open, { ...open, title: 'Bump React', author: 'dependabot[bot]', number: 43, url: url + '3' }],
+    repositories: [{ id: 'r', name: 'acme/demo' }],
+    hasHistory: true, linked: [{ url, workspaceId: 'w' }],
+    cursor: 'next',
+  }
+  const historical = { url: url + '1', workspaceId: 'w', historical: true, observation: { title: 'Old', state: 'merged' } }
+  const tree = {
+    id: 't', repository: 'acme/demo.git', branch: 'feat/design', apps: [{ appId: 'app', name: 'Demo', installed: true }],
+    observation: { local: { fileCount: 3, lineStats: { additions: 20, deletions: 1 } } },
+    pullRequests: [{ url, observation: { title: 'Update UI', state: 'open' } }, historical],
+  }
+  const detail = {
+    workspace: area, environments, detail: { worktrees: [tree] },
+    applications: { env: { apps: [{ id: 'app', displayName: 'Demo', runtimeState: 'running' }] } }, activations: [],
+  }
+  const responses = {
+    'auth/me': { active: true, userId: 'u1', appId: 'haas.harness', hostRole: 'host.admin' },
+    chats: state, connections: { connections: [{ id: 'conn', provider: 'Test', name: 'Main', models: [{ id: 'one', name: 'Model', efforts: [] }] }] },
+    profiles: { profiles: [] }, pulls, 'pulls/events': { changed: false },
+    'pulls/linked': { linked: [...pulls.linked, historical], linkedUnavailable: false },
+    'workspaces/w': detail, 'workspace-apps': { apps: [{ id: 'app', name: 'Demo' }] },
+    'workspaces/w/delete/details': {
+      trees: [{ ...tree, changedFiles: ['a'], untrackedFiles: [], unmergedCommits: 1 }], resources: environments.map(e => ({ id: e.id, name: e.label })),
+      returnTargets: [{ key: 'key', name: 'Demo', replacement: 'Release' }],
+    },
+  }
+  await page.route('**/api/**', async route => {
+    const req = route.request()
+    const { pathname, search } = new URL(req.url())
+    const path = pathname.slice(5)
+    const send = json => route.fulfill({ json })
+    if (req.method() === 'GET') {
+      if (path.startsWith('chats/')) return send({ chat: state.chats.find(chat => chat.id === path.slice(6)), messages: [], queue: [] })
+      if (path === 'pulls' && search === '?cursor=next')
+        return send({ receipt, items: [{ ...open, title: 'More', number: 44, url: url + '4' }] })
+      return send(responses[path] ?? {})
+    }
+    const body = req.postDataJSON()
+    calls.push({ path, body })
+    if (path === 'workspaces') {
+      const area = { id: 'new', title: body.title }
+      state.workspaces.push(area)
+      if (body.chatId) chat.workspaceId = 'new'
+      responses['workspaces/new'] = { workspace: area, environments: [], applications: {}, activations: [] }
+      return send({ id: 'new' })
+    }
+    if (path === 'workspaces/new/repositories') responses['workspaces/new'].detail = { worktrees: [tree] }
+    if (path === 'workspaces/w') {
+      if (body.chatId) chat.workspaceId = 'w'
+      else Object.assign(area, body)
+    }
+    if (path === 'chats') {
+      state.chats.push({ id: 'second', title: body.text, status: 'idle', ...body })
+      return send({ id: 'second' })
+    }
+    if (path === 'workspaces/w/activation/plan')
+      return send({ plan: { participants: [{ id: 'app', kind: 'app', selected: true, name: 'Demo' }] },
+        planDigest: 'digest', consequences: ['Тест переключения'] })
+    if (path === 'workspaces/w/activation/apply') detail.activations = [{ id: 'act', phase: 'active', apps: ['app'] }]
+    if (path === 'workspaces/w/activation/return') detail.activations = []
+    if (path === 'workspaces/w/environments')
+      environments.push({ label: body.label, state: 'stopped', revision: 1, id: 'preview' })
+    if (path === 'workspaces/w/environments/preview/start')
+      Object.assign(environments.find(env => env.id === 'preview'), { state: 'running', revision: 2 })
+    if (path === 'workspaces/w/environments/env/stop') Object.assign(environments[0], { state: 'stopped', revision: 2 })
+    if (path === 'workspaces/w/environments/env/finish') environments.length = 0
+    if (path === 'chats/chat/stop') main.status = 'interrupted'
+    if (path === 'workspaces/w/delete') {
+      if (calls.filter(call => call.path === path).length === 1) return send({ ok: false, state: 'pending', requestId: body.requestId })
+      state.workspaces = []
+      state.chats = [chat]
+    }
+    return send({ ok: true })
+  })
+  return calls
+}
+
+test('promote a loose chat, attach a repository, start within the area and preserve standalone drafts', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/')
+  const nav = page.getByRole('navigation')
+  const input = page.getByRole('textbox', { name: 'Сообщение' })
+  await input.fill('Не отправлять')
+  await nav.getByText('Вопрос').click({ button: 'right' })
+  await item(page, 'Создать рабочую область').click()
+  await page.getByLabel('Название', { exact: true }).fill('Сборка')
+  await btn(page, 'Создать').click()
+  await btn(page, 'Добавить репозиторий').click()
+  await page.getByRole('radio').check()
+  await btn(page, 'Добавить').click()
+  await expect(page.getByText('feat/design')).toBeVisible()
+  expect(calls[0].body).toEqual({ title: 'Сборка', chatId: 'c' })
+  expect(calls[1].body).toMatchObject({ appId: 'app', requestId: expect.any(String) })
+  await expect(nav.getByText('Вопрос')).toHaveCount(1)
+  await btn(nav, 'Сборка').hover()
+  await btn(nav, 'Новый чат · Сборка').click()
+  await expect(input).toHaveValue('')
+  await input.fill('Ещё вопрос')
+  await input.press('Enter')
+  await expect(nav.getByText('Ещё вопрос')).toBeVisible()
+  expect(calls[2].body).toMatchObject({ workspaceId: 'new', profileId: null })
+  await btn(nav, 'Новый чат').click()
+  await expect(input).toHaveValue('Не отправлять')
+})
+
+test('sidebar supports existing workspace links, decisions, pinning and completion controls', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/')
+  const nav = page.getByRole('navigation')
+  const folder = btn(nav, 'Редактор')
+  await expect(folder).toHaveAttribute('aria-expanded', 'false')
+  await expect(btn(nav, 'Новый чат · Редактор')).toHaveCount(0)
+  await folder.click()
+  await expect(nav.getByText('Активная сессия')).toBeVisible()
+  await folder.click({ button: 'right' })
+  await item(page, 'Открепить').click()
+  await expect.poll(() => calls[0]?.body).toEqual({ pinned: false })
+  await nav.getByText('Вопрос').click({ button: 'right' })
+  await item(page, 'Добавить в область').click()
+  await page.getByRole('combobox').selectOption('w')
+  await btn(page, 'Добавить').click()
+  await expect(page.getByText('feat/design')).toBeVisible()
+  expect(calls[1].body).toEqual({ chatId: 'c' })
+  await folder.click({ button: 'right' })
+  await item(page, 'Завершить').click()
+  await expect(btn(page, 'Открыть заново')).toBeVisible()
+  await btn(page, 'Открыть заново').click()
+  await expect(page.getByRole('textbox', { name: 'Сообщение' })).toBeVisible()
+})
+
+test('switches all reviewed participants, accepts compatibility, controls test environments and confirms cleanup with stable id', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/?chat=chat&panel=area')
+  await expect(page.getByText('Файлов с правками', { exact: false })).toBeVisible()
+  await btn(page, 'Переключить все на эту область').click()
+  await expect(page.getByText('Тест переключения')).toBeVisible()
+  await btn(page, 'Переключить').click()
+  await btn(page, 'Вернуть все обратно').click()
+  await expect(btn(page, 'Вернуть')).toBeDisabled()
+  await page.getByRole('checkbox').check()
+  await btn(page, 'Вернуть').click()
+  await expect(btn(page, 'Переключить все на эту область')).toBeVisible()
+  expect(calls[1].body).toMatchObject({ selection: calls[0].body.selection, planDigest: 'digest' })
+  expect(calls[2].body).toMatchObject({ activationId: 'act', return: { apps: ['app'], core: false, acceptDataChanges: true } })
+  await btn(page, 'Остановить окружение').click()
+  await expect(btn(page, 'Запустить окружение')).toBeVisible()
+  await btn(page, 'Удалить окружение').click()
+  expect(calls).toHaveLength(4)
+  await btn(page, 'Удалить').click()
+  await expect(btn(page, 'Удалить окружение')).toHaveCount(0)
+  expect(calls[4].body.expectedRevision).toBe(2)
+  await btn(page.getByRole('navigation'), 'Редактор').press('Delete')
+  await expect(page.getByText('Demo → Release')).toBeVisible()
+  expect(calls).toHaveLength(5)
+  await btn(page, 'Остановить и удалить').click()
+  await expect(page.getByText('Чем помочь?')).toBeVisible({ timeout: 8000 })
+  expect(calls.slice(5).map(call => call.path)).toEqual(['chats/chat/stop', 'workspaces/w/delete', 'workspaces/w/delete'])
+  expect(calls[6].body).toEqual(calls[7].body)
+  expect(calls[6].body).toMatchObject({ confirmed: true, returnTargets: ['key'] })
+})
+
+test('pull requests filter, paginate and navigate to the linked workspace on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mock(page)
+  let historyRequests = 0
+  await page.route('**/api/pulls/linked', route => { historyRequests++; return route.fallback() })
+  await page.goto('/?screen=pulls')
+  await expect(page.getByRole('link', { name: /Update UI/ })).toHaveAttribute('href', url)
+  await expect(page.getByText('Old', { exact: false })).toHaveCount(0)
+  await page.getByLabel('Скрыть Dependabot').check()
+  await expect(page.getByText('Bump React', { exact: false })).toHaveCount(0)
+  await btn(page, 'Показать ещё').click()
+  await expect(page.getByRole('link', { name: /More/ })).toBeVisible()
+  expect(historyRequests).toBe(0)
+  await page.getByRole('button', { name: /^Все / }).click()
+  await page.getByLabel('Состояние').selectOption('merged')
+  await expect(page.getByRole('link', { name: /Old/ })).toBeVisible()
+  expect(historyRequests).toBe(1)
+  await btn(page, 'Редактор').click()
+  await expect(page.getByText('feat/design')).toBeVisible()
+  await btn(page, 'Закрыть панель').click()
+  await expect(page.getByRole('textbox', { name: 'Сообщение' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('discovers a Core participant from an attached app and excludes unavailable apps on the reviewed request', async ({ page }) => {
+  const calls = await mock(page)
+  let lastSelection
+  await page.route('**/api/workspaces/w/activation/plan', route => {
+    const { selection } = route.request().postDataJSON()
+    lastSelection = selection
+    return route.fulfill({ json: {
+      plan: { participants: [
+        { id: 'app', kind: 'app', selected: false, name: 'Demo', unavailable: 'Нет профиля разработки' },
+        { id: 'hosty:core', worktreeId: 't', kind: 'core', name: 'Ядро', selected: selection.coreSelected },
+      ] },
+      planDigest: selection.coreSelected ? 'review-core' : 'no-core', consequences: [],
+    } })
+  })
+  await page.goto('/?chat=chat&panel=area')
+  await btn(page, 'Переключить все на эту область').click()
+  await expect(page.getByText('Нет профиля разработки')).toBeVisible()
+  await expect(page.getByText('Ядро')).toBeVisible()
+  expect(lastSelection).toEqual({ coreSelected: true, apps: [{ appId: 'app', selected: false }] })
+  await btn(page, 'Переключить').click()
+  await expect.poll(() => calls.at(-1)?.body).toMatchObject({ selection: lastSelection, planDigest: 'review-core' })
+})
+
+test('empty local workspaces can resume pending repository preparation after a reload', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/')
+  await btn(page, 'Варианты создания чата и области').click()
+  await item(page, 'Новая рабочая область').click()
+  await page.getByLabel('Название', { exact: true }).fill('Подготовка')
+  await btn(page, 'Создать').click()
+  await expect(btn(page, 'Добавить репозиторий')).toBeEnabled()
+  await page.route('**/api/workspaces/new', route => route.fulfill({ json: {
+    workspace: { id: 'new', title: 'Подготовка', pendingAppId: 'app' },
+    activations: [], environments: [], applications: {}, previewsUnavailable: true,
+  } }))
+  await page.reload()
+  await expect(page.getByText('Сведения об окружениях недоступны')).toBeVisible()
+  await expect(btn(page, 'Добавить репозиторий')).toBeDisabled()
+  await btn(page, 'Повторить подключение').click()
+  await expect.poll(() => calls.at(-1)).toMatchObject({ path: 'workspaces/new/repositories', body: { appId: 'app' } })
+})
+
+test('installing a stopped test environment lets the user explicitly start it', async ({ page }) => {
+  const calls = await mock(page)
+  await page.goto('/?chat=chat&panel=area')
+  await btn(page, 'Установить окружение').click()
+  await page.getByLabel('Название', { exact: true }).fill('Preview')
+  await btn(page, 'Установить').click()
+  await expect(btn(page, 'Preview')).toBeVisible()
+  expect(calls).toHaveLength(1)
+  expect(calls[0].body).toMatchObject({ label: 'Preview', requestId: expect.any(String) })
+  await btn(page, 'Запустить окружение').click()
+  await expect(btn(page, 'Остановить окружение')).toHaveCount(2)
+  expect(calls[1]).toMatchObject({ path: 'workspaces/w/environments/preview/start', body: { expectedRevision: 1 } })
+})
+
+test('an environment request waits for explicit Core consent and keeps the original request id', async ({ page }) => {
+  const calls = await mock(page)
+  let first
+  await page.route('**/api/workspaces/w/environments', route => {
+    if (first) return route.fallback()
+    first = route.request().postDataJSON()
+    return route.fulfill({ json: { approvalUrl: 'https://core.example/review', digest: 'reviewed' } })
+  })
+  await page.goto('/?chat=chat&panel=area')
+  await btn(page, 'Установить окружение').click()
+  await page.getByLabel('Название', { exact: true }).fill('Preview')
+  await btn(page, 'Установить').click()
+  await expect(page.getByRole('link', { name: 'запрос в Core' })).toHaveAttribute('href', 'https://core.example/review')
+  expect(calls).toHaveLength(0)
+  await btn(page, 'Продолжить установку').click()
+  await expect(btn(page, 'Preview')).toBeVisible()
+  expect(calls[0].body).toEqual({ ...first, digest: 'reviewed' })
+})
+
+test('PR notifications reload the list and stop on navigation', async ({ page }) => {
+  await mock(page)
+  let watches = 0
+  await page.route('**/api/pulls/events', route => {
+    watches++
+    return route.fulfill({ json: { changed: true } })
+  })
+  await page.goto('/?screen=pulls')
+  await expect.poll(() => watches).toBeGreaterThanOrEqual(2)
+  await btn(page, 'Вернуться в чат').click()
+  await expect(page.getByText('Чем помочь?')).toBeVisible()
+  const finalCount = watches
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByRole('textbox', { name: 'Сообщение' })).toBeVisible()
+  expect(watches).toBe(finalCount)
+})

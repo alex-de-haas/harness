@@ -439,11 +439,13 @@ dependencies = [
 
 [[package]]
 name = "haas-harness"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "hosty-app",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

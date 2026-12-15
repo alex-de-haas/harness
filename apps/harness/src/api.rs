@@ -10,6 +10,10 @@ use sqlx::{Row, sqlite::SqliteRow};
 
 pub fn routes(app: App) -> Router<App> {
     Router::new()
+        .merge(areas::routes())
+        .merge(pulls::routes())
+        .merge(inputs::routes())
+        .merge(tools::routes())
         .route("/api/ui/bootstrap", get(bootstrap))
         .route("/api/connections", get(connections))
         .route("/api/profiles", get(profiles).post(create_profile))
@@ -53,13 +57,13 @@ async fn bootstrap(
     Ok(Json(data))
 }
 
-fn field<'a>(data: &'a Value, name: &str, limit: usize) -> Result<&'a str> {
+pub(super) fn field<'a>(data: &'a Value, name: &str, limit: usize) -> Result<&'a str> {
     data[name]
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= limit)
         .ok_or_else(bad)
 }
-fn request_id(data: &Value) -> Result<String> {
+pub(super) fn request_id(data: &Value) -> Result<String> {
     Uuid::parse_str(field(data, "requestId", 36)?)
         .map(|id| id.to_string())
         .map_err(|_| bad())
@@ -125,6 +129,7 @@ fn profile(data: Value, id: &str) -> Result<Value> {
             .ok_or_else(bad)?
     );
     p["mcpLaunch"] = json!(data["mcpLaunch"] == true);
+    p["skillIds"] = tools::skill_ids(&data)?;
     Ok(p)
 }
 async fn profiles(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
@@ -190,6 +195,7 @@ async fn remove_profile(
 }
 
 const SUMMARY:&str="SELECT c.*,
+    (SELECT area FROM area_chats WHERE chat=c.id) AS area_id,
     (SELECT j.selection FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active_selection,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state='queued') AS queued,
@@ -214,6 +220,9 @@ fn summary(row: &SqliteRow) -> Result<Value> {
         "idle"
     };
     chat["id"] = json!(row.get::<&str, _>("id"));
+    if let Some(area) = row.get::<Option<&str>, _>("area_id") {
+        chat["workspaceId"] = json!(area);
+    }
     chat["title"] = json!(row.get::<&str, _>("title"));
     chat["updatedAt"] = json!(row.get::<&str, _>("updated"));
     chat["status"] = json!(status);
@@ -223,12 +232,15 @@ fn summary(row: &SqliteRow) -> Result<Value> {
     Ok(chat)
 }
 async fn chats(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
+    let mut tx = app.db.begin().await?;
     let rows = sqlx::query(&format!("{SUMMARY} ORDER BY updated DESC"))
-        .bind(a.user)
-        .fetch_all(&app.db)
+        .bind(&a.user)
+        .fetch_all(&mut *tx)
         .await?;
+    let areas = areas::list(&mut tx, &a.user).await?;
+    tx.commit().await?;
     Ok(Json(
-        json!({"chats":rows.iter().map(summary).collect::<Result<Vec<_>>>()?}),
+        json!({"chats":rows.iter().map(summary).collect::<Result<Vec<_>>>()?, "workspaces":areas}),
     ))
 }
 fn entries<'a>(s: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
@@ -320,6 +332,7 @@ async fn history(
             }
         }
     }
+    inputs::append_files(&mut tx, &id, &mut messages).await?;
     let mut result = json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending});
     if let Some((prompt, ids)) = sqlx::query_as::<_, (String, String)>(
         "SELECT prompt,app_ids FROM assistant_drafts WHERE chat=?",
@@ -446,14 +459,17 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
             .execute(&mut *tx)
             .await?;
     }
+    areas::check_submit(&mut tx, &a.user, &chat, previous.is_none(), &v).await?;
     let changed = effective.is_some_and(|p| p != choice);
     let reason = if changed {
         "Смена исполнителя после текущего запуска"
     } else {
         "Ожидает запуска"
     };
+    let job = id();
     sqlx::query("INSERT INTO jobs(id,chat,selection,text,context,state,reason) VALUES(?,?,?,?,?,'queued',?)")
-        .bind(id()).bind(&chat).bind(choice.to_string()).bind(text).bind(mode).bind(reason).execute(&mut *tx).await?;
+        .bind(&job).bind(&chat).bind(choice.to_string()).bind(text).bind(mode).bind(reason).execute(&mut *tx).await?;
+    inputs::bind(&mut tx, &a.user, &job, &v).await?;
     sqlx::query("INSERT INTO requests(owner,request_id,fingerprint,chat) VALUES(?,?,?,?)")
         .bind(&a.user)
         .bind(request)

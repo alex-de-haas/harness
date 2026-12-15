@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
-import { PanelLeft, Trash2 } from 'lucide-react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { ChevronRight, FolderGit2, MessageSquare, PanelLeft, PanelRight, Trash2 } from 'lucide-react'
 import { api, forget, HttpError, login, read, save } from './api'
 import { useAction, useData } from './data'
 import { route } from './model'
 import type { Chat, Connection, History, Profile } from './model'
-import { Button, IconButton, Loading, Logo, Modal, Retry } from './ui'
+import { Button, IconButton, Loading, Logo, Modal, Retry, cn } from './ui'
 import { Sidebar, type ChatAction } from './Sidebar'
 import { Timeline } from './Timeline'
 import { Composer, draftKey } from './Composer'
-import { Preferences } from './Settings'
 import { useShellReadiness } from './shell'
+import { ManageArea, stopChat, type AreaAction, type AreaControls } from './WorkspaceActions'
+import { workspacePath, type Workspace } from './workspaces'
+
+const Preferences = lazy(async () => ({ default: (await import('./Settings')).Preferences }))
+const WorkspacePanel = lazy(async () => ({ default: (await import('./WorkspacePanel')).WorkspacePanel }))
+const PullRequests = lazy(async () => ({ default: (await import('./PullRequests')).PullRequests }))
 
 function ManageChat({ action, close, done }: {
   action: ChatAction; close: () => void; done: (deleted?: string) => void
@@ -24,14 +29,7 @@ function ManageChat({ action, close, done }: {
       event.preventDefault()
       void run(async () => {
         const path = 'chats/' + encodeURIComponent(chat.id)
-        if (stop) {
-          await api(path + '/stop', 'POST')
-          const end = Date.now() + 15_000
-          while ((await api<History>(path)).chat.status === 'running') {
-            if (Date.now() > end) throw new Error('Остановка ещё не подтверждена. Чат сохранён.')
-            await new Promise(resolve => setTimeout(resolve, 750))
-          }
-        }
+        if (stop) await stopChat(path)
         await api(path, remove ? 'DELETE' : 'PATCH',
           remove ? undefined : { title: name.trim() })
         done(remove ? chat.id : undefined)
@@ -50,94 +48,181 @@ function ManageChat({ action, close, done }: {
   </Modal>
 }
 
-function useCompact(compact: boolean) {
-  const [mobile, setMobile] = useState(() => matchMedia('(max-width: 760px)').matches)
+function useNarrow(max: number) {
+  const query = '(max-width: ' + max + 'px)'
+  const [mobile, setMobile] = useState(() => matchMedia(query).matches)
   useEffect(() => {
-    const media = matchMedia('(max-width: 760px)')
+    const media = matchMedia(query)
     const update = () => setMobile(media.matches)
+    update()
     media.addEventListener('change', update)
     return () => media.removeEventListener('change', update)
-  }, [])
-  return compact || mobile
+  }, [query])
+  return mobile
+}
+
+function initialView() {
+  const url = new URL(location.href)
+  const current = route(url)
+  const workspace = url.searchParams.get('workspace') ?? ''
+  return {
+    ...current,
+    area: !current.chat && /^[\w-]+$/.test(workspace) ? workspace : '',
+    panel: url.searchParams.get('panel') === 'area',
+    pulls: !current.draft && url.searchParams.get('screen') === 'pulls',
+  }
 }
 
 function Harness({ user, logout, dark, toggle }: { user: string; logout: () => void; dark: boolean; toggle: () => void }) {
-  const [view, setView] = useState(() => route(new URL(location.href)))
-  const mobile = useCompact(view.compact)
+  const [view, setView] = useState(initialView)
+  const mobile = useNarrow(760) || view.compact
+  const overlay = useNarrow(1199) || view.compact
   const [collapsed, collapse] = useState(false)
   const [drawer, showDrawer] = useState(false)
   const [settings, configure] = useState(false)
   const [action, manage] = useState<ChatAction | null>(null)
+  const [areaAction, manageArea] = useState<AreaAction | null>(null)
+  const [openCount, setOpenCount] = useState<number>()
+  const mutation = useAction()
   const open = mobile ? drawer : !collapsed
-  const chats = useData<{ chats: Chat[] }>('chats', 6000)
+  const chats = useData<{ chats: Chat[]; workspaces?: Workspace[] }>('chats', 6000)
   const list = chats.data?.chats
+  const areas = chats.data?.workspaces ?? []
   const path = view.chat ? 'chats/' + encodeURIComponent(view.chat) : ''
   const active = list?.find(c => c.id === view.chat)
   const history = useData<History>(path || null, active && ['running', 'queued'].includes(active.status) ? 1400 : 5500)
+  const areaId = active?.workspaceId || history.data?.chat.workspaceId || view.area
+  const area = areas.find(item => item.id === areaId)
   const connections = useData<{ connections: Connection[] }>('connections')
   const profiles = useData<{ profiles: Profile[] }>('profiles')
   const catalog = { connections: connections.data?.connections ?? [], profiles: profiles.data?.profiles ?? [] }
-  const currentChat = useRef(view.chat)
-  currentChat.current = view.chat
+  const current = useRef(view)
+  current.current = view
 
-  function select(chat: string) {
+  function select(chat: string, area = '', panel = false) {
     showDrawer(false)
     configure(false)
-    setView(current => ({ ...current, chat, draft: '' }))
-    const url = new URL(location.href)
-    if (chat) url.searchParams.set('chat', chat)
-    else url.searchParams.delete('chat')
-    url.searchParams.delete('draft')
-    url.hash = ''
-    window.history.replaceState(null, '', url)
+    setView(previous => ({ ...previous, chat, area, panel, pulls: false, draft: '' }))
   }
 
   useEffect(() => {
-    if (!view.draft) return
     const url = new URL(location.href)
+    const params = {
+      chat: view.chat, workspace: view.chat ? '' : view.area, panel: view.panel ? 'area' : '', screen: view.pulls ? 'pulls' : '',
+    }
+    for (const [key, value] of Object.entries(params)) {
+      if (value) url.searchParams.set(key, value)
+      else url.searchParams.delete(key)
+    }
     url.searchParams.delete('draft')
     url.hash = ''
     window.history.replaceState(null, '', url)
-  }, [view.draft])
+  }, [view])
+
+  const controls: AreaControls = {
+    open: id => {
+      const chat = id === areaId ? view.chat : list?.find(chat => chat.workspaceId === id)?.id
+      select(chat ?? '', id, true)
+    },
+    start: id => select('', id),
+    manage: manageArea,
+    update: (area, patch) => mutation.run(async () => {
+      await api(workspacePath(area.id), 'PATCH', patch)
+      chats.refresh()
+    }),
+  }
+  const togglePanel = () => setView(old => ({ ...old, panel: !old.panel }))
 
   const openSettings = () => { showDrawer(false); configure(true) }
   const refresh = (newId?: string) => {
     chats.refresh()
-    if (currentChat.current !== view.chat) return
-    if (newId) select(newId)
+    const latest = current.current
+    if (latest.chat !== view.chat || latest.area !== view.area || latest.pulls) return
+    if (newId) select(newId, areaId, latest.panel)
     else history.refresh()
   }
   const error = history.error || connections.error || profiles.error
   const waiting = view.chat ? !history.data : !connections.data || !profiles.data
+  const missing = !view.chat && !!view.area && !area
   useShellReadiness(user, waiting ? null : view.chat, view.compact)
 
   return <div className="flex h-dvh overflow-hidden">
     <Sidebar chats={list} error={chats.error} refresh={chats.refresh} current={view.chat} manage={manage}
+      areas={areas} controls={controls} currentArea={areaId} pulls={view.pulls} openCount={openCount}
+      showPulls={() => { showDrawer(false); setView(old => ({ ...old, pulls: true })) }}
       mobile={mobile} open={open} close={() => mobile ? showDrawer(false) : collapse(true)}
       select={select} settings={openSettings} logout={logout} dark={dark} toggle={toggle} />
     <main className="flex min-w-0 flex-1 flex-col">
       <header className="bar gap-3 border-b px-4 sm:px-6">
         {!open && <IconButton title="Открыть меню" onClick={() => mobile ? showDrawer(true) : collapse(false)}><PanelLeft /></IconButton>}
-        <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
-          {history.data?.chat.title || active?.title || (view.chat ? 'Чат' : 'Новый чат')}
-        </h1>
+        {view.pulls ? <>
+          <h1 className="min-w-0 flex-1 truncate text-base font-semibold">Pull requests</h1>
+          <Button size="sm" variant="ghost" onClick={() => setView(old => ({ ...old, pulls: false }))}>
+            <MessageSquare />Вернуться в чат
+          </Button>
+        </> : <>
+          {area && !mobile && <button className="flex min-w-0 max-w-[42%] items-center gap-2 text-muted hover:text-ink"
+            onClick={togglePanel}><FolderGit2 /><span className="truncate">{area.title}</span><ChevronRight className="size-3" /></button>}
+          <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
+            {history.data?.chat.title || active?.title || (view.chat ? 'Чат' : 'Новый чат')}
+          </h1>
+          {area && <IconButton title="Рабочая область" aria-expanded={view.panel} onClick={togglePanel}
+            className={cn(view.panel && 'bg-selected text-active')}><PanelRight /></IconButton>}
+        </>}
       </header>
-      {error && <Retry error={error} refresh={() => { history.refresh(); profiles.refresh(); connections.refresh() }} />}
-      {waiting ? !error && <Loading /> : <>
-        <Timeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh} />
-        <Composer key={'composer-' + view.chat} user={user} catalog={catalog} incoming={view.draft}
-          consume={() => setView(current => ({ ...current, draft: '' }))}
-          refreshCatalog={() => { profiles.refresh(); connections.refresh() }}
-          history={history.data} openSettings={openSettings} completed={refresh} />
-      </>}
+      {view.pulls ? <Suspense fallback={<Loading />}>
+        <PullRequests areas={areas} open={controls.open} onCount={setOpenCount} />
+      </Suspense> :
+        <div className="flex min-h-0 flex-1">
+          <section className="flex min-w-0 flex-1 flex-col">
+            {error && <Retry error={error} refresh={() => { history.refresh(); profiles.refresh(); connections.refresh() }} />}
+            {missing ? chats.error ? <Retry error={chats.error} refresh={chats.refresh} /> : !chats.data ? <Loading /> :
+              <Retry error={new Error('Рабочая область недоступна.')} refresh={chats.refresh} /> :
+              waiting ? !error && <Loading /> : <>
+                <Timeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh} />
+                {area?.completed || area?.deleteRequestId ?
+                  <div className="column mb-3 flex items-center justify-between gap-2 rounded-xl border bg-panel p-3 text-muted">
+                    {area.deleteRequestId ? 'Область удаляется' : 'Область завершена'}
+                    <Button size="sm" variant="outline" onClick={() => area.deleteRequestId
+                      ? controls.manage({ type: 'delete', area }) : controls.update(area, { completed: false })}>
+                      {area.deleteRequestId ? 'Продолжить удаление' : 'Открыть заново'}
+                    </Button>
+                  </div> :
+                  <Composer key={'composer-' + view.chat} user={user} workspaceId={areaId || undefined}
+                    catalog={catalog} incoming={view.draft}
+                    consume={() => setView(current => ({ ...current, draft: '' }))}
+                    refreshCatalog={() => { profiles.refresh(); connections.refresh() }}
+                    history={history.data} openSettings={openSettings} completed={refresh} />}
+              </>}
+          </section>
+          {view.panel && area && <Suspense fallback={<Loading />}>
+            <WorkspacePanel key={area.id} area={area} controls={controls}
+              overlay={overlay} close={togglePanel} changed={chats.refresh} />
+          </Suspense>}
+        </div>}
     </main>
-    {settings && <Preferences catalog={catalog} refresh={profiles.refresh} close={() => configure(false)} />}
+    {settings && <Suspense fallback={<Loading />}>
+      <Preferences catalog={catalog} refresh={profiles.refresh} close={() => configure(false)} />
+    </Suspense>}
     {action && <ManageChat action={action} close={() => manage(null)} done={deleted => {
       manage(null)
       if (deleted) save(draftKey(user, deleted), null)
-      if (deleted === currentChat.current) select('')
+      if (deleted === current.current.chat) select('', areaId, !!areaId)
       refresh()
     }} />}
+    {areaAction && <ManageArea action={areaAction} chats={list ?? []} areas={areas} close={() => manageArea(null)}
+      done={(id, chat) => {
+        manageArea(null)
+        if (id) select(chat ?? '', id, true)
+        refresh()
+      }}
+      deleted={area => {
+        for (const chat of list ?? []) if (chat.workspaceId === area.id) save(draftKey(user, chat.id), null)
+        save(draftKey(user, 'area:' + area.id), null)
+        manageArea(null)
+        if (areaId === area.id) select('')
+        chats.refresh()
+      }} />}
   </div>
 }
 

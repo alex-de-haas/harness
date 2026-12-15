@@ -1,0 +1,224 @@
+//! Core endpoints not yet exposed by the Rust SDK. There is deliberately no
+//! browser-facing proxy. Each caller selects a route and a credential scheme.
+use super::*;
+use reqwest::{Client, Method, RequestBuilder};
+
+#[derive(Clone)]
+pub struct Bridge {
+    origin: String,
+    service: Arc<str>,
+    http: Client,
+}
+
+fn unavailable() -> Problem {
+    Problem(StatusCode::BAD_GATEWAY, "Не удалось получить ответ от Core")
+}
+
+impl Bridge {
+    pub fn from_env() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self::new(
+            &env::var("HOSTY_CORE_ORIGIN")?,
+            &env::var("HOSTY_APP_SERVICE_TOKEN")?,
+        )?)
+    }
+    pub fn new(origin: &str, service: &str) -> std::result::Result<Self, reqwest::Error> {
+        Ok(Self {
+            origin: origin.trim().trim_end_matches('/').into(),
+            service: service.trim().into(),
+            http: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(90))
+                .build()?,
+        })
+    }
+
+    fn internal(&self, method: Method, path: &str) -> RequestBuilder {
+        self.http
+            .request(
+                method,
+                format!("{}/api/internal/apps/{APP_ID}{path}", self.origin),
+            )
+            .bearer_auth(&self.service)
+    }
+
+    pub async fn service(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        decode(self.internal(method, path), body).await
+    }
+
+    pub async fn call(
+        &self,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        decode(
+            self.internal(method, path)
+                .header("X-Hosty-User-Token", token),
+            body,
+        )
+        .await
+    }
+
+    pub async fn identity(
+        &self,
+        token: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        let req = self
+            .http
+            .request(method, format!("{}{path}", self.origin))
+            .bearer_auth(&self.service)
+            .header("X-Hosty-App-Identity", token);
+        decode(req, body).await
+    }
+
+    // Hashes of MCP tool definitions are order sensitive.
+    pub async fn catalog(&self, token: &str, path: &str) -> Result<String> {
+        let req = self
+            .internal(Method::POST, path)
+            .header("X-Hosty-User-Token", token);
+        String::from_utf8(receive(req).await?).map_err(|_| unavailable())
+    }
+
+    // Only the explicit consent challenge can start an approval request.
+    // Never initiate one for a missing app grant or a forbidden worktree.
+    pub async fn install_environment(&self, token: &str, command: &Value) -> Result<Value> {
+        let response = self
+            .internal(Method::POST, "/core-environments")
+            .header("X-Hosty-User-Token", token)
+            .json(command)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == StatusCode::FORBIDDEN {
+            let error: Value =
+                serde_json::from_slice(&bounded(response, 8192).await?).unwrap_or_default();
+            if error["code"] != "environment_consent_required" {
+                return Err(Problem(
+                    StatusCode::FORBIDDEN,
+                    "Проверьте доступ Harness к окружениям и репозиториям",
+                ));
+            }
+            let review = self
+                .call(
+                    token,
+                    Method::POST,
+                    "/core-environments/consent",
+                    Some(command),
+                )
+                .await?;
+            let url = review["approvalUrl"]
+                .as_str()
+                .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                .ok_or_else(unavailable)?;
+            return Ok(json!({"approvalUrl":url,"digest":providers::fingerprint(command)}));
+        }
+        serde_json::from_slice(&checked(response).await?).map_err(|_| unavailable())
+    }
+
+    pub async fn wait_for_pulls(&self, token: &str) -> Result<bool> {
+        let scope = json!({"allInstalled":true});
+        let sub = self
+            .identity(
+                token,
+                Method::POST,
+                "/api/pull-requests/subscriptions",
+                Some(&scope),
+            )
+            .await?;
+        let id = sub["id"]
+            .as_str()
+            .filter(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(unavailable)?;
+        let mut res = self
+            .http
+            .get(format!(
+                "{}/api/pull-requests/events?subscriptionId={id}",
+                self.origin
+            ))
+            .bearer_auth(&self.service)
+            .header("X-Hosty-App-Identity", token)
+            .header("Accept", "text/event-stream")
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !res.status().is_success() {
+            return Err(unavailable());
+        }
+        let mut line = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(|_| unavailable())? {
+            for byte in chunk {
+                if byte == b'\n' {
+                    if let Some(event) = line.strip_prefix(b"event:") {
+                        match event.trim_ascii() {
+                            b"pull-requests.changed" => return Ok(true),
+                            b"stream.revoked" => return Err(auth::denied()),
+                            _ => {}
+                        }
+                    }
+                    line.clear();
+                } else if line.len() < 128 {
+                    line.push(byte)
+                }
+            }
+        }
+        Err(unavailable())
+    }
+}
+
+async fn decode(req: RequestBuilder, body: Option<&Value>) -> Result<Value> {
+    let bytes = receive(if let Some(body) = body {
+        req.json(body)
+    } else {
+        req
+    })
+    .await?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| unavailable())
+}
+
+async fn receive(req: RequestBuilder) -> Result<Vec<u8>> {
+    checked(req.send().await.map_err(|_| unavailable())?).await
+}
+async fn checked(res: reqwest::Response) -> Result<Vec<u8>> {
+    let status = res.status();
+    if !status.is_success() {
+        return Err(match status {
+            StatusCode::UNAUTHORIZED => auth::unauthorized(),
+            StatusCode::FORBIDDEN => Problem(
+                status,
+                "Core отклонил доступ. Проверьте разрешения Harness и подключения.",
+            ),
+            StatusCode::NOT_FOUND => missing(),
+            StatusCode::CONFLICT => conflict(
+                "Состояние изменилось или ресурс занят. Обновите данные и повторите попытку.",
+            ),
+            StatusCode::TOO_MANY_REQUESTS => {
+                Problem(status, "Core ограничил частоту запросов. Повторите позже.")
+            }
+            StatusCode::PAYLOAD_TOO_LARGE => Problem(status, "Превышен допустимый размер данных"),
+            s if s.is_client_error() => {
+                Problem(s, "Core отклонил запрос. Проверьте параметры операции.")
+            }
+            _ => unavailable(),
+        });
+    }
+    bounded(res, 16 * 1024 * 1024).await
+}
+async fn bounded(mut res: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(unavailable());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
