@@ -21,6 +21,10 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/chats", get(chats).post(create))
         .route("/api/chats/{id}", get(history).patch(rename).delete(remove))
         .route("/api/chats/{id}/messages", post(send))
+        .route(
+            "/api/chats/{id}/outputs/{job}/{output}",
+            get(outputs::download),
+        )
         .route("/api/chats/{id}/queue/{job}", delete(dequeue))
         .route("/api/chats/{id}/stop", post(stop))
         .route("/api/chats/{id}/resume", post(resume))
@@ -280,6 +284,7 @@ async fn history(
     let mut messages = vec![];
     let mut queue = vec![];
     let mut pending = vec![];
+    let mut files = outputs::history(&mut tx, &id).await?;
     let rows = sqlx::query(
         "SELECT id,selection,text,state,reason,snapshot FROM jobs WHERE chat=? ORDER BY seq",
     )
@@ -299,6 +304,9 @@ async fn history(
             continue;
         }
         messages.push(json!({"id":job,"role":"user","text":text,"failed":state=="failed"}));
+        if let Some(items) = files.remove(job) {
+            messages.extend(items);
+        }
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
             transcript(&mut messages, job, &snapshot);

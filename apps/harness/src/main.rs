@@ -3,6 +3,7 @@ mod assistant;
 mod auth;
 mod engine;
 mod invocation;
+mod outputs;
 mod providers;
 
 use axum::{
@@ -103,6 +104,7 @@ fn read_json(text: &str) -> Result<Value> {
 #[derive(Clone)]
 struct App {
     db: SqlitePool,
+    output_dir: PathBuf,
     core: Arc<hosty_app::Client>,
     public: String,
     credentials: Arc<Mutex<HashMap<String, String>>>,
@@ -187,8 +189,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(env::var("HOSTY_APP_DATA_DIR").unwrap_or_else(|_| "data".into()));
     std::fs::create_dir_all(&dir)?;
     let db = database(&dir.join("harness.sqlite3")).await?;
+    let output_dir = dir.join("outputs");
+    std::fs::create_dir_all(&output_dir)?;
     let app = App {
         db,
+        output_dir,
         core,
         public,
         credentials: Default::default(),
@@ -215,6 +220,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
+    tokio::spawn(outputs::serve(app.clone()));
     tokio::spawn(engine::serve(app.clone()));
     axum::serve(listener, router(app, dist)).await?;
     Ok(())

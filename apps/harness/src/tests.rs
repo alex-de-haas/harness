@@ -7,6 +7,7 @@ use axum::{
     routing::put,
 };
 use tower::ServiceExt;
+mod output_tests;
 
 // Only Core and the provider are doubles. The Harness router, SDK, worker and
 // file-backed SQLite store exercise the same paths as a running installation.
@@ -109,6 +110,7 @@ enum Scenario {
     KeepRunning,
     RejectStart,
     LoseReplies,
+    Output,
 }
 
 #[derive(Default)]
@@ -119,6 +121,8 @@ struct AgentLog {
     scenario: Scenario,
     stops: Vec<Bytes>,
     stop_polls: usize,
+    downloads: usize,
+    receipts: usize,
 }
 type SharedLog = Arc<Mutex<AgentLog>>;
 
@@ -185,6 +189,7 @@ async fn start_run(
             .into_response(),
         // The provider received the request, but the client gets no snapshot.
         Scenario::LoseReplies => StatusCode::ACCEPTED.into_response(),
+        Scenario::Output => output_tests::image(&session, &run, false).into_response(),
         _ => snapshot(&session, &run, "running").into_response(),
     }
 }
@@ -230,6 +235,9 @@ async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Js
     }
     log.session["nativeState"] = json!("available");
     log.session["revision"] = json!((log.turns.len() + 1).to_string());
+    if matches!(log.scenario, Scenario::Output) {
+        return output_tests::image(log.session["ref"]["id"].as_str().unwrap(), &run, true);
+    }
     snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase)
 }
 
@@ -258,6 +266,8 @@ fn agent_routes(log: SharedLog) -> Router {
         }))
         .route("/sessions/{id}/runs/{run}", put(start_run))
         .route("/runs/{id}", get(read_run))
+        .route("/runs/{id}/outputs/{key}", get(output_tests::download))
+        .route("/runs/{id}/outputs/{key}/ack", put(output_tests::receipt))
         .route("/runs/{id}/stop", put(stop_run))
         .layer(from_fn(async |req: Request<Body>, next: Next| {
             assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer operation");
@@ -281,6 +291,7 @@ impl Fixture {
         let public = serve_local(core_routes(provider)).await;
         let dir = tempfile::tempdir().unwrap();
         let app = App {
+            output_dir: dir.path().to_owned(),
             core: Arc::new(hosty_app::Client::new(&public, APP_ID, "service").unwrap()),
             db: database(&dir.path().join("test.sqlite3")).await.unwrap(),
             public,

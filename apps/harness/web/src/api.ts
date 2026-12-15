@@ -1,4 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js'
+import type { RunOutput } from './model'
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -22,8 +23,8 @@ export function forget() {
   save('session', null)
 }
 
-export async function api<T = void>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
-  const headers = new Headers({ Accept: 'application/json' })
+async function request(path: string, method: string, body?: unknown, signal?: AbortSignal, accept = 'application/json') {
+  const headers = new Headers({ Accept: accept })
   if (grant) headers.set('Authorization', 'Bearer ' + grant)
   if (method !== 'GET') headers.set('X-Harness-Request', '1')
   if (body !== undefined) headers.set('Content-Type', 'application/json')
@@ -36,8 +37,8 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
   } catch {
     throw new Error('Нет связи с Harness. Проверьте подключение и повторите попытку.')
   }
-  const data = await result.json().catch(() => null)
   if (!result.ok) {
+    const data = await result.json().catch(() => null)
     const revoked = result.status === 403 && result.headers.get('x-harness-access') === 'revoked'
     if (result.status === 401 || revoked) {
       forget()
@@ -46,8 +47,39 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
     const fallback = result.status === 403 ? 'Доступ разрешён только администратору.' : 'Ошибка запроса ' + result.status
     throw new HttpError(result.status, typeof data?.error === 'string' ? data.error : fallback)
   }
+  return result
+}
+
+export async function api<T = void>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const result = await request(path, method, body, signal)
+  const data = await result.json().catch(() => null)
   if (!data && result.status !== 204) throw new Error('Некорректный ответ Harness.')
   return data
+}
+
+const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const outputRoute = new RegExp(`^/api/chats/(${uuid})/outputs/${uuid}/(${uuid})$`)
+const maxBytes = 32 * 1024 * 1024
+
+// Embedded assistants may rely on a bearer grant. Only send it to the
+// current chat's output resource, never to URLs found in assistant text.
+export async function outputFile(chatId: string, output: RunOutput, signal: AbortSignal) {
+  const match = output.url?.match(outputRoute)
+  if (!match || match[1] !== chatId || match[2] !== output.id || output.state !== 'ready')
+    throw new Error('Некорректная ссылка на файл.')
+  if ((output.sizeBytes ?? 0) > maxBytes) throw new Error('Файл слишком большой.')
+  const reply = await request(match[0].slice(5), 'GET', undefined,
+    AbortSignal.any([signal, AbortSignal.timeout(60_000)]), 'application/octet-stream')
+  if (Number(reply.headers.get('content-length')) > maxBytes) {
+    await reply.body?.cancel()
+    throw new Error('Файл слишком большой.')
+  }
+  const blob = await reply.blob().catch(() => null)
+  if (!blob || blob.size > maxBytes || (output.sizeBytes != null && blob.size !== output.sizeBytes))
+    throw new Error('Не удалось получить файл целиком.')
+  // An arbitrary document (including SVG or HTML) must never be navigable
+  // as an active document in Harness's origin via its object URL.
+  return blob.slice(0, blob.size, 'application/octet-stream')
 }
 
 export function requestId() {

@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "haas-harness"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -496,8 +496,8 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hosty-app"
-version = "0.3.0"
-source = "git+https://github.com/alex-de-haas/docker-host.git?rev=bb0dad0ff7277ced48ca58c6cf6f9d41bcb93c83#bb0dad0ff7277ced48ca58c6cf6f9d41bcb93c83"
+version = "0.4.0"
+source = "git+https://github.com/alex-de-haas/docker-host.git?rev=df1073bbb2e095b1ac87da3e57e6106f4cfd0330#df1073bbb2e095b1ac87da3e57e6106f4cfd0330"
 dependencies = [
  "reqwest",
  "serde_json",

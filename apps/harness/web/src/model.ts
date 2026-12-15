@@ -16,10 +16,20 @@ export type Chat = Selection & {
   paused?: boolean
   error?: string
 }
+export type RunOutput = {
+  id: string
+  kind: 'file' | 'image' | 'audio' | 'video'
+  state: 'generating' | 'saving' | 'ready' | 'failed' | 'cancelled' | 'expired'
+  name?: string
+  mimeType?: string
+  sizeBytes?: number
+  url?: string
+}
 export type Message = {
   id: string
-  role: 'user' | 'assistant' | 'tool' | 'system'
+  role: 'user' | 'assistant' | 'tool' | 'system' | 'output'
   text: string
+  output?: RunOutput
   failed?: boolean
   durationMs?: number
   state?: string

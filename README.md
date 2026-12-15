@@ -2,7 +2,7 @@
 
 A self-hosted chat client for agents installed through Hosty. The app ID is `haas.harness`. It can run alongside the original Harness with an independent database. It does not import data, account secrets, or native sessions from other installations.
 
-This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/bb0dad0ff7277ced48ca58c6cf6f9d41bcb93c83/packages/app-sdk-rust). Agent providers run independently and own their connections.
+This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/df1073bbb2e095b1ac87da3e57e6106f4cfd0330/packages/app-sdk-rust). Agent providers run independently and own their connections.
 
 ## First integration
 
@@ -11,8 +11,15 @@ This repository contains the new application. The Rust client for the platform i
 - Resume a native session for the same selection. Changing the selection schedules a new native session in the same chat with an explicit choice of how much prior text to carry over.
 - Keep a durable queue, cancel a waiting message, request a stop and wait for confirmation. A per-user limit and a separate provider capacity check govern admission.
 - Review chat history, tool summaries and in-run approval or question requests. The compact panel at `/assistant#draft=...` opens a draft for manual submission.
+- View native agent outputs in the chat. The Codex provider can return generated images when supported by the selected connection and model. This needs Core 0.195.0 or later and Codex Provider 0.16.0 or later.
 
 This first integration observes run snapshots. Agent v2 currently lacks a general live text input operation. Additional prompts wait their turn. Questions that require a separate native continuation, native context cleanup, file uploads, workspace management, MCP delegation, speech and advanced diagnostics are outside this first integration. The profile launch flag is reserved for the delegation policy. A deleted chat removes its local history. Provider-owned history follows the provider's retention policy.
+
+## Output files
+
+The chat shows a placeholder while the agent generates an image, then reveals the finished image once Harness has stored it. Other providers can also supply audio, video and downloadable files through Agent v2. A provider without output support continues to work for text. Harness does not invoke a separate generation API.
+
+Harness keeps up to 16 outputs per run and 32 MiB per output. Allow enough space on the persistent data volume for the `outputs` directory. Transfers use a revalidated user session. After a restart, sign in before the provider's temporary delivery window closes (24 hours for Codex). Harness validates length and SHA-256 before saving a file and acknowledging receipt. Retries reuse the same run. Deleting a chat revokes download access and schedules file cleanup. Context transfer between native sessions carries text only.
 
 ## Open a draft from Shell
 
