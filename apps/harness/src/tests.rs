@@ -1,0 +1,672 @@
+use super::*;
+use axum::{
+    body::{Body, Bytes, to_bytes},
+    extract::{Path as Param, State},
+    http::{HeaderMap, Request, Uri},
+    middleware::{Next, from_fn},
+    routing::put,
+};
+use tower::ServiceExt;
+
+// Only Core and the provider are doubles. The Harness router, SDK, worker and
+// file-backed SQLite store exercise the same paths as a running installation.
+async fn serve_local(routes: Router) -> String {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // Each test owns a separate Tokio runtime, including its loopback servers.
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    base
+}
+
+fn provider_ref() -> Value {
+    json!({"appId":"fixture.agent","installationId":"installation-1","key":"default"})
+}
+
+fn core_routes(provider: String) -> Router {
+    let mut descriptor = provider_ref();
+    descriptor["version"] = json!(2);
+    descriptor["available"] = json!(true);
+    descriptor["displayName"] = json!("Loopback");
+    Router::new()
+        .route(
+            "/api/auth/apps/token",
+            post(async |Json(body): Json<Value>| {
+                assert_eq!(body["code"], "fixture-code");
+                assert_eq!(body["codeVerifier"], "v".repeat(43));
+                Json(json!({"accessToken":"owner","expiresInSeconds":3600,"tokenType":"Bearer"}))
+            }),
+        )
+        .route(
+            "/api/auth/apps/revalidate",
+            post(async |Json(body): Json<Value>| {
+                let (user, role) = match body["accessToken"].as_str() {
+                    Some("owner") => ("alice", "host.admin"),
+                    Some("other") => ("bob", "host.admin"),
+                    Some("member") => ("charlie", "host.user"),
+                    _ => return Json(json!({"active":false})),
+                };
+                Json(json!({"active":true,"appId":APP_ID,"userId":user,"hostRole":role}))
+            }),
+        )
+        .route(
+            "/api/internal/apps/haas.harness/providers/agent",
+            get(async move |headers: HeaderMap, uri: Uri| {
+                assert_eq!(headers["x-hosty-user-token"], "owner");
+                assert_eq!(uri.query(), Some("named=true"));
+                Json(json!({"providers":[descriptor]}))
+            }),
+        )
+        .route(
+            "/api/internal/apps/haas.harness/agent/authorize",
+            post(async move |headers: HeaderMap, Json(body): Json<Value>| {
+                assert_eq!(headers["x-hosty-user-token"], "owner");
+                assert_eq!(body["provider"], provider_ref());
+                Json(
+                    json!({"provider":provider_ref(),"baseUrl":provider,"token":"operation",
+                        "expiresAt":"2099-01-01T00:00:00Z"}),
+                )
+            }),
+        )
+        .layer(from_fn(async |req: Request<Body>, next: Next| {
+            assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer service");
+            next.run(req).await
+        }))
+        .route(
+            "/api/auth/apps/protocol",
+            get(async || Json(json!({"version":2}))),
+        )
+}
+
+#[derive(Default)]
+enum Scenario {
+    #[default]
+    Complete,
+    KeepRunning,
+    RejectStart,
+    LoseReplies,
+}
+
+#[derive(Default)]
+struct AgentLog {
+    session: Value,
+    sessions: Vec<String>,
+    turns: Vec<(String, Value)>,
+    scenario: Scenario,
+    stops: Vec<Bytes>,
+    stop_polls: usize,
+}
+type SharedLog = Arc<Mutex<AgentLog>>;
+
+async fn create_session(
+    State(log): State<SharedLog>,
+    Param(session): Param<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let mut log = log.lock().await;
+    log.sessions.push(session.clone());
+    assert_eq!(
+        body["configuration"]["connection"],
+        json!({"id":"local","revision":"1"})
+    );
+    log.session = json!({
+        "ref":{"id":session,"provider":provider_ref()},"configuration":body["configuration"],
+        "revision":"1","configurationRevision":"1","nativeState":"not_created",
+        "configurationDigest":providers::fingerprint(&body["configuration"]),
+        "activeRun":null,"resolvedSkills":[]
+    });
+    Json(log.session.clone())
+}
+
+fn snapshot(session: &str, run: &str, state: &str) -> Json<Value> {
+    let complete = matches!(state, "succeeded" | "cancelled");
+    let revision = if complete { "2" } else { "1" };
+    let mut data = json!({
+        "ref":{"provider":provider_ref(),"id":run},"sessionId":session,
+        "revision":revision,"configurationRevision":"1","generation":run,
+        "lastSequence":revision,"cursor":revision,
+        "state":state,"phase":if complete {"terminal"} else {"executing"},
+        "stopConfirmed":complete,"writerScopeClosed":complete,"freshness":"current",
+        "observedAt":now(),"pending":[],"messages":[],"tools":[],
+        "effects":{"certainty":"known","unresolvedCallIds":[]}
+    });
+    if state == "cancelled" {
+        data["result"] = json!({"status":"cancelled"});
+    } else if complete {
+        let reply = format!("Answer to {run}");
+        data["result"] = json!({"status":"succeeded","text":reply,"messageId":run});
+        data["messages"] = json!([{"id":run,"role":"assistant","text":reply,"state":"complete"}]);
+    }
+    Json(data)
+}
+
+async fn start_run(
+    State(log): State<SharedLog>,
+    Param((session, run)): Param<(String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut log = log.lock().await;
+    assert_eq!(log.session["ref"]["id"], session);
+    assert_eq!(body["expectedSessionRevision"], log.session["revision"]);
+    assert_eq!(
+        body["configurationRevision"],
+        log.session["configurationRevision"]
+    );
+    log.turns.push((run.clone(), body));
+    match log.scenario {
+        Scenario::RejectStart => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":{"code":"invalid_input","retryable":false}})),
+        )
+            .into_response(),
+        // The provider received the request, but the client gets no snapshot.
+        Scenario::LoseReplies => StatusCode::ACCEPTED.into_response(),
+        _ => snapshot(&session, &run, "running").into_response(),
+    }
+}
+
+async fn stop_run(
+    State(log): State<SharedLog>,
+    Param(run): Param<String>,
+    bytes: Bytes,
+) -> Response {
+    let mut log = log.lock().await;
+    assert_eq!(log.turns.last().unwrap().0, run);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    log.stops.push(bytes);
+    if log.stops.len() == 1 {
+        // Missing acknowledgement after the provider recorded the cancellation.
+        return StatusCode::ACCEPTED.into_response();
+    }
+    Json(
+        json!({"requestId":body["requestId"],"state":"accepted","revision":"1",
+        "run":{"provider":provider_ref(),"id":run}}),
+    )
+    .into_response()
+}
+
+async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Json<Value> {
+    let mut log = log.lock().await;
+    assert_eq!(log.turns.last().unwrap().0, run);
+    let phase = match log.scenario {
+        Scenario::KeepRunning => "running",
+        Scenario::LoseReplies if log.stops.is_empty() => "running",
+        Scenario::LoseReplies => {
+            log.stop_polls += 1;
+            if log.stop_polls == 1 {
+                "running"
+            } else {
+                "cancelled"
+            }
+        }
+        _ => "succeeded",
+    };
+    if phase == "running" {
+        return snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase);
+    }
+    log.session["nativeState"] = json!("available");
+    log.session["revision"] = json!((log.turns.len() + 1).to_string());
+    snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase)
+}
+
+fn agent_routes(log: SharedLog) -> Router {
+    Router::new()
+        .route("/capabilities", get(async || Json(json!({
+            "version":2,"capabilities":["session.resume"],"eventVersions":["agent-event.1"],
+            "configuration":{"resumeCompatible":[]},
+            "limits":{"maxCommandBytes":1048576,"maxEventBytes":65536,
+                "maxSnapshotBytes":1048576,"maxReplayBytes":1048576,
+                "replayRetentionMs":60000,"maxControls":16,"maxPageSize":100}
+        }))))
+        .route("/connections", get(async || Json(json!({"connections":[
+            {"id":"local","revision":"1","name":"Local","ready":true}
+        ],"nextCursor":null}))))
+        .route("/connections/local/models", get(async || Json(json!({
+            "defaultModel":"model", "revision":"1", "models":[
+                {"id":"model","reasoningEfforts":["low","high"],"defaultReasoningEffort":"low"},
+                {"id":"reviewer","reasoningEfforts":["high"],"defaultReasoningEffort":"high"}
+            ]
+        }))))
+        .route("/sessions/{id}", put(create_session).get(async |State(log): State<SharedLog>, Param(id): Param<String>| {
+            let log = log.lock().await;
+            assert_eq!(log.session["ref"]["id"], id);
+            Json(log.session.clone())
+        }))
+        .route("/sessions/{id}/runs/{run}", put(start_run))
+        .route("/runs/{id}", get(read_run))
+        .route("/runs/{id}/stop", put(stop_run))
+        .layer(from_fn(async |req: Request<Body>, next: Next| {
+            assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer operation");
+            assert!(!req.headers().contains_key("x-hosty-user-token"));
+            next.run(req).await
+        }))
+        .with_state(log)
+}
+
+struct Fixture {
+    api: Router,
+    app: App,
+    log: SharedLog,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let log = SharedLog::default();
+        let provider = serve_local(agent_routes(log.clone())).await;
+        let public = serve_local(core_routes(provider)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = App {
+            core: Arc::new(hosty_app::Client::new(&public, APP_ID, "service").unwrap()),
+            db: database(&dir.path().join("test.sqlite3")).await.unwrap(),
+            public,
+            credentials: Default::default(),
+            wake: Default::default(),
+        };
+        let api = router(app.clone(), dir.path().join("dist"));
+        Self {
+            api,
+            app,
+            log,
+            _dir: dir,
+        }
+    }
+
+    async fn send(&self, request: Request<Body>, expected: StatusCode) -> Value {
+        let response = self.api.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(status, expected, "unexpected response: {bytes:?}");
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn get(&self, path: &str, actor: &str, expected: StatusCode) -> Value {
+        let mut req = Request::get(path);
+        if !actor.is_empty() {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {actor}"));
+        }
+        self.send(req.body(Body::empty()).unwrap(), expected).await
+    }
+
+    async fn post(&self, path: &str, actor: &str, body: &Value, expected: StatusCode) -> Value {
+        let req = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {actor}"))
+            .header("X-Harness-Request", "1");
+        self.send(req.body(Body::from(body.to_string())).unwrap(), expected)
+            .await
+    }
+
+    async fn one_slot(&self) {
+        let req = Request::put("/api/settings")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header("X-Harness-Request", "1")
+            .body(Body::from(
+                json!({"maxRuns":1,"instructions":""}).to_string(),
+            ))
+            .unwrap();
+        self.send(req, StatusCode::OK).await;
+    }
+
+    async fn new_chat(&self, text: &str) -> String {
+        let catalog = self.get("/api/connections", "owner", StatusCode::OK).await;
+        let request = json!({
+            "requestId":id(),"connectionId":catalog["connections"][0]["id"],
+            "model":"model","effort":"high","text":text
+        });
+        let created = self
+            .post("/api/chats", "owner", &request, StatusCode::OK)
+            .await;
+        format!("/api/chats/{}", created["id"].as_str().unwrap())
+    }
+
+    async fn wait_for(&self, path: &str, done: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let chat = self.get(path, "owner", StatusCode::OK).await;
+                if done(&chat) {
+                    return chat;
+                }
+                self.app.wake.notify_one();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("chat did not reach expected state")
+    }
+
+    async fn finished(&self, path: &str, turns: usize) -> Value {
+        self.wait_for(path, |chat| {
+            assert_ne!(chat["chat"]["status"], "error", "{chat}");
+            chat["chat"]["status"] == "idle"
+                && chat["messages"].as_array().unwrap().len() >= turns * 2
+        })
+        .await["messages"]
+            .clone()
+    }
+
+    async fn shutdown(self, worker: tokio::task::JoinHandle<()>) {
+        worker.abort();
+        let _ = worker.await;
+        self.app.db.close().await;
+    }
+}
+
+#[tokio::test]
+async fn requires_a_current_administrator_and_protects_cookie_requests() {
+    let f = Fixture::new().await;
+    assert_eq!(
+        f.get("/api/config", "", StatusCode::OK).await["protocol"],
+        2
+    );
+    f.get("/api/chats", "", StatusCode::UNAUTHORIZED).await;
+    f.get("/api/connections", "expired", StatusCode::UNAUTHORIZED)
+        .await;
+    f.get("/api/chats", "member", StatusCode::FORBIDDEN).await;
+
+    let login = json!({"code":"fixture-code","codeVerifier":"v".repeat(43)});
+    let req = Request::post("/api/auth/exchange")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Harness-Request", "1")
+        .body(Body::from(login.to_string()))
+        .unwrap();
+    let response = f.api.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set.contains("HttpOnly"));
+    let cookie = set.split(';').next().unwrap();
+    let req = Request::get("/api/auth/me")
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(f.send(req, StatusCode::OK).await["userId"], "alice");
+    let req = Request::get("/api/auth/me")
+        .header(header::COOKIE, cookie)
+        .header(header::AUTHORIZATION, "Bearer other")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(f.send(req, StatusCode::OK).await["userId"], "bob");
+    let req = Request::post("/api/chats")
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    f.send(req, StatusCode::FORBIDDEN).await;
+    f.app.db.close().await;
+}
+
+#[tokio::test]
+async fn chat_retries_are_idempotent_and_a_second_turn_resumes_the_same_session() {
+    let f = Fixture::new().await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let catalog = f.get("/api/connections", "owner", StatusCode::OK).await;
+    let connection = &catalog["connections"][0];
+    assert_eq!(connection["provider"], "Loopback");
+    assert_eq!(connection["ready"], true);
+    assert_eq!(connection["models"][0]["efforts"], json!(["low", "high"]));
+    let first = json!({
+        "requestId":id(),"connectionId":connection["id"],"model":"model",
+        "effort":"high","profileId":null,"text":"First turn"
+    });
+    let chat = f.post("/api/chats", "owner", &first, StatusCode::OK).await;
+    let retry = f.post("/api/chats", "owner", &first, StatusCode::OK).await;
+    assert_eq!(retry["id"], chat["id"]);
+    let mut conflicting = first.clone();
+    conflicting["text"] = json!("A different prompt with the same request ID");
+    f.post("/api/chats", "owner", &conflicting, StatusCode::CONFLICT)
+        .await;
+    let path = format!("/api/chats/{}", chat["id"].as_str().unwrap());
+    f.get(&path, "other", StatusCode::NOT_FOUND).await;
+    assert_eq!(
+        f.get("/api/chats", "other", StatusCode::OK).await["chats"],
+        json!([])
+    );
+    let messages = f.finished(&path, 1).await;
+    assert_eq!(messages[0]["text"], first["text"]);
+    assert_eq!(messages[1]["role"], "assistant");
+
+    let post_path = format!("{path}/messages");
+    let second = json!({"requestId":id(),"text":"Second turn"});
+    f.post(&post_path, "other", &second, StatusCode::NOT_FOUND)
+        .await;
+    f.post(&post_path, "owner", &second, StatusCode::OK).await;
+    let history = f.finished(&path, 2).await;
+    f.post(&post_path, "owner", &second, StatusCode::OK).await;
+    let retried = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(retried["chat"]["status"], "idle");
+    assert_eq!(retried["messages"], history);
+    assert_eq!(retried["queue"], json!([]));
+    assert_eq!(history.as_array().unwrap().len(), 4);
+    assert_eq!(history[1]["text"], messages[1]["text"]);
+    assert_eq!(history[2]["text"], second["text"]);
+    assert_eq!(history[3]["role"], "assistant");
+
+    let log = f.log.lock().await;
+    assert_eq!(log.sessions.len(), 1);
+    assert_eq!(log.turns.len(), 2);
+    assert_ne!(log.turns[0].0, log.turns[1].0);
+    for (i, (run, command)) in log.turns.iter().enumerate() {
+        assert_eq!(command["continuation"], ["start", "resume"][i]);
+        assert_eq!(command["input"]["text"], history[i * 2]["text"]);
+        assert_eq!(
+            command["selection"],
+            json!({"model":"model","reasoningEffort":"high"})
+        );
+        assert_eq!(history[i * 2 + 1]["text"], format!("Answer to {run}"));
+    }
+    drop(log);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn waiting_for_capacity_can_be_cancelled_before_native_admission() {
+    let f = Fixture::new().await;
+    f.one_slot().await;
+    f.log.lock().await.scenario = Scenario::KeepRunning;
+    let active = f.new_chat("Occupy the only slot").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.wait_for(&active, |v| v["chat"]["status"] == "running")
+        .await;
+    let waiting = f.new_chat("Remove before launch").await;
+    let queued = f
+        .wait_for(&waiting, |v| {
+            v["queue"][0]["reason"]
+                .as_str()
+                .is_some_and(|s| s.contains("лимит"))
+        })
+        .await;
+    assert_eq!(queued["chat"]["status"], "queued");
+    let job = queued["queue"][0]["id"].as_str().unwrap();
+    let cancel = Request::delete(format!("{waiting}/queue/{job}"))
+        .header(header::AUTHORIZATION, "Bearer owner")
+        .header("X-Harness-Request", "1")
+        .body(Body::empty())
+        .unwrap();
+    f.send(cancel, StatusCode::OK).await;
+    f.log.lock().await.scenario = Scenario::Complete;
+    f.finished(&active, 1).await;
+    let cancelled = f.get(&waiting, "owner", StatusCode::OK).await;
+    assert_eq!(cancelled["queue"], json!([]));
+    assert_eq!(cancelled["messages"], json!([]));
+    assert_eq!(f.log.lock().await.turns.len(), 1);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn selected_model_follows_a_starting_handoff_before_its_first_snapshot() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Switch").await;
+    sqlx::query(
+        "UPDATE jobs SET state='starting', selection=json_set(selection,'$.model','reviewer')",
+    )
+    .execute(&f.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.get(&path, "owner", StatusCode::OK).await["chat"]["model"],
+        "reviewer"
+    );
+    f.post(
+        &format!("{path}/messages"),
+        "owner",
+        &json!({"text":"Also check this","requestId":id()}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        f.get(&path, "owner", StatusCode::OK).await["queue"][0]["model"],
+        "reviewer"
+    );
+    f.app.db.close().await;
+}
+
+#[tokio::test]
+async fn restart_after_unknown_admission_reconciles_without_resubmitting() {
+    let f = Fixture::new().await;
+    f.log.lock().await.scenario = Scenario::LoseReplies;
+    let path = f.new_chat("Recover the original native run").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.wait_for(&path, |v| v["chat"]["error"].is_string()).await;
+    worker.abort();
+    let _ = worker.await;
+    f.log.lock().await.scenario = Scenario::Complete;
+    sqlx::query("UPDATE jobs SET retry_at=0")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.finished(&path, 1).await;
+    assert_eq!(f.log.lock().await.turns.len(), 1);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn decision_cannot_follow_a_chat_to_a_different_run() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("First question").await;
+    let current = id();
+    let snapshot = json!({"generation":current,"revision":"3",
+        "pending":[{"id":"approval","revision":"1","kind":"approval","delivery":"continue_run"}]});
+    sqlx::query("UPDATE jobs SET state='running',pending=1,snapshot=?")
+        .bind(snapshot.to_string())
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let page = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(page["pending"][0]["generation"], current);
+    let run = page["pending"][0]["runId"].as_str().unwrap();
+    for (r, g) in [(id(), current.clone()), (run.to_owned(), id())] {
+        let payload = json!({"requestId":id(),"runId":r,"generation":g,
+            "decisionId":"approval","decisionRevision":"1","response":{"kind":"approval","decision":"allow"}});
+        f.post(
+            &format!("{path}/respond"),
+            "owner",
+            &payload,
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    f.app.db.close().await;
+}
+
+#[tokio::test]
+async fn rejected_start_releases_capacity_instead_of_retrying_forever() {
+    let f = Fixture::new().await;
+    f.one_slot().await;
+    f.log.lock().await.scenario = Scenario::RejectStart;
+    let rejected = f.new_chat("Rejected input").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let failed = f
+        .wait_for(&rejected, |v| v["chat"]["status"] == "error")
+        .await;
+    assert_eq!(failed["messages"][0]["failed"], true);
+    assert_eq!(failed["queue"], json!([]));
+    f.log.lock().await.scenario = Scenario::Complete;
+    let next = f.new_chat("Valid input").await;
+    f.finished(&next, 1).await;
+    let log = f.log.lock().await;
+    assert_eq!(log.turns.len(), 2);
+    assert_eq!(log.turns[1].1["input"]["text"], "Valid input");
+    drop(log);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn uncertain_start_and_lost_stop_receipt_replay_identical_stop_bytes() {
+    let f = Fixture::new().await;
+    f.log.lock().await.scenario = Scenario::LoseReplies;
+    let path = f
+        .new_chat("Stop before receiving the provider snapshot")
+        .await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let unknown = f.wait_for(&path, |v| v["chat"]["error"].is_string()).await;
+    assert_eq!(unknown["chat"]["status"], "running");
+    f.post(&format!("{path}/stop"), "owner", &json!({}), StatusCode::OK)
+        .await;
+    f.wait_for(&path, |v| v["chat"]["status"] == "interrupted")
+        .await;
+    let log = f.log.lock().await;
+    assert_eq!(log.turns.len(), 1);
+    assert!(log.stops.len() >= 2);
+    assert!(log.stops.windows(2).all(|pair| pair[0] == pair[1]));
+    let stop: Value = serde_json::from_slice(&log.stops[0]).unwrap();
+    assert!(Uuid::parse_str(stop["requestId"].as_str().unwrap()).is_ok());
+    assert_eq!(stop["fenceIfNotAdmitted"]["sessionId"], log.sessions[0]);
+    assert_eq!(
+        stop["fenceIfNotAdmitted"]["startDigest"],
+        providers::fingerprint(&log.turns[0].1)
+    );
+    // The first GET still said running. Never free the slot on a stop receipt alone.
+    assert!(log.stop_polls >= 2);
+    drop(log);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn queued_switches_transfer_context_only_at_native_session_boundaries() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Design").await;
+    let current = f.get(&path, "owner", StatusCode::OK).await;
+    let messages = format!("{path}/messages");
+    // Enqueue every selection before the worker sees the first turn. A comparison
+    // with the active chat alone misses the return to the original model.
+    for (model, text, context) in [
+        ("reviewer", "Review", "last"),
+        ("reviewer", "Refine", "last"),
+        ("model", "Implement", "all"),
+    ] {
+        let body = json!({
+            "requestId":id(),"connectionId":current["chat"]["connectionId"],
+            "model":model,"effort":"high","text":text,"context":context
+        });
+        f.post(&messages, "owner", &body, StatusCode::OK).await;
+    }
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let history = f.finished(&path, 4).await;
+    let log = f.log.lock().await;
+    assert_eq!(log.sessions.len(), 3);
+    assert_ne!(log.sessions[0], log.sessions[2]);
+    assert_eq!(log.turns.len(), 4);
+    let turns = &log.turns;
+    assert_eq!(turns[1].1["continuation"], "start");
+    assert_eq!(turns[1].1["selection"]["model"], "reviewer");
+    assert_eq!(
+        turns[1].1["context"],
+        json!([{"id":"conversation","text":history[1]["text"]}])
+    );
+    assert_eq!(turns[2].1["continuation"], "resume");
+    assert!(turns[2].1["context"].is_null());
+    assert_eq!(turns[3].1["continuation"], "start");
+    assert_eq!(turns[3].1["selection"]["model"], "model");
+    let mut context = turns[3].1["context"][0]["text"].as_str().unwrap();
+    for message in history.as_array().unwrap().iter().take(6) {
+        context = context
+            .split_once(message["text"].as_str().unwrap())
+            .unwrap()
+            .1;
+    }
+    drop(log);
+    f.shutdown(worker).await;
+}

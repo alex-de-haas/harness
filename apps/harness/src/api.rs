@@ -1,0 +1,565 @@
+use super::*;
+use auth::Actor;
+use axum::{
+    Extension,
+    extract::{Path as Param, State},
+    middleware,
+    routing::{delete, put},
+};
+use sqlx::{Row, sqlite::SqliteRow};
+
+pub fn routes(app: App) -> Router<App> {
+    Router::new()
+        .route("/api/connections", get(connections))
+        .route("/api/profiles", get(profiles).post(create_profile))
+        .route(
+            "/api/profiles/{id}",
+            put(update_profile).delete(remove_profile),
+        )
+        .route("/api/settings", get(settings).put(update_settings))
+        .route("/api/chats", get(chats).post(create))
+        .route("/api/chats/{id}", get(history).patch(rename).delete(remove))
+        .route("/api/chats/{id}/messages", post(send))
+        .route("/api/chats/{id}/queue/{job}", delete(dequeue))
+        .route("/api/chats/{id}/stop", post(stop))
+        .route("/api/chats/{id}/resume", post(resume))
+        .route("/api/chats/{id}/respond", post(respond))
+        .route_layer(middleware::from_fn_with_state(app, auth::protect))
+}
+
+fn field<'a>(data: &'a Value, name: &str, limit: usize) -> Result<&'a str> {
+    data[name]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= limit)
+        .ok_or_else(bad)
+}
+fn request_id(data: &Value) -> Result<String> {
+    Uuid::parse_str(field(data, "requestId", 36)?)
+        .map(|id| id.to_string())
+        .map_err(|_| bad())
+}
+fn selection(data: &Value) -> Result<Value> {
+    let effort = if data["effort"].is_null() || data["effort"] == "" {
+        None
+    } else {
+        Some(field(data, "effort", 128)?)
+    };
+    let profile = if data["profileId"].is_null() {
+        None
+    } else {
+        Some(field(data, "profileId", 64)?)
+    };
+    Ok(
+        json!({"connectionId":field(data,"connectionId",128)?,"model":field(data,"model",512)?,
+        "effort":effort,"profileId":profile}),
+    )
+}
+async fn connections(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
+    providers::catalog(&app, a).await
+}
+async fn settings(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
+    let (max_runs, instructions) = sqlx::query_as::<_, (i64, String)>(
+        "SELECT max_runs,instructions FROM settings WHERE owner=?",
+    )
+    .bind(a.user)
+    .fetch_optional(&app.db)
+    .await?
+    .unwrap_or((4, String::new()));
+    Ok(Json(
+        json!({"instructions":instructions,"maxRuns":max_runs}),
+    ))
+}
+async fn update_settings(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Json(v): Json<Value>,
+) -> Reply {
+    let max = v["maxRuns"]
+        .as_i64()
+        .filter(|n| (1..=64).contains(n))
+        .ok_or_else(bad)?;
+    let instructions = v["instructions"]
+        .as_str()
+        .filter(|v| v.len() <= 65536)
+        .ok_or_else(bad)?;
+    sqlx::query("INSERT INTO settings(owner,max_runs,instructions) VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET max_runs=excluded.max_runs,instructions=excluded.instructions")
+        .bind(a.user).bind(max).bind(instructions).execute(&app.db).await?;
+    app.wake.notify_one();
+    ok()
+}
+fn profile(data: Value, id: &str) -> Result<Value> {
+    let mut p = selection(&data)?;
+    p.as_object_mut().unwrap().remove("profileId");
+    p["id"] = json!(id);
+    p["name"] = json!(field(&data, "name", 256)?.trim());
+    p["instructions"] = json!(
+        data["instructions"]
+            .as_str()
+            .filter(|v| v.len() <= 65536)
+            .ok_or_else(bad)?
+    );
+    p["mcpLaunch"] = json!(data["mcpLaunch"] == true);
+    Ok(p)
+}
+async fn profiles(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
+    let profiles =
+        sqlx::query_scalar::<_, String>("SELECT data FROM profiles WHERE owner=? ORDER BY rowid")
+            .bind(a.user)
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .map(|s| read_json(&s))
+            .collect::<Result<Vec<_>>>()?;
+    Ok(Json(json!({"profiles":profiles})))
+}
+async fn create_profile(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Json(v): Json<Value>,
+) -> Reply {
+    let id = id();
+    sqlx::query("INSERT INTO profiles(id,owner,data) VALUES(?,?,?)")
+        .bind(&id)
+        .bind(&a.user)
+        .bind(profile(v, &id)?.to_string())
+        .execute(&app.db)
+        .await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn update_profile(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(id): Param<String>,
+    Json(v): Json<Value>,
+) -> Reply {
+    if sqlx::query("UPDATE profiles SET data=? WHERE owner=? AND id=?")
+        .bind(profile(v, &id)?.to_string())
+        .bind(a.user)
+        .bind(id)
+        .execute(&app.db)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(missing());
+    }
+    ok()
+}
+async fn remove_profile(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(id): Param<String>,
+) -> Reply {
+    if sqlx::query("DELETE FROM profiles WHERE owner=? AND id=?")
+        .bind(a.user)
+        .bind(id)
+        .execute(&app.db)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(missing());
+    }
+    ok()
+}
+
+const SUMMARY:&str="SELECT c.*,
+    (SELECT j.selection FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active_selection,
+    (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active,
+    (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state='queued') AS queued,
+    (SELECT COALESCE(SUM(pending),0) FROM jobs j WHERE j.chat=c.id) AS attention
+    FROM chats c WHERE owner=?";
+fn summary(row: &SqliteRow) -> Result<Value> {
+    let mut chat = read_json(
+        row.get::<Option<&str>, _>("active_selection")
+            .unwrap_or_else(|| row.get("selection")),
+    )?;
+    let problem = row.get::<Option<&str>, _>("problem");
+    let paused = row.get::<bool, _>("paused");
+    let status = if row.get::<i64, _>("active") > 0 {
+        "running"
+    } else if problem.is_some() {
+        "error"
+    } else if paused {
+        "interrupted"
+    } else if row.get::<i64, _>("queued") > 0 {
+        "queued"
+    } else {
+        "idle"
+    };
+    chat["id"] = json!(row.get::<&str, _>("id"));
+    chat["title"] = json!(row.get::<&str, _>("title"));
+    chat["updatedAt"] = json!(row.get::<&str, _>("updated"));
+    chat["status"] = json!(status);
+    chat["error"] = json!(problem);
+    chat["pendingCount"] = json!(row.get::<i64, _>("attention"));
+    chat["paused"] = json!(paused);
+    Ok(chat)
+}
+async fn chats(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
+    let rows = sqlx::query(&format!("{SUMMARY} ORDER BY updated DESC"))
+        .bind(a.user)
+        .fetch_all(&app.db)
+        .await?;
+    Ok(Json(
+        json!({"chats":rows.iter().map(summary).collect::<Result<Vec<_>>>()?}),
+    ))
+}
+fn entries<'a>(s: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
+    s[k].as_array().into_iter().flatten()
+}
+pub fn answer(s: &Value) -> String {
+    s["result"]["text"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            entries(s, "messages")
+                .filter(|m| m["role"] == "assistant")
+                .filter_map(|m| m["text"].as_str())
+                .last()
+        })
+        .unwrap_or_default()
+        .into()
+}
+fn transcript(messages: &mut Vec<Value>, job: &str, s: &Value) {
+    for t in entries(s, "tools") {
+        messages.push(json!({"id":format!("{job}:tool:{}",t["id"]),"role":"tool","text":t["name"],
+            "state":t["state"],"durationMs":t["durationMs"],"failed":matches!(t["state"].as_str(),Some("failed"|"cancelled"))}));
+    }
+    let mut last = None;
+    for m in entries(s, "messages").filter(|m| m["role"] == "assistant" || m["role"] == "system") {
+        if let Some(text) = m["text"].as_str().filter(|s| !s.is_empty()) {
+            messages.push(json!({"id":format!("{job}:message:{}",m["id"]),"role":m["role"],"text":text,"failed":m["state"]=="interrupted"}));
+            if m["role"] == "assistant" {
+                last = Some(text)
+            }
+        }
+    }
+    if let Some(text) = s["result"]["text"]
+        .as_str()
+        .filter(|s| !s.is_empty() && Some(*s) != last)
+    {
+        messages.push(json!({"id":format!("{job}:result"),"role":"assistant","text":text}));
+    }
+}
+async fn history(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(id): Param<String>,
+) -> Reply {
+    let mut tx = app.db.begin().await?;
+    let chat = summary(
+        &sqlx::query(&format!("{SUMMARY} AND id=?"))
+            .bind(&a.user)
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await?,
+    )?;
+    let mut messages = vec![];
+    let mut queue = vec![];
+    let mut pending = vec![];
+    let rows = sqlx::query(
+        "SELECT id,selection,text,state,reason,snapshot FROM jobs WHERE chat=? ORDER BY seq",
+    )
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for j in rows {
+        let job = j.get::<&str, _>("id");
+        let text = j.get::<&str, _>("text");
+        let state = j.get::<&str, _>("state");
+        if state == "queued" {
+            let mut item = read_json(j.get("selection"))?;
+            item["id"] = json!(job);
+            item["text"] = json!(text);
+            item["reason"] = json!(j.get::<&str, _>("reason"));
+            queue.push(item);
+            continue;
+        }
+        messages.push(json!({"id":job,"role":"user","text":text,"failed":state=="failed"}));
+        if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
+            let snapshot = read_json(data)?;
+            transcript(&mut messages, job, &snapshot);
+            if state == "running" {
+                for d in entries(&snapshot, "pending").filter(|d| d.is_object()) {
+                    let mut decision = d.clone();
+                    decision["runId"] = json!(job);
+                    decision["generation"] = snapshot["generation"].clone();
+                    pending.push(decision);
+                }
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending}),
+    ))
+}
+
+async fn create(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Json(body): Json<Value>,
+) -> Reply {
+    submit(app, actor, None, body).await
+}
+async fn send(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Param(id): Param<String>,
+    Json(body): Json<Value>,
+) -> Reply {
+    submit(app, actor, Some(id), body).await
+}
+async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
+    let request = request_id(&v)?;
+    let text = field(&v, "text", 524288)?;
+    let mode = match v["context"].as_str().unwrap_or("none") {
+        m @ ("none" | "last" | "all") => m,
+        _ => return Err(bad()),
+    };
+    let fingerprint = providers::fingerprint(&json!([chat, v]));
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if let Some((hash, original)) = sqlx::query_as::<_, (String, String)>(
+        "SELECT fingerprint,chat FROM requests WHERE owner=? AND request_id=?",
+    )
+    .bind(&a.user)
+    .bind(&request)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        if hash != fingerprint {
+            return Err(conflict("Запрос с таким номером уже был выполнен"));
+        }
+        return Ok(Json(json!({"id":original,"ok":true})));
+    }
+    let (chat, previous) = if let Some(chat) = chat {
+        let previous =
+            sqlx::query_scalar::<_, String>("SELECT selection FROM chats WHERE owner=? AND id=?")
+                .bind(&a.user)
+                .bind(&chat)
+                .fetch_one(&mut *tx)
+                .await?;
+        (chat, Some(read_json(&previous)?))
+    } else {
+        (id(), None)
+    };
+    let tail=sqlx::query_scalar::<_,String>("SELECT selection FROM jobs WHERE chat=? AND state IN ('queued','starting','running','stopping') ORDER BY seq DESC LIMIT 1")
+        .bind(&chat).fetch_optional(&mut *tx).await?;
+    let effective = tail
+        .as_deref()
+        .map(read_json)
+        .transpose()?
+        .or_else(|| previous.clone());
+    let choice = if v["connectionId"].is_null() {
+        effective.clone().ok_or_else(bad)?
+    } else {
+        selection(&v)?
+    };
+    if let Some(profile) = choice["profileId"].as_str() {
+        let raw =
+            sqlx::query_scalar::<_, String>("SELECT data FROM profiles WHERE owner=? AND id=?")
+                .bind(&a.user)
+                .bind(profile)
+                .fetch_one(&mut *tx)
+                .await?;
+        let p = read_json(&raw)?;
+        if ["connectionId", "model", "effort"]
+            .iter()
+            .any(|k| choice[*k] != p[*k])
+        {
+            return Err(conflict("Профиль изменился. Выберите его заново."));
+        }
+    }
+    if previous.is_none() {
+        let title: String = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(72)
+            .collect();
+        sqlx::query("INSERT INTO chats(id,owner,title,selection,updated) VALUES(?,?,?,?,?)")
+            .bind(&chat)
+            .bind(&a.user)
+            .bind(title)
+            .bind(choice.to_string())
+            .bind(now())
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE chats SET updated=?,problem=NULL,paused=0 WHERE id=?")
+            .bind(now())
+            .bind(&chat)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let changed = effective.is_some_and(|p| p != choice);
+    let reason = if changed {
+        "Смена исполнителя после текущего запуска"
+    } else {
+        "Ожидает запуска"
+    };
+    sqlx::query("INSERT INTO jobs(id,chat,selection,text,context,state,reason) VALUES(?,?,?,?,?,'queued',?)")
+        .bind(id()).bind(&chat).bind(choice.to_string()).bind(text).bind(mode).bind(reason).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO requests(owner,request_id,fingerprint,chat) VALUES(?,?,?,?)")
+        .bind(&a.user)
+        .bind(request)
+        .bind(fingerprint)
+        .bind(&chat)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    app.wake.notify_one();
+    Ok(Json(json!({"id":chat,"ok":true})))
+}
+
+async fn rename(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(id): Param<String>,
+    Json(body): Json<Value>,
+) -> Reply {
+    if sqlx::query("UPDATE chats SET title=? WHERE owner=? AND id=?")
+        .bind(field(&body, "title", 512)?.trim())
+        .bind(a.user)
+        .bind(id)
+        .execute(&app.db)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(missing());
+    }
+    ok()
+}
+async fn dequeue(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param((id, job)): Param<(String, String)>,
+) -> Reply {
+    if sqlx::query("DELETE FROM jobs WHERE chat=? AND id=? AND state='queued' AND EXISTS(SELECT 1 FROM chats WHERE id=? AND owner=?)")
+        .bind(&id).bind(job).bind(&id).bind(a.user).execute(&app.db).await?.rows_affected()==0{return Err(missing())}
+    ok()
+}
+async fn remove(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(id): Param<String>,
+) -> Reply {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM jobs JOIN chats ON chats.id=jobs.chat
+      WHERE chat=? AND owner=? AND state IN ('starting','running','stopping'))",
+    )
+    .bind(&id)
+    .bind(&a.user)
+    .fetch_one(&mut *tx)
+    .await?;
+    if active {
+        return Err(conflict(
+            "Сначала остановите агента и дождитесь подтверждения",
+        ));
+    }
+    if sqlx::query("DELETE FROM chats WHERE id=? AND owner=?")
+        .bind(id)
+        .bind(a.user)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(missing());
+    }
+    tx.commit().await?;
+    ok()
+}
+async fn stop(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(chat): Param<String>,
+) -> Reply {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if sqlx::query("UPDATE chats SET paused=1 WHERE id=? AND owner=?")
+        .bind(&chat)
+        .bind(a.user)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(missing());
+    }
+    sqlx::query("UPDATE jobs SET state='stopping',stop_id=?,retry_at=0 WHERE chat=? AND state IN ('starting','running')")
+        .bind(id()).bind(&chat).execute(&mut *tx).await?;
+    tx.commit().await?;
+    app.wake.notify_one();
+    ok()
+}
+async fn resume(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(chat): Param<String>,
+) -> Reply {
+    if sqlx::query("UPDATE chats SET paused=0,problem=NULL WHERE id=? AND owner=?")
+        .bind(chat)
+        .bind(a.user)
+        .execute(&app.db)
+        .await?
+        .rows_affected()
+        == 0
+    {
+        return Err(missing());
+    }
+    app.wake.notify_one();
+    ok()
+}
+async fn respond(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(chat): Param<String>,
+    Json(mut body): Json<Value>,
+) -> Reply {
+    request_id(&body)?;
+    let decision = field(&body, "decisionId", 256)?;
+    let row = sqlx::query(
+        "SELECT j.id,j.binding,j.snapshot FROM jobs j JOIN chats c ON c.id=j.chat
+        WHERE j.chat=? AND c.owner=? AND j.pending>0 AND j.state='running'",
+    )
+    .bind(chat)
+    .bind(a.user)
+    .fetch_one(&app.db)
+    .await?;
+    let snapshot = read_json(row.get("snapshot"))?;
+    if body["runId"] != row.get::<&str, _>("id")
+        || !body["generation"].is_string()
+        || body["generation"] != snapshot["generation"]
+    {
+        return Err(conflict("Запуск сменился. Откройте актуальный запрос."));
+    }
+    let question = entries(&snapshot, "pending")
+        .find(|d| d["id"] == decision && d["revision"] == body["decisionRevision"])
+        .ok_or_else(|| conflict("Вопрос изменился или уже закрыт"))?;
+    if question["delivery"] != "continue_run" {
+        return Err(conflict("Ответ требует отдельного запуска"));
+    }
+    if question["kind"] != body["response"]["kind"] {
+        return Err(bad());
+    }
+    body.as_object_mut().unwrap().remove("runId");
+    body.as_object_mut().unwrap().remove("generation");
+    body["expectedGeneration"] = snapshot["generation"].clone();
+    body["expectedRevision"] = snapshot["revision"].clone();
+    let agent = app
+        .core
+        .agent(&a.token, &read_json(row.get("binding"))?["provider"])?;
+    let receipt = agent.respond(row.get("id"), &body).await?;
+    if matches!(
+        receipt["state"].as_str(),
+        Some("rejected" | "superseded" | "unknown")
+    ) {
+        return Err(conflict("Провайдер не подтвердил ответ"));
+    }
+    app.wake.notify_one();
+    Ok(Json(receipt))
+}

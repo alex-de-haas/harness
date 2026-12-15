@@ -1,0 +1,76 @@
+import { useLayoutEffect, useRef } from 'react'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { Bot, Check, ChevronRight, CircleHelp, LoaderCircle, Terminal, X } from 'lucide-react'
+import { groupMessages, settingsOf } from './model'
+import type { Catalog, History, Message } from './model'
+import { Respond } from './Decisions'
+import { cn } from './ui'
+
+function Tools({ group }: { group: Message[] }) {
+  return <details className="tool text-sm text-muted">
+    <summary className="flex cursor-pointer items-center gap-2">
+      <Terminal />Вызовы инструментов · {group.length}
+      {group.some(item => item.failed) && <X className="text-danger" aria-label="Есть ошибки" />}
+      <ChevronRight className="caret size-3" />
+    </summary>
+    {group.map(item => <div key={item.id} className="flex items-center gap-2 py-1.5">
+      {item.failed ? <X className="text-danger" aria-label="Ошибка" /> :
+        item.state === 'running' ? <LoaderCircle className="motion-safe:animate-spin" aria-label="Выполняется" /> :
+        item.state === 'unknown' ? <CircleHelp aria-label="Неизвестно" /> :
+        <Check className="text-active" aria-label="Успешно" />}
+      <code className="flex-1 truncate text-xs text-ink">{item.text}</code>
+      {item.durationMs != null && <span className="text-xs tabular-nums">
+        {item.durationMs >= 1000 ? (item.durationMs / 1000).toLocaleString('ru', { maximumFractionDigits: 2 }) + ' с' : item.durationMs + ' мс'}
+      </span>}
+    </div>)}
+  </details>
+}
+
+const plugins = [remarkGfm]
+
+function Entry({ group }: { group: Message[] }) {
+  const first = group[0]
+  if (first.role === 'tool') return <Tools group={group} />
+  if (first.role === 'user') return <article className="user-message">{first.text}</article>
+  if (first.role === 'system') return <p className={cn('text-sm whitespace-pre-wrap text-muted', first.failed && 'text-danger')}>{first.text}</p>
+  return <article className="space-y-3">
+    <strong className="flex items-center gap-2">
+      <span className="grid size-7 place-items-center rounded-lg border"><Bot /></span>Агент
+    </strong>
+    <div className="prose">
+      <Markdown remarkPlugins={plugins} skipHtml
+        components={{ a: props => <a href={props.href} target="_blank" rel="noopener noreferrer">{props.children}</a>,
+          img: props => <span>{props.alt}</span> }}>{first.text}</Markdown>
+    </div>
+  </article>
+}
+
+export function Timeline({ history, refresh, path, catalog }: {
+  history?: History; path: string; refresh: () => void; catalog: Catalog
+}) {
+  const viewport = useRef<HTMLDivElement>(null)
+  const following = useRef(true)
+  const last = history?.messages.at(-1)
+  useLayoutEffect(() => {
+    const node = viewport.current
+    if (node && following.current) node.scrollTop = node.scrollHeight
+  }, [last?.id, last?.text, history?.pending?.length])
+  const profile = history && settingsOf(catalog, history.chat).profile
+  return <div ref={viewport} className="min-h-0 flex-1 overflow-y-auto" onScroll={event => {
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+    following.current = scrollHeight - scrollTop - clientHeight < 80
+  }}>
+    {history ? <div className="column space-y-5 py-6 text-[15px] leading-relaxed wrap-anywhere">
+      {groupMessages(history.messages).map(group => <Entry key={group[0].id} group={group} />)}
+      {history.chat.error && <p role="alert" className="text-sm text-danger">{history.chat.error}</p>}
+      {history.pending?.map(item => <Respond key={JSON.stringify([item.runId, item.generation, item.id, item.revision])}
+        decision={item} path={path} refresh={refresh} />)}
+      {history.chat.status === 'running' && !history.messages.length &&
+        <p className="text-sm text-muted">{profile?.name || 'Агент'} начинает работу…</p>}
+    </div> : <div className="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <div className="grid size-12 place-items-center rounded-2xl bg-selected text-active"><Bot className="size-6" /></div>
+      <h2 className="text-xl font-semibold tracking-tight">Чем помочь?</h2>
+    </div>}
+  </div>
+}

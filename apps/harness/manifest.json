@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "app.0.1",
+  "id": "haas.harness",
+  "name": "Harness",
+  "description": "Chat with installed agent providers using an administrator account.",
+  "version": "0.1.0",
+  "source": {
+    "type": "git",
+    "repository": "https://github.com/alex-de-haas/harness.git",
+    "branch": "main",
+    "manifestPath": "apps/harness/manifest.json",
+    "paths": ["apps/harness", "Cargo.toml", "Cargo.lock", "Dockerfile"]
+  },
+  "runtimeProfiles": [
+    { "key": "docker", "type": "docker", "default": true },
+    { "key": "dev", "type": "localCommand", "development": true }
+  ],
+  "defaultRuntime": "docker",
+  "services": [
+    {
+      "key": "harness",
+      "injection": { "appServiceToken": true, "appIdentityToken": false, "settings": [] },
+      "runtimes": {
+        "docker": {
+          "type": "docker",
+          "image": "ghcr.io/alex-de-haas/harness:0.1.0",
+          "environment": { "PORT": "8080", "HOSTY_RUNTIME_TYPE": "docker" },
+          "ports": [
+            { "key": "http", "containerPort": 8080, "protocol": "http", "public": true }
+          ],
+          "healthcheck": {
+            "type": "exec",
+            "command": "/usr/local/bin/haas-harness healthcheck",
+            "intervalSeconds": 10,
+            "timeoutSeconds": 5,
+            "retries": 3,
+            "gracePeriodSeconds": 10
+          }
+        },
+        "dev": {
+          "type": "localCommand",
+          "workingDirectory": ".",
+          "setup": "npm --prefix apps/harness/web ci && npm --prefix apps/harness/web run build && cargo build --locked -p haas-harness",
+          "command": "cargo run --locked -p haas-harness",
+          "ports": [
+            { "key": "http", "containerPort": 8080, "protocol": "http", "public": true }
+          ],
+          "healthcheck": { "type": "http", "path": "/health", "timeoutSeconds": 5 }
+        }
+      }
+    }
+  ],
+  "data": {
+    "enabled": true,
+    "targets": [
+      { "service": "harness", "runtime": "docker", "containerPath": "/data", "environment": "HOSTY_APP_DATA_DIR" },
+      { "service": "harness", "runtime": "dev", "environment": "HOSTY_APP_DATA_DIR" }
+    ]
+  },
+  "endpoints": [
+    { "key": "http", "service": "harness", "port": "http", "protocol": "http", "public": true }
+  ],
+  "ui": {
+    "icon": "messages-square",
+    "entrypoint": { "endpoint": "http", "path": "/" },
+    "navigation": [
+      { "label": "Harness", "endpoint": "http", "path": "/" }
+    ],
+    "panels": [
+      { "id": "assistant", "label": "Chat", "icon": "message-circle", "endpoint": "http", "path": "/assistant" }
+    ]
+  },
+  "corePermissions": ["providers.agent"]
+}
