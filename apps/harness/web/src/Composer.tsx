@@ -6,9 +6,16 @@ import { choice, different, initialTarget, isSend, settingsOf } from './model'
 import type { Catalog, ContextMode, History, Queued, Selection } from './model'
 import { Badge, Button, IconButton } from './ui'
 import { Picker, Transfer } from './Selection'
+import { AttachedFiles, mentions, useInputMenu } from './InputMenu'
+import type { Attachment } from './InputMenu'
+import { Dictation } from './Voice'
+import './composer.css'
 
 // Undefined text follows Shell's draft. An explicit empty string is a local edit.
-type Draft = { text?: string; selected?: Selection; mode: ContextMode; requestId: string; submittedMode?: ContextMode }
+type Draft = {
+  text?: string; selected?: Selection; mode: ContextMode; requestId: string; submittedMode?: ContextMode
+  appIds?: string[]; files?: Attachment[]
+}
 export const draftKey = (user: string, chat: string) => 'draft:' + encodeURIComponent(user) + ':' + chat
 
 function loadDraft(key: string, incoming: string): Draft {
@@ -16,7 +23,7 @@ function loadDraft(key: string, incoming: string): Draft {
   try { previous = JSON.parse(read(key) || 'null') } catch { /* Discard malformed storage. */ }
   if (!incoming) return previous ?? { mode: 'none', requestId: requestId() }
   const text = [previous?.text, incoming].filter(Boolean).join('\n\n')
-  return { text, mode: 'none', requestId: requestId() }
+  return { ...previous, text, mode: 'none', requestId: requestId(), submittedMode: undefined }
 }
 
 function Queue({ history, catalog, action, busy }: {
@@ -55,14 +62,18 @@ function Queue({ history, catalog, action, busy }: {
 }
 
 type Props = {
-  user: string; history?: History; catalog: Catalog; incoming: string
+  user: string; history?: History; catalog: Catalog; incoming: string; workspaceId?: string
   refreshCatalog: () => void; openSettings: () => void; consume: () => void
   completed: (newId?: string) => void
 }
 
-export function Composer({ user, history, catalog, incoming, refreshCatalog, openSettings, consume, completed }: Props) {
+export function Composer(props: Props) {
+  const key = draftKey(props.user, props.history?.chat.id ?? (props.workspaceId ? 'area:' + props.workspaceId : ''))
+  return <Editor key={key} storageKey={key} {...props} />
+}
+
+function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, storageKey: key }: Props & { storageKey: string }) {
   const chat = history?.chat
-  const key = draftKey(user, chat?.id ?? '')
   const [draft, setDraft] = useState(() => loadDraft(key, incoming))
   const shell = history?.draft
   const text = draft.text ?? (shell ? [...shell.appIds.map(id => '@' + id), shell.prompt].join('\n') : '')
@@ -74,14 +85,19 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
   const { run, busy } = useAction()
   const path = chat ? 'chats/' + encodeURIComponent(chat.id) : 'chats'
   const running = chat?.status === 'running'
-  const canSend = text.trim().length > 0 && valid && !busy
+  const files = draft.files ?? []
+  const appIds = mentions(text, draft.appIds ?? shell?.appIds ?? [])
+  const [recording, setRecording] = useState(false)
   const modify = (changes: Partial<Draft>) => {
     setDraft(current => ({ ...current, ...changes, submittedMode: undefined, requestId: requestId() }))
   }
+  const menu = useInputMenu({ ref: textArea, busy: busy || recording, appIds, files, change: modify })
+  const locked = busy || menu.uploading || recording
+  const canSend = (text.trim().length > 0 || files.length > 0) && valid && !locked
   useEffect(() => {
     if (incoming) consume()
   }, [incoming, consume])
-  const keepDraft = !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
+  const keepDraft = !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
   useEffect(() => {
     save(key, keepDraft ? JSON.stringify(draft) : null)
   }, [key, draft, keepDraft])
@@ -98,12 +114,17 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
   })
   const send = () => {
     if (!canSend) return
+    menu.close()
     void run(async () => {
       // Preserve the exact target and id on retries after a lost response.
       const context = draft.submittedMode ?? (switching ? draft.mode : 'none')
-      setDraft({ ...draft, text, selected, submittedMode: context })
+      setDraft({ ...draft, text, selected, appIds, submittedMode: context })
       const response = await api<{ id: string }>(chat ? path + '/messages' : path, 'POST', {
-        ...choice(selected), text, requestId: draft.requestId,
+        ...choice(selected), requestId: draft.requestId,
+        text: text.trim() ? text : files.map(f => '📎 ' + f.name).join('\n'),
+        ...(files.length ? { fileIds: files.map(f => f.id) } : {}),
+        ...(appIds.length ? { appIds } : {}),
+        ...(!chat && workspaceId ? { workspaceId } : {}),
         ...(chat ? { context } : {}),
       })
       const stored = read(key)
@@ -123,17 +144,35 @@ export function Composer({ user, history, catalog, incoming, refreshCatalog, ope
       <IconButton title="Обновить подключения" onClick={refreshCatalog}><RotateCw /></IconButton>
     </div>}
     <div className="editor">
+      <AttachedFiles items={files} busy={locked} discard={menu.discard} />
       <textarea ref={textArea} rows={2} placeholder="Напишите сообщение…" aria-label="Сообщение"
-        value={text} readOnly={busy} onChange={event => modify({ text: event.target.value })}
-        onKeyDown={event => { if (isSend(event)) { event.preventDefault(); send() } }} />
-      <div className="flex items-center gap-1">
+        value={text} readOnly={busy || recording} onChange={event => {
+          modify({ text: event.target.value })
+          menu.typed(event.target)
+        }}
+        onPaste={event => {
+          const pasted = Array.from(event.clipboardData.files)
+          if (pasted.length) { event.preventDefault(); void menu.upload(pasted) }
+        }}
+        onKeyDown={event => { if (!menu.key(event) && isSend(event)) { event.preventDefault(); send() } }} />
+      <div className="compose-controls flex items-center gap-1">
+        {menu.button}
         <div className="target">
           <Picker catalog={catalog} value={selected} change={selected => modify({ selected, mode: 'none' })}
             openSettings={openSettings} disabled={busy} />
         </div>
-        {running && <IconButton title="Остановить агента" variant="outline" disabled={busy}
-          onClick={() => action('stop', 'POST')}><Square className="size-3.5" /></IconButton>}
-        <IconButton title="Отправить" variant="primary" onClick={send} disabled={!canSend}><ArrowUp /></IconButton>
+        <div className="compose-send flex items-center gap-1">
+          <Dictation disabled={busy || menu.uploading} active={setRecording} insert={transcript => {
+            const field = textArea.current
+            if (!field) return
+            const prefix = /\S$/.test(field.value.slice(0, field.selectionStart)) ? ' ' : ''
+            const suffix = /^\S/.test(field.value.slice(field.selectionEnd)) ? ' ' : ''
+            menu.insert(prefix + transcript + suffix, field.selectionStart, field.selectionEnd)
+          }} />
+          {running && <IconButton title="Остановить агента" variant="outline" disabled={busy}
+            onClick={() => action('stop', 'POST')}><Square className="size-3.5" /></IconButton>}
+          <IconButton title="Отправить" variant="primary" onClick={send} disabled={!canSend}><ArrowUp /></IconButton>
+        </div>
       </div>
     </div>
     <div role="status" className="flex min-h-7 items-center gap-1.5 px-1 text-xs text-muted">

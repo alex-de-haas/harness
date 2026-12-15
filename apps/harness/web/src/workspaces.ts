@@ -1,0 +1,96 @@
+import type { Chat } from './model'
+import type { InspectedPull } from './pulls'
+
+export type Workspace = {
+  id: string
+  title: string
+  pinned: boolean
+  completed: boolean
+  updatedAt: string
+  coreId?: string
+  deleteRequestId?: string
+  pendingAppId?: string
+}
+
+export type Tree = {
+  id: string
+  core?: boolean
+  repository: string
+  branch: string
+  apps: { appId: string; name: string; installed: boolean }[]
+  sessionChanges?: { path: string; status: string; lineStats?: Stats }[]
+  observation?: {
+    error?: string; conflict?: boolean
+    local?: { fileCount: number; lineStats?: Stats; truncated?: boolean; error?: string }
+  }
+  detailError?: string
+  pullRequests: InspectedPull[]
+}
+
+type Stats = { additions: number; deletions: number }
+
+export type Environment = {
+  id: string; state: string; revision: number; label: string; previewUrl?: string; error?: string
+}
+export type Activation = {
+  id: string; apps: string[]; phase: string; returnedApps?: string[]
+  coreWorktreeId?: string; coreProject?: string; coreReturned?: boolean; coreSupersededBy?: string; error?: string
+}
+export type Inspection = {
+  workspace: Workspace
+  previewsUnavailable?: boolean
+  activationsUnavailable?: boolean
+  detail?: { worktrees: Tree[] }
+  environments: Environment[]
+  applications: Record<string, {
+    state: string; error?: string; apps: { id: string; displayName: string; runtimeState: string; previewUrl?: string }[]
+  }>
+  activations: Activation[]
+}
+
+export function workspacePath(id: string) {
+  return 'workspaces/' + encodeURIComponent(id)
+}
+
+export function previewLink(url?: string) {
+  if (!url || !URL.canParse(url)) return
+  const parsed = new URL(url)
+  if (['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password) return parsed.href
+}
+
+export function groupChats(chats: Chat[], areas: Workspace[]) {
+  const groups = new Map(areas.map(area => [area.id, [] as Chat[]]))
+  const loose: Chat[] = []
+  for (const chat of chats) {
+    const group = chat.workspaceId ? groups.get(chat.workspaceId) : undefined
+    ;(group ?? loose).push(chat)
+  }
+  const folders = [...areas]
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned))
+    .map(area => {
+      const members = groups.get(area.id)!
+      return {
+        area, members, pending: members.reduce((n, chat) => n + (chat.pendingCount ?? 0), 0),
+        running: members.some(chat => chat.status === 'running'),
+      }
+    })
+  return { loose, folders }
+}
+
+export function repositoryName(repository: string) {
+  return repository.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1)?.replace(/\.git$/, '') || 'Репозиторий'
+}
+
+export function changes(tree: Tree) {
+  const local = tree.observation?.local
+  const files = tree.sessionChanges ?? []
+  if (files.length > (local?.fileCount ?? 0)) {
+    const stats = files.every(file => file.lineStats)
+      ? files.reduce((total, file) => ({
+          additions: total.additions + file.lineStats!.additions,
+          deletions: total.deletions + file.lineStats!.deletions,
+        }), { additions: 0, deletions: 0 }) : undefined
+    return { count: files.length, stats, truncated: false }
+  }
+  return { count: local?.fileCount, stats: local?.lineStats, truncated: local?.truncated }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "haas-harness"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 edition = "2024"
 publish = false
@@ -10,7 +10,9 @@ hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "df
 axum = "0.8"
 tokio = { version = "1", features = ["macros","rt-multi-thread","net","time","signal","io-util","sync","fs"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls","json","stream"] }
+base64 = "0.22"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio","sqlite"] }
 uuid = { version = "1", features = ["v4","serde"] }
 sha2 = "0.10"

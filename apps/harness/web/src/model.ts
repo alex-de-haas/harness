@@ -3,12 +3,13 @@ export type Connection = { id: string; provider: string; name: string; models: M
 export type Target = { connectionId: string; model: string; effort: string | null }
 export type Selection = Target & { profileId: string | null }
 export type ContextMode = 'none' | 'last' | 'all'
-export type ProfileData = Target & { name: string; instructions: string; mcpLaunch: boolean }
+export type ProfileData = Target & { name: string; instructions: string; mcpLaunch: boolean; skillIds?: string[] }
 export type Profile = ProfileData & { id: string }
 export type Catalog = { connections: Connection[]; profiles: Profile[] }
 export type Settings = { instructions: string; maxRuns: number }
 export type Chat = Selection & {
   id: string
+  workspaceId?: string
   title: string
   status: 'idle' | 'running' | 'queued' | 'error' | 'interrupted'
   updatedAt: string
@@ -29,6 +30,7 @@ export type Message = {
   id: string
   role: 'user' | 'assistant' | 'tool' | 'system' | 'output'
   text: string
+  files?: { id: string; name: string; sizeBytes: number; mediaType: string }[]
   output?: RunOutput
   failed?: boolean
   durationMs?: number

@@ -1,0 +1,193 @@
+import { useState } from 'react'
+import { DropdownMenu } from 'radix-ui'
+import {
+  CircleCheck, Ellipsis, FolderInput, FolderPlus, MessageSquarePlus,
+  PanelRight, Pencil, Pin, PinOff, RotateCcw, Trash2,
+} from 'lucide-react'
+import { api, read, requestId, save } from './api'
+import { useAction, useData } from './data'
+import type { Chat, History } from './model'
+import { Button, IconButton, Loading, Modal, Retry } from './ui'
+import { repositoryName, workspacePath, type Workspace } from './workspaces'
+
+export type AreaAction =
+  | { type: 'create'; chat?: Chat }
+  | { type: 'add'; chat: Chat }
+  | { type: 'attach' | 'rename' | 'delete'; area: Workspace }
+
+export type AreaControls = {
+  open: (id: string) => void
+  start: (id: string) => void
+  manage: (action: AreaAction) => void
+  update: (area: Workspace, patch: { pinned?: boolean; completed?: boolean }) => void
+}
+
+export function linkItems(Item: typeof DropdownMenu.Item, chat: Chat, controls: AreaControls) {
+  if (chat.workspaceId) return
+  return <>
+    <Item onSelect={() => controls.manage({ type: 'create', chat })}><FolderPlus />Создать рабочую область</Item>
+    <Item onSelect={() => controls.manage({ type: 'add', chat })}><FolderInput />Добавить в область</Item>
+  </>
+}
+
+export function areaItems(Item: typeof DropdownMenu.Item, area: Workspace, controls: AreaControls, panel = false) {
+  if (area.deleteRequestId) return <Item onSelect={() => controls.manage({ type: 'delete', area })}>
+    <Trash2 />Продолжить удаление
+  </Item>
+  return <>
+    {!panel && <Item onSelect={() => controls.open(area.id)}><PanelRight />Открыть область</Item>}
+    {!area.completed && <>
+      <Item onSelect={() => controls.start(area.id)}><MessageSquarePlus />Новый чат</Item>
+      <Item onSelect={() => controls.manage({ type: 'attach', area })}><FolderInput />Добавить из чатов</Item>
+    </>}
+    <Item onSelect={() => controls.update(area, { pinned: !area.pinned })}>
+      {area.pinned ? <><PinOff />Открепить</> : <><Pin />Закрепить</>}
+    </Item>
+    <Item onSelect={() => controls.manage({ type: 'rename', area })}><Pencil />Переименовать</Item>
+    <Item onSelect={() => controls.update(area, { completed: !area.completed })}>
+      {area.completed ? <><RotateCcw />Открыть заново</> : <><CircleCheck />Завершить</>}
+    </Item>
+    <Item className="text-danger" onSelect={() => controls.manage({ type: 'delete', area })}><Trash2 />Удалить</Item>
+  </>
+}
+
+export function AreaMenu({ area, controls, panel = false }: { area: Workspace; controls: AreaControls; panel?: boolean }) {
+  return <DropdownMenu.Root>
+    <DropdownMenu.Trigger asChild>
+      <IconButton title={'Действия · ' + area.title} size="xs"><Ellipsis /></IconButton>
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Portal>
+      <DropdownMenu.Content className="menu" align="end">{areaItems(DropdownMenu.Item, area, controls, panel)}</DropdownMenu.Content>
+    </DropdownMenu.Portal>
+  </DropdownMenu.Root>
+}
+
+type DeletePlan = {
+  trees?: { id: string; branch: string; repository: string; changedFiles: string[]; untrackedFiles: string[]; unmergedCommits: number }[]
+  resources?: { id: string; name: string }[]
+  requestId?: string
+  returnTargets?: ({ key: string; name: string; replacement: string } | string)[]
+  warnings?: string[]
+  blockers?: string[]
+}
+
+export async function stopChat(path: string) {
+  await api(path + '/stop', 'POST')
+  const end = Date.now() + 15_000
+  while ((await api<History>(path)).chat.status === 'running') {
+    if (Date.now() > end) throw new Error('Остановка ещё не подтверждена. Чат сохранён.')
+    await new Promise(resolve => setTimeout(resolve, 750))
+  }
+}
+
+function DeleteArea({ area, chats, close, done }: {
+  area: Workspace; chats: Chat[]; close: () => void; done: () => void
+}) {
+  const path = workspacePath(area.id) + '/delete'
+  const { data: plan, error, refresh } = useData<DeletePlan>(path + '/details')
+  const { run, busy } = useAction()
+  const key = 'delete:' + area.id
+  const [localId] = useState(() => read(key) ?? requestId())
+  const id = plan?.requestId ?? area.deleteRequestId ?? localId
+  const [progress, report] = useState('')
+  const running = chats.filter(chat => chat.status === 'running')
+  const remove = () => run(async () => {
+    save(key, id)
+    if (running.length) {
+      report('Останавливаем агентов…')
+      await Promise.all(running.map(chat => stopChat('chats/' + encodeURIComponent(chat.id))))
+    }
+    report('Удаляем рабочую область…')
+    const body = { requestId: id, confirmed: true,
+      returnTargets: plan?.returnTargets?.map(target => typeof target === 'string' ? target : target.key) ?? [] }
+    const end = Date.now() + 90_000
+    for (;;) {
+      const result = await api<{ ok: boolean; state?: string }>(path, 'POST', body)
+      if (result.ok) break
+      if (result.state !== 'pending' || Date.now() > end)
+        throw new Error('Очистка не завершена. Повторите удаление, чтобы продолжить.')
+      await new Promise(resolve => setTimeout(resolve, 3000))
+    }
+    save(key, null)
+    done()
+  })
+  return <Modal title="Удалить рабочую область?" close={() => { if (!busy) close() }}>
+    {error ? <Retry error={error} refresh={refresh} /> : !plan ? <Loading /> : <div className="fields wrap-anywhere">
+      <p>Область «{area.title}» и её данные будут удалены без возможности восстановления.</p>
+      {!!chats.length && <p><b>Чаты и вложения ({chats.length})</b><br />{chats.map(c => c.title).join(', ')}.
+        {!!running.length && ' Работа агентов будет остановлена.'}</p>}
+      {!!plan.resources?.length && <p><b>Окружения</b><br />{plan.resources.map(r => r.name).join(', ')}</p>}
+      {!!plan.trees?.length && <div><b>Рабочие деревья и локальные ветки</b>
+        {plan.trees.map(tree => <p key={tree.id}>{repositoryName(tree.repository)} · {tree.branch}
+          <span className="text-muted"> · Изменено файлов {tree.changedFiles.length + tree.untrackedFiles.length}
+            {' · '}Невлитых коммитов {tree.unmergedCommits}</span></p>)}
+      </div>}
+      {!!plan.returnTargets?.length && <div><b>Вернутся к другой версии</b>
+        {plan.returnTargets.map(target => typeof target === 'string' ? <p key={target}>{target}</p>
+          : <p key={target.key}>{target.name ? target.name + ' → ' + target.replacement : target.key}</p>)}
+      </div>}
+      {[...(plan.warnings ?? []), ...(plan.blockers ?? [])].map(message =>
+        <p key={message} className="text-caution">{message}</p>)}
+      <p className="text-muted">Удалённые ветки на GitHub и pull requests сохранятся.</p>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
+        <Button variant="destructive" disabled={busy} onClick={remove}><Trash2 />
+          {busy ? progress : area.deleteRequestId ? 'Продолжить удаление' : running.length ? 'Остановить и удалить' : 'Удалить'}
+        </Button>
+      </div>
+    </div>}
+  </Modal>
+}
+
+export function ManageArea({ action, chats, areas, close, deleted, done }: {
+  action: AreaAction; chats: Chat[]; areas: Workspace[]; close: () => void
+  deleted: (area: Workspace) => void; done: (areaId?: string, chatId?: string) => void
+}) {
+  const { run, busy } = useAction()
+  const area = 'area' in action ? action.area : undefined
+  const chat = 'chat' in action ? action.chat : undefined
+  const [name, rename] = useState((area?.title ?? chat?.title ?? '').slice(0, 120))
+  const [selected, select] = useState('')
+  if (action.type === 'delete') return <DeleteArea area={action.area}
+    chats={chats.filter(c => c.workspaceId === action.area.id)} close={close} done={() => deleted(action.area)} />
+  const addChat = action.type === 'attach'
+  const options = addChat ? chats.filter(c => !c.workspaceId && c.status !== 'running')
+    : action.type === 'add' ? areas.filter(a => !a.completed && !a.deleteRequestId && !a.pendingAppId) : null
+  const title = { create: 'Новая рабочая область', rename: 'Переименовать область',
+    attach: 'Добавить из чатов', add: 'Добавить в область' }[action.type]
+  const valid = options ? options.some(option => option.id === selected) : !!name.trim()
+  return <Modal title={title} close={() => { if (!busy) close() }}>
+    <form className="fields" onSubmit={event => {
+      event.preventDefault()
+      if (!valid) return
+      void run(async () => {
+        if (action.type === 'create') {
+          const result = await api<{ id: string }>('workspaces', 'POST', { title: name.trim(), chatId: chat?.id })
+          done(result.id, chat?.id)
+        } else if (action.type === 'rename') {
+          await api(workspacePath(action.area.id), 'PATCH', { title: name.trim() })
+          done()
+        } else {
+          const areaId = area?.id ?? selected
+          const chatId = chat?.id ?? selected
+          await api(workspacePath(areaId), 'PATCH', { chatId })
+          done(areaId, chatId)
+        }
+      })
+    }}>
+      {options ? options.length ? <label>{addChat ? 'Чат' : 'Рабочая область'}
+        <select required value={selected} onChange={event => select(event.target.value)}>
+          <option value="" disabled>Выберите из списка</option>
+          {options.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select>
+      </label> : <p>{addChat ? 'Нет свободных чатов без активного запуска.' : 'Сначала создайте или откройте рабочую область.'}</p>
+        : <label>Название<input required maxLength={120} value={name} onChange={event => rename(event.target.value)} /></label>}
+      {(chat || addChat) && !!(options?.length ?? true) &&
+        <p className="text-sm text-muted">Чат перейдёт в рабочую область вместе с историей. Отвязать его не получится.</p>}
+      <div className="flex justify-end gap-2">
+        <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
+        <Button type="submit" disabled={busy || !valid}>{options ? 'Добавить' : action.type === 'create' ? 'Создать' : 'Сохранить'}</Button>
+      </div>
+    </form>
+  </Modal>
+}

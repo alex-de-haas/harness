@@ -1,0 +1,3 @@
+.modal:has(.preferences-wide) {
+  width: min(94vw, 710px);
+}

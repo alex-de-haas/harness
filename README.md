@@ -4,7 +4,7 @@ A self-hosted chat client for agents installed through Hosty. The app ID is `haa
 
 This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/df1073bbb2e095b1ac87da3e57e6106f4cfd0330/packages/app-sdk-rust). Agent providers run independently and own their connections.
 
-## First integration
+## Chat and development
 
 - Sign in with an assigned host administrator account. The backend exchanges the one-time authorization code, validates the user with Core and discovers Agent v2 implementations.
 - Choose a connection, model and reasoning effort directly or create a profile. New chats start without a profile.
@@ -13,7 +13,19 @@ This repository contains the new application. The Rust client for the platform i
 - Review chat history, tool summaries and in-run approval or question requests. The compact panel at `/assistant#draft=...` opens a draft for manual submission.
 - View native agent outputs in the chat. The Codex provider can return generated images when supported by the selected connection and model. This needs Core 0.195.0 or later and Codex Provider 0.16.0 or later.
 
-This first integration observes run snapshots. Agent v2 currently lacks a general live text input operation. Additional prompts wait their turn. Questions that require a separate native continuation, native context cleanup, file uploads, workspace management, MCP delegation, speech and advanced diagnostics are outside this first integration. The profile launch flag is reserved for the delegation policy. A deleted chat removes its local history. Provider-owned history follows the provider's retention policy.
+- Use the plus menu to attach files, include installed app metadata (`@`) and insert saved prompts (`!`). Paste screenshots directly into the composer. The app keeps files in its own SQLite database. Each file can be up to 25 MiB. A message accepts up to 20 files, subject to provider limits. Unsent uploads expire after 24 hours and have a combined 128 MiB limit per user. Deleting the chat removes its local attachments. Provider-owned history follows the provider's retention policy.
+- In **Настройки → Голос**, select an installed speech provider. Dictation requires a secure browser context and microphone access. Stop recording to insert the transcript for editing. A recording can last up to ten minutes. Text-to-speech accepts up to 4,000 characters per reply.
+- Configure **Инструменты MCP** once per user. Review the installed targets and grant requests, filter tools and override the global policy. Core permissions and provider capabilities still apply. The next run uses the latest saved policy. The shared skill library lives in Core. Profiles select one or more skills. Changing the selection starts a fresh native session on the next turn with the last exchange. A package update takes effect in a new native session.
+- Group chats in a workspace, attach an application's repositories, review local changes and PRs, and manage test environments. The activation dialog shows the exact set of eligible apps and Core before switching. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. Hosted pull requests and remote branches remain on GitHub.
+- The pull request list reads current open PRs from Core in pages of 100. The history view adds PRs linked to retained workspaces. While visible, the page listens for Core changes and falls back to timed refreshes. The Core GitHub scheduler determines how fresh the observations are.
+
+Agent v2 currently lacks a general live text input operation, so additional prompts wait their turn. Delegation through an external assistant, native context cleanup and advanced diagnostics remain separate work.
+
+### Permissions for version 0.4
+
+Review the changed manifest before upgrading. In addition to agent and app discovery, the new workflows require workspace and source access, MCP access requests, and reading and managing Core skills. Source access permits creating real worktrees and requesting their removal. Leave the old installation's permissions unchanged.
+
+Grant speech permissions for voice features, environment read and management for previews, and app lifecycle for switching. Switching Core also requires `core.workspace.activate`. Additional Core MCP tools can require separate grants. A disabled tool or denied Core permission stays unavailable even if the global policy allows tools. The app never copies provider credentials to the browser.
 
 ## Output files
 

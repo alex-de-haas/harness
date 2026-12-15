@@ -1,10 +1,15 @@
 mod api;
+mod areas;
 mod assistant;
 mod auth;
+mod bridge;
 mod engine;
+mod inputs;
 mod invocation;
 mod outputs;
 mod providers;
+mod pulls;
+mod tools;
 
 use axum::{
     Json, Router,
@@ -106,6 +111,8 @@ struct App {
     db: SqlitePool,
     output_dir: PathBuf,
     core: Arc<hosty_app::Client>,
+    bridge: bridge::Bridge,
+    views: Arc<pulls::Views>,
     public: String,
     credentials: Arc<Mutex<HashMap<String, String>>>,
     wake: Arc<Notify>,
@@ -128,6 +135,13 @@ async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
     sqlx::raw_sql(include_str!("assistant.sql"))
         .execute(&db)
         .await?;
+    for sql in [
+        include_str!("inputs.sql"),
+        include_str!("tools.sql"),
+        include_str!("areas.sql"),
+    ] {
+        sqlx::raw_sql(sql).execute(&db).await?;
+    }
     Ok(db)
 }
 fn router(app: App, dist: PathBuf) -> Router {
@@ -195,6 +209,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         db,
         output_dir,
         core,
+        bridge: bridge::Bridge::from_env()?,
+        views: Default::default(),
         public,
         credentials: Default::default(),
         wake: Default::default(),
@@ -217,10 +233,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             if assistant::sweep(&maintenance).await.is_err() {
                 eprintln!("Could not expire assistant handoffs");
             }
+            if inputs::sweep(&maintenance).await.is_err() {
+                eprintln!("Could not expire staged uploads");
+            }
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
     tokio::spawn(outputs::serve(app.clone()));
+    tokio::spawn(areas::discovery::serve(app.clone()));
     tokio::spawn(engine::serve(app.clone()));
     axum::serve(listener, router(app, dist)).await?;
     Ok(())

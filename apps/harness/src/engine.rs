@@ -60,7 +60,10 @@ async fn claim(app: &App, actor: &Actor, chat: &str) -> Result<Option<SqliteRow>
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let Some(row)=sqlx::query("SELECT j.*,c.paused,c.selection AS current_selection,c.session_id AS current_session,
         c.binding AS current_binding FROM jobs j JOIN chats c ON c.id=j.chat
-        WHERE j.chat=? AND c.owner=? AND j.state IN ('queued','starting','running','stopping') ORDER BY j.seq LIMIT 1")
+        WHERE j.chat=? AND c.owner=? AND j.state IN ('queued','starting','running','stopping')
+        AND (j.state!='queued' OR NOT EXISTS(SELECT 1 FROM areas w JOIN area_chats m ON w.id=m.area
+              WHERE m.chat=c.id AND (w.deletion IS NOT NULL OR w.preparing IS NOT NULL OR w.completed=1)))
+        ORDER BY j.seq LIMIT 1")
         .bind(chat).bind(&actor.user).fetch_optional(&mut *tx).await? else{return Ok(None)};
     if row.get::<i64, _>("retry_at") > time::OffsetDateTime::now_utc().unix_timestamp() {
         return Ok(None);
@@ -108,7 +111,9 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
         return finish_stopped(app, job).await;
     }
     if binding.is_null() {
+        let skills = tools::profile_skills(app, actor, &selection).await?;
         let reuse = selection == saved(row, "current_selection")?
+            && tools::same_skills(&saved(row, "current_binding")?, &skills)
             && !saved(row, "current_binding")?.is_null();
         if reuse {
             binding = saved(row, "current_binding")?;
@@ -117,6 +122,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             binding = providers::resolve(app, actor, &selection).await?;
             sid = id();
             body = json!({"configuration":{"connection":binding["connection"]}});
+            tools::attach_skills(&mut body, &mut binding, skills);
         }
         let result = sqlx::query(
             "UPDATE jobs SET binding=?,session_id=?,session_body=? WHERE id=? AND state='starting'",
@@ -194,7 +200,12 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
                 "continuation":continuation,"input":{"text":row.get::<&str,_>("text")},
                 "selection":{"model":selection["model"],"reasoningEffort":selection["effort"]}});
             let mode = if selection == saved(row, "current_selection")? {
-                "none"
+                let previous = saved(row, "current_binding")?;
+                if !previous.is_null() && previous["skillIds"] != binding["skillIds"] {
+                    "last"
+                } else {
+                    "none"
+                }
             } else {
                 row.get("context")
             };
@@ -202,6 +213,9 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             if !context.is_empty() {
                 command["context"] = Value::Array(context)
             }
+            inputs::prepare(app, actor, job, &binding["provider"], &mut command).await?;
+            tools::attach_mcp(app, actor, &binding, &mut command).await?;
+            areas::prepare(app, actor, chat, &mut command).await?;
             if sqlx::query("UPDATE jobs SET command=? WHERE id=? AND state='starting'")
                 .bind(command.to_string())
                 .bind(job)
@@ -361,6 +375,7 @@ async fn save(
     let changed=sqlx::query("UPDATE jobs SET snapshot=?,state=?,retry_at=0,pending=? WHERE id=? AND (snapshot IS NOT ? OR state!=? OR retry_at>0)")
         .bind(&data).bind(state).bind(pending).bind(job).bind(&data).bind(state).execute(&mut *tx).await?;
     if changed.rows_affected() > 0 {
+        areas::discovery::observe(&mut tx, job, snapshot, state).await?;
         let problem = (state == "failed").then_some("Провайдер завершил запуск с ошибкой");
         sqlx::query("UPDATE chats SET updated=?,session_id=?,binding=?,selection=?,problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END WHERE id=?")
             .bind(now()).bind(sid).bind(binding.to_string()).bind(selection.to_string()).bind(problem)
@@ -378,14 +393,16 @@ async fn finish_stopped(app: &App, job: &str) -> Result<()> {
 }
 async fn defer(app: &App, job: &str, problem: Problem) -> Result<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let status = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
-        .bind(job)
-        .fetch_one(&mut *tx)
-        .await?;
+    let (status, unsent) =
+        sqlx::query_as::<_, (String, bool)>("SELECT state,command IS NULL FROM jobs WHERE id=?")
+            .bind(job)
+            .fetch_one(&mut *tx)
+            .await?;
     // Unknown delivery must retain the exact run identity and its slot. Only
     // an explicit admission refusal before the first snapshot is conclusive.
-    let rejected =
-        status == "starting" && matches!(problem.0.as_u16(), 400 | 404 | 409 | 413 | 422);
+    let rejected = status == "starting"
+        && (matches!(problem.0.as_u16(), 400 | 404 | 409 | 413 | 422)
+            || (unsent && problem.0 == StatusCode::FORBIDDEN));
     if rejected {
         sqlx::query("UPDATE jobs SET state='failed' WHERE id=?")
             .bind(job)

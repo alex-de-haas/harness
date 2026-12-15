@@ -1,0 +1,313 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+async fn area(f: &Fixture) -> (String, String) {
+    let chat = f.new_chat("start").await;
+    let id = chat.trim_start_matches("/api/chats/").to_owned();
+    let created = f
+        .post(
+            "/api/workspaces",
+            "owner",
+            &json!({"title":"Build","chatId":id}),
+            StatusCode::OK,
+        )
+        .await;
+    (
+        format!("/api/workspaces/{}", created["id"].as_str().unwrap()),
+        id,
+    )
+}
+
+#[tokio::test]
+async fn workspace_membership_and_confirmed_removal_are_owner_scoped() {
+    let f = Fixture::new().await;
+    let (path, chat) = area(&f).await;
+    let detail = f.get(&path, "owner", StatusCode::OK).await;
+    let id = &detail["workspace"]["id"];
+    let list = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(list["chats"][0]["workspaceId"], *id);
+    assert_eq!(list["workspaces"].as_array().unwrap().len(), 1);
+    f.get(&path, "other", StatusCode::NOT_FOUND).await;
+    f.post(
+        "/api/workspaces",
+        "other",
+        &json!({"title":"steal","chatId":chat}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    f.post(
+        "/api/workspaces",
+        "owner",
+        &json!({"title":"duplicate","chatId":chat}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let second = f
+        .post(
+            "/api/chats",
+            "owner",
+            &json!({"workspaceId":id,"requestId":crate::id(),"text":"next",
+        "model":"model","connectionId":list["chats"][0]["connectionId"]}),
+            StatusCode::OK,
+        )
+        .await;
+    let retained = f.new_chat("unrelated").await;
+    let delete = format!("{path}/delete");
+    f.post(
+        &delete,
+        "owner",
+        &json!({"requestId":crate::id()}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let command = json!({"requestId":crate::id(),"confirmed":true});
+    f.post(&delete, "other", &command, StatusCode::NOT_FOUND)
+        .await;
+    f.post(&delete, "owner", &command, StatusCode::OK).await;
+    f.get(
+        &format!("/api/chats/{chat}"),
+        "owner",
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    f.get(
+        &format!("/api/chats/{}", second["id"].as_str().unwrap()),
+        "owner",
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    f.get(&retained, "owner", StatusCode::OK).await;
+    assert_eq!(
+        f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"],
+        json!([])
+    );
+}
+
+fn core_id() -> String {
+    "a".repeat(64)
+}
+
+#[tokio::test]
+async fn native_preparation_requires_proof_before_moving_a_chat() {
+    let session = id();
+    let native = session.clone();
+    let extra=Router::new()
+        .route("/workspace-inspection",get(async move ||Json(json!({"workspaces":[
+            {"id":core_id(),"owner":{"kind":"assistant","appId":"fixture.agent","reference":native},
+             "name":"New feature","participation":{"revision":3,"sessions":[
+               {"userId":"alice","sessionId":native,"appId":"fixture.agent","attached":true,"currentInstallation":false}
+             ]}}]}))))
+        .route("/sessions/{id}/workspace-association/{workspace}/recover-origin",post(
+            async |Param((area,ws)):Param<(String,String)>,Json(input):Json<Value>|{
+                assert_eq!(input["expectedRevision"],3);
+                assert_eq!(input["provider"],provider_ref());
+                assert_eq!(input["runs"].as_object().unwrap().values().next().unwrap(),"generation");
+                Json(json!({"workspace":{"id":ws,"sessions":[{"userId":"alice","sessionId":area,"appId":APP_ID,"attached":true,"currentInstallation":true}]}}))
+            }));
+    let f =
+        Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", extra)).await;
+    let path = f.new_chat("question").await;
+    let chat = path.trim_start_matches("/api/chats/");
+    let job: String = sqlx::query_scalar("SELECT id FROM jobs WHERE chat=?")
+        .bind(chat)
+        .fetch_one(&f.app.db)
+        .await
+        .unwrap();
+    let snapshot = json!({"generation":"generation","tools":[{"name":"prepare_workspace"}]});
+    let mut tx = f.app.db.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE jobs SET state='succeeded',session_id=?,binding=?,command=?,snapshot=? WHERE id=?",
+    )
+    .bind(session)
+    .bind(json!({"provider":provider_ref()}).to_string())
+    .bind(json!({"mcp":{"targets":[{"target":{"kind":"core"}}]}}).to_string())
+    .bind(snapshot.to_string())
+    .bind(&job)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        areas::discovery::observe(&mut tx, &job, &snapshot, "succeeded")
+            .await
+            .is_ok()
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(
+        f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"],
+        json!([])
+    );
+    let a = auth::Actor {
+        user: "alice".into(),
+        token: "owner".into(),
+    };
+    assert!(matches!(
+        areas::discovery::recover(&f.app, &a, &job).await,
+        Ok(true)
+    ));
+    let result = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(result["workspaces"][0]["coreId"], core_id());
+    assert_eq!(
+        result["chats"][0]["workspaceId"],
+        result["workspaces"][0]["id"]
+    );
+}
+fn tree_id() -> String {
+    "b".repeat(64)
+}
+fn platform() -> Router {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    Router::new()
+    .route("/sessions/{id}/workspaces",post(async |Param(id):Param<String>,h:HeaderMap,Json(v):Json<Value>|{
+        assert_eq!(h[header::AUTHORIZATION],"Bearer service");
+        assert_eq!(h["x-hosty-user-token"],"owner");
+        assert_eq!(v["sessionId"],id);
+        assert_eq!(v["appId"],"example.app");
+        Json(json!({"workspaceId":core_id(),"id":tree_id()}))
+    }).get(async ||Json(json!({"workspaces":[{"workspaceId":core_id(),"id":tree_id(),"state":"active","path":"/example","branch":"feature"}]}))))
+    .route("/workspace-inspection",get(async ||Json(json!({"workspaces":[{"id":core_id(),"worktrees":[{"id":tree_id(),"pullRequests":[{"url":"https://github.com/org/repo/pull/42","historical":true}]}]}]}))))
+    .route("/workspace-inspection/{id}/participants",get(async ||Json(json!({"id":core_id(),"revision":7}))))
+    .route("/workspace-inspection/{id}/worktrees/{tree}",get(async ||Json(json!({"id":tree_id(),"workspaceId":core_id(),
+        "pullRequests":[{"url":"https://github.com/org/repo/pull/42","historical":true,"observation":{"state":"merged"}}]}))))
+    .route("/workspace-inspection/{id}/previews",get(async ||Json(json!({"environments":[{"id":"env","revision":8}],"applications":{}}))))
+    .route("/workspace-inspection/{id}/activation/list",post(async ||Json(json!([{"id":"active","apps":["example.app"],"authority":{"omit":true}}]))))
+    .route("/workspace-inspection/{id}/environments/env/stop",post(async |Json(v):Json<Value>|{
+        assert_eq!(v["expectedRevision"],8);Json(json!({"state":"stopped"}))
+    }))
+    .route("/core-environments",post(async |Json(v):Json<Value>|{
+        assert_eq!(v["worktreeIds"],json!([tree_id()]));
+        assert_eq!(v["context"]["workspaceId"],core_id());
+        assert!(v["projectPath"].is_null());
+        Json(json!({"id":"env"}))
+    }))
+    .route("/workspace-inspection/{id}/delete",post(async move |Json(cmd):Json<Value>|{
+        assert!(cmd["removeAttachedSessions"].is_null());
+        let state=if attempts.fetch_add(1,Ordering::SeqCst)==0{"pending"}else{"removed"};
+        Json(json!({"state":state}))
+    }))
+}
+
+#[tokio::test]
+async fn real_worktree_revisions_and_recoverable_cleanup() {
+    let f = Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", platform()))
+        .await;
+    let (path, chat) = area(&f).await;
+    f.post(
+        &format!("{path}/repositories"),
+        "owner",
+        &json!({"requestId":id(),"appId":"example.app"}),
+        StatusCode::OK,
+    )
+    .await;
+    let details = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(details["detail"]["id"], core_id());
+    assert_eq!(
+        details["activations"][0],
+        json!({"id":"active","apps":["example.app"]})
+    );
+    f.post(
+        &format!("{path}/environments"),
+        "owner",
+        &json!({"requestId":id(),"label":"Test","projectPath":"/untrusted"}),
+        StatusCode::OK,
+    )
+    .await;
+    f.post(
+        &format!("{path}/environments/env/stop"),
+        "owner",
+        &json!({"requestId":id(),"expectedRevision":8}),
+        StatusCode::OK,
+    )
+    .await;
+    let actor = auth::Actor {
+        user: "alice".into(),
+        token: "owner".into(),
+    };
+    let mut launch = json!({});
+    assert!(
+        areas::prepare(&f.app, &actor, &chat, &mut launch)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        launch["resources"],
+        json!([{"kind":"worktree","id":tree_id(),"revision":"7"}])
+    );
+    let delete = format!("{path}/delete");
+    let confirm = json!({"confirmed":true,"requestId":id()});
+    let pending = f.post(&delete, "owner", &confirm, StatusCode::OK).await;
+    assert_eq!(pending["state"], "pending");
+    let summary = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(
+        summary["workspaces"][0]["deleteRequestId"],
+        confirm["requestId"]
+    );
+    assert_eq!(summary["chats"][0]["id"], chat);
+    assert_eq!(
+        f.get(&format!("{delete}/details"), "owner", StatusCode::OK)
+            .await["requestId"],
+        confirm["requestId"]
+    );
+    f.post(
+        &format!("/api/chats/{chat}/messages"),
+        "owner",
+        &json!({"text":"blocked","requestId":id()}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    f.post(&delete, "owner", &confirm, StatusCode::OK).await;
+    f.get(&path, "owner", StatusCode::NOT_FOUND).await;
+}
+
+#[tokio::test]
+async fn pulls_are_scoped_paginated_and_invalidated_by_core() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let f=Fixture::with_routes(Router::new()
+        .nest("/api/internal/apps/haas.harness",platform())
+        .route("/api/pull-requests",get(async |uri:Uri,h:HeaderMap|{
+            assert!(uri.query().unwrap().contains("limit=100"));
+            assert!(h.contains_key("x-hosty-app-identity"));
+            Json(json!({"items":[],"cursor":"abc"}))
+        }))
+        .route("/api/pull-requests/repositories",get(async move ||{
+            count.fetch_add(1,Ordering::SeqCst);Json(json!({"repositories":[{"id":"repo"}]}))
+        }))
+        .route("/api/pull-requests/refresh",post(async |Json(v):Json<Value>|{
+            assert_eq!(v["repositories"],json!(["repo"]));Json(json!({"state":"queued"}))
+        }))
+        .route("/api/pull-requests/subscriptions",post(async ||Json(json!({"id":"c".repeat(32)}))))
+        .route("/api/pull-requests/events",get(async ||"event: stream.ready\ndata: {}\n\nevent: pull-requests.changed\ndata: {}\n\n"))
+    ).await;
+    let (path, _) = area(&f).await;
+    f.post(
+        &format!("{path}/repositories"),
+        "owner",
+        &json!({"requestId":id(),"appId":"example.app"}),
+        StatusCode::OK,
+    )
+    .await;
+    for _ in 0..2 {
+        let page = f.get("/api/pulls", "owner", StatusCode::OK).await;
+        assert_eq!(page["linked"][0]["historical"], true);
+    }
+    let history = f.get("/api/pulls/linked", "owner", StatusCode::OK).await;
+    assert_eq!(history["linked"][0]["observation"]["state"], "merged");
+    f.get("/api/pulls?cursor=abc", "owner", StatusCode::OK)
+        .await;
+    f.get(
+        "/api/pulls?cursor=abc%26limit%3D0",
+        "owner",
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let other = f.get("/api/pulls", "other", StatusCode::OK).await;
+    assert_eq!(other["linked"], json!([]));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        f.get("/api/pulls/events", "owner", StatusCode::OK).await["changed"],
+        true
+    );
+    f.post("/api/pulls/refresh", "owner", &json!({}), StatusCode::OK)
+        .await;
+}
