@@ -59,6 +59,70 @@ async fn repairs_a_gap_even_if_the_provider_watermark_has_not_advanced() {
 }
 
 #[tokio::test]
+async fn revoked_assignment_after_lost_start_is_fenced_before_releasing_its_slot() {
+    let f = Fixture::new().await;
+    f.log.lock().await.scenario = Scenario::LoseReplies;
+    let path = f.new_chat("Delegated work").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.wait_for(&path, |v| v["chat"]["error"].is_string()).await;
+    worker.abort();
+    let _ = worker.await;
+    // Model a saved assignment whose profile was deleted during the outage.
+    sqlx::query(
+        "INSERT INTO delegated_chats(child,job,parent_job,profile,revision)
+        SELECT chat,id,'parent','removed',1 FROM jobs WHERE state='starting'",
+    )
+    .execute(&f.app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE jobs SET retry_at=0")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    f.log.lock().await.scenario = Scenario::MissingAdmission;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.wait_for(&path, |v| v["chat"]["status"] == "interrupted")
+        .await;
+    let log = f.log.lock().await;
+    assert_eq!(log.turns.len(), 1);
+    let stop: Value = serde_json::from_slice(&log.stops[0]).unwrap();
+    assert_eq!(
+        stop["fenceIfNotAdmitted"]["startDigest"],
+        providers::fingerprint(&log.turns[0].1)
+    );
+    assert_eq!(stop["fenceIfNotAdmitted"]["sessionId"], log.sessions[0]);
+    assert!(log.stop_polls >= 2);
+    drop(log);
+    let state: String = sqlx::query_scalar("SELECT state FROM jobs")
+        .fetch_one(&f.app.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "cancelled");
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn keeps_the_replayable_tail_when_the_journal_start_expired() {
+    let f = Fixture::new().await;
+    let agent = f.app.core.agent("owner", &provider_ref()).unwrap();
+    let mut old = snapshot("s", "tail", "running").0;
+    old["messages"] = json!([{"id":"m","role":"assistant","text":"Hi"}]);
+    old["historyPartial"] = json!(true);
+    for state in ["running", "succeeded"] {
+        let mut next = snapshot("s", "tail", state).0;
+        next["lastSequence"] = json!("5");
+        next["coverage"] = json!({"messages":"truncated","tools":"truncated"});
+        recovery::restore(&agent, "tail", &old, &mut next)
+            .await
+            .unwrap();
+        assert_eq!(next["messages"][0]["text"], "Hi again");
+        assert_eq!(next["tools"][0]["output"], "ok");
+        assert_eq!(next["historyPartial"], true);
+    }
+    f.app.db.close().await;
+}
+
+#[tokio::test]
 async fn recovers_evicted_events_without_overwriting_control_state_or_replaying_commands() {
     let f = Fixture::new().await;
     let agent = f.app.core.agent("owner", &provider_ref()).unwrap();

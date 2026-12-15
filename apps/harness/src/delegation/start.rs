@@ -100,7 +100,13 @@ pub(crate) async fn start_run(
     job: &str,
     command: &Value,
 ) -> std::result::Result<Value, StartError> {
-    check_assignment(&app.db, job).await?;
+    check_assignment(&app.db, job).await.map_err(|problem| {
+        if matches!(problem, Problem(StatusCode::CONFLICT, REVOKED)) {
+            StartError(problem, "assignment_revoked")
+        } else {
+            problem.into()
+        }
+    })?;
     let saved: Option<(String, String, String)> = sqlx::query_as(
         "SELECT w.workflow,c.id,c.title FROM workflow_admissions w JOIN jobs j ON j.id=w.job
          JOIN chats c ON c.id=j.chat WHERE w.job=?",

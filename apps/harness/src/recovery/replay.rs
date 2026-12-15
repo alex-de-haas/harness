@@ -40,7 +40,7 @@ pub async fn restore(
     let mut messages = Blocks::new(old, "messages");
     let mut tools = Blocks::new(old, "tools");
     // Once a gap was recorded, starting from the newest checkpoint would
-    // silently skip it forever. Rebuild once from the journal, without
+    // silently skip it forever. Attempt a full rebuild, without
     // concatenating the recovered deltas with the old materialized text.
     let repair = partial && repairs < 2;
     if repair || old["lastSequence"] != next["lastSequence"] {
@@ -52,14 +52,20 @@ pub async fn restore(
         };
         let mut batch =
             tokio::time::timeout(Duration::from_secs(3), read(agent, job, from, next)).await;
-        if !matches!(batch, Ok(Some(_))) && next["stopConfirmed"] == true {
-            // A terminal snapshot won't be polled again. Retry the original
-            // cursor before falling back to the provider's retained window.
+        let mut rebuilt = repair;
+        if !matches!(batch, Ok(Some(_))) && repair && old["lastSequence"] != next["lastSequence"] {
+            // The start may have expired or exceeded the replay budget.
+            // Preserve the known prefix and recover the new events before
+            // advancing the checkpoint, keeping the previous gap visible.
+            rebuilt = false;
+            batch = tokio::time::timeout(Duration::from_secs(3), read(agent, job, old, next)).await;
+        } else if !matches!(batch, Ok(Some(_))) && next["stopConfirmed"] == true {
+            // A terminal snapshot won't be polled again.
             batch =
                 tokio::time::timeout(Duration::from_secs(3), read(agent, job, from, next)).await;
         }
         if let Ok(Some(events)) = batch {
-            if repair {
+            if rebuilt {
                 messages = Blocks::default();
                 tools = Blocks::default();
                 partial = false;

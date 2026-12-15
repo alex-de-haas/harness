@@ -244,6 +244,14 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
         }
         match delegation::start_run(app, actor, &binding, &agent, &sid, job, &command).await {
             Ok(data) => data,
+            Err(e) if uncertain && e.code() == "assignment_revoked" => {
+                // A 404 cannot rule out an earlier PUT still in flight. Never
+                // resubmit after revocation. Let the normal stop path fence
+                // that exact command and retain the slot until confirmation.
+                sqlx::query("UPDATE jobs SET state='stopping',stop_id=?,retry_at=0 WHERE id=? AND state='starting'")
+                    .bind(id()).bind(job).execute(&app.db).await?;
+                return Ok(());
+            }
             Err(e)
                 if e.status() == Some(409)
                     && matches!(e.code(), "provider_busy" | "session_busy") =>
