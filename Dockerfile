@@ -21,7 +21,7 @@ ENV PORT=8080 HOSTY_RUNTIME_TYPE=docker HARNESS_WEB_DIR=/opt/harness/web HOSTY_A
 RUN mkdir -p /data && chown 10001:10001 /data
 COPY --from=ui /ui/dist/ /opt/harness/web/
 COPY --from=backend /bin/haas-harness /usr/local/bin/haas-harness
-USER 10001:10001
+COPY --chmod=755 apps/harness/entrypoint.sh /usr/local/bin/harness-start
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --retries=3 CMD ["/usr/local/bin/haas-harness", "healthcheck"]
-ENTRYPOINT ["/usr/local/bin/haas-harness"]
+ENTRYPOINT ["/usr/local/bin/harness-start"]

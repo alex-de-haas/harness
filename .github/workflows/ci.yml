@@ -54,11 +54,15 @@ jobs:
       - name: Smoke test
         run: |
           set -eu
+          mkdir -m 700 "$RUNNER_TEMP/conversations"
           docker run -d --name harness-ci -p 127.0.0.1:8080:8080 \
+            --mount "type=bind,source=$RUNNER_TEMP/conversations,target=/data" \
             -e HOSTY_APP_ID=haas.harness -e HOSTY_APP_SERVICE_TOKEN=ci-only \
             -e HOSTY_CORE_ORIGIN=http://127.0.0.1:1 -e HOSTY_CORE_PUBLIC_ORIGIN=http://127.0.0.1:1 harness:ci
           trap 'docker logs harness-ci; docker rm -f harness-ci' EXIT
           curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:8080/health
           docker exec harness-ci /usr/local/bin/haas-harness healthcheck
+          test -s "$RUNNER_TEMP/conversations/harness.sqlite3"
+          test "$(stat -c %u "$RUNNER_TEMP/conversations/harness.sqlite3")" = "$(id -u)"
           curl -fsS http://127.0.0.1:8080/assistant | grep -q '<!doctype html>' -i
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/chats)" = 401

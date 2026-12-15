@@ -6,7 +6,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "aada9221d0abf70a75cd288ee89ca8cbddac0316" }
+hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "65dbe795928af1141b31ade18460d4966e927c16" }
 axum = "0.8"
 tokio = { version = "1", features = ["macros","rt-multi-thread","net","time","signal","io-util","sync"] }
 serde = { version = "1", features = ["derive"] }

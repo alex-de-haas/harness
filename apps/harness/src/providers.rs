@@ -60,6 +60,12 @@ async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
     let Ok(connections) = list(&agent).await else {
         return unavailable();
     };
+    if connections.is_empty() {
+        return vec![
+            json!({"provider":name,"id":fingerprint(&reference(&provider)),
+            "name":"Нет подключений","ready":false,"models":[],"reason":"Добавьте подключение в настройках провайдера"}),
+        ];
+    }
     let mut out = vec![];
     for c in connections {
         let mut models = vec![];
@@ -97,7 +103,15 @@ async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
 pub async fn catalog(app: &App, actor: Actor) -> Reply {
     let mut tasks = tokio::task::JoinSet::new();
     for p in app.core.providers(&actor.token).await? {
-        tasks.spawn(options(app.clone(), actor.clone(), p));
+        let (app, actor) = (app.clone(), actor.clone());
+        tasks.spawn(async move {
+            match tokio::time::timeout(Duration::from_secs(10), options(app, actor, p.clone())).await {
+                Ok(items) => items,
+                Err(_) => vec![json!({"provider":p["displayName"].as_str().unwrap_or("Провайдер"),
+                    "id":fingerprint(&reference(&p)), "name":"Нет ответа", "models":[], "ready":false,
+                    "reason":"Истекло время ожидания провайдера"})]
+            }
+        });
     }
     let mut rows = vec![];
     while let Some(task) = tasks.join_next().await {

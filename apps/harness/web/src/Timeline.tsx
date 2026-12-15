@@ -64,7 +64,8 @@ export function Timeline({ history, refresh, path, catalog }: {
     {history ? <div className="column space-y-5 py-6 text-[15px] leading-relaxed wrap-anywhere">
       {groupMessages(history.messages).map(group => <Entry key={group[0].id} group={group} />)}
       {history.chat.error && <p role="alert" className="text-sm text-danger">{history.chat.error}</p>}
-      {history.pending?.map(item => <Respond key={item.id + ':' + item.revision} decision={item} path={path} refresh={refresh} />)}
+      {history.pending?.map(item => <Respond key={JSON.stringify([item.runId, item.generation, item.id, item.revision])}
+        decision={item} path={path} refresh={refresh} />)}
       {history.chat.status === 'running' && !history.messages.length &&
         <p className="text-sm text-muted">{profile?.name || 'Агент'} начинает работу…</p>}
     </div> : <div className="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-center">

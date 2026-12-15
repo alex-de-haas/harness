@@ -34,6 +34,8 @@ export type Question = {
   multiple?: boolean
 }
 export type Decision = {
+  runId: string
+  generation: string
   id: string
   revision: string
   kind: 'question' | 'approval'

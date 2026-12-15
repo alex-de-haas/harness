@@ -164,12 +164,16 @@ async fn remove_profile(
 }
 
 const SUMMARY:&str="SELECT c.*,
+    (SELECT j.selection FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active_selection,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state='queued') AS queued,
     (SELECT COALESCE(SUM(pending),0) FROM jobs j WHERE j.chat=c.id) AS attention
     FROM chats c WHERE owner=?";
 fn summary(row: &SqliteRow) -> Result<Value> {
-    let mut chat = read_json(row.get("selection"))?;
+    let mut chat = read_json(
+        row.get::<Option<&str>, _>("active_selection")
+            .unwrap_or_else(|| row.get("selection")),
+    )?;
     let problem = row.get::<Option<&str>, _>("problem");
     let paused = row.get::<bool, _>("paused");
     let status = if row.get::<i64, _>("active") > 0 {
@@ -276,7 +280,14 @@ async fn history(
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
             transcript(&mut messages, job, &snapshot);
-            pending.extend(entries(&snapshot, "pending").cloned());
+            if state == "running" {
+                for d in entries(&snapshot, "pending").filter(|d| d.is_object()) {
+                    let mut decision = d.clone();
+                    decision["runId"] = json!(job);
+                    decision["generation"] = snapshot["generation"].clone();
+                    pending.push(decision);
+                }
+            }
         }
     }
     tx.commit().await?;
@@ -333,8 +344,15 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
     } else {
         (id(), None)
     };
+    let tail=sqlx::query_scalar::<_,String>("SELECT selection FROM jobs WHERE chat=? AND state IN ('queued','starting','running','stopping') ORDER BY seq DESC LIMIT 1")
+        .bind(&chat).fetch_optional(&mut *tx).await?;
+    let effective = tail
+        .as_deref()
+        .map(read_json)
+        .transpose()?
+        .or_else(|| previous.clone());
     let choice = if v["connectionId"].is_null() {
-        previous.clone().ok_or_else(bad)?
+        effective.clone().ok_or_else(bad)?
     } else {
         selection(&v)?
     };
@@ -376,14 +394,7 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
             .execute(&mut *tx)
             .await?;
     }
-    let tail=sqlx::query_scalar::<_,String>("SELECT selection FROM jobs WHERE chat=? AND state IN ('queued','starting','running','stopping') ORDER BY seq DESC LIMIT 1")
-        .bind(&chat).fetch_optional(&mut *tx).await?;
-    let changed = tail
-        .as_deref()
-        .map(read_json)
-        .transpose()?
-        .or(previous)
-        .is_some_and(|p| p != choice);
+    let changed = effective.is_some_and(|p| p != choice);
     let reason = if changed {
         "Смена исполнителя после текущего запуска"
     } else {
@@ -520,6 +531,12 @@ async fn respond(
     .fetch_one(&app.db)
     .await?;
     let snapshot = read_json(row.get("snapshot"))?;
+    if body["runId"] != row.get::<&str, _>("id")
+        || !body["generation"].is_string()
+        || body["generation"] != snapshot["generation"]
+    {
+        return Err(conflict("Запуск сменился. Откройте актуальный запрос."));
+    }
     let question = entries(&snapshot, "pending")
         .find(|d| d["id"] == decision && d["revision"] == body["decisionRevision"])
         .ok_or_else(|| conflict("Вопрос изменился или уже закрыт"))?;
@@ -529,6 +546,8 @@ async fn respond(
     if question["kind"] != body["response"]["kind"] {
         return Err(bad());
     }
+    body.as_object_mut().unwrap().remove("runId");
+    body.as_object_mut().unwrap().remove("generation");
     body["expectedGeneration"] = snapshot["generation"].clone();
     body["expectedRevision"] = snapshot["revision"].clone();
     let agent = app

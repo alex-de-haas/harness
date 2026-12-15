@@ -76,7 +76,12 @@ pub async fn protect(State(app): State<App>, mut req: Request, next: Next) -> Re
     if req.method() != Method::GET && req.method() != Method::HEAD {
         check(req.headers())?
     }
-    let (actor, _) = verify(&app, token(req.headers())?).await?;
+    let (actor, _) = match verify(&app, token(req.headers())?).await {
+        Err(problem @ Problem(StatusCode::FORBIDDEN, _)) => {
+            return Ok(([("x-harness-access", "revoked")], problem).into_response());
+        }
+        other => other?,
+    };
     remember(&app, &actor).await;
     req.extensions_mut().insert(actor);
     Ok(next.run(req).await)

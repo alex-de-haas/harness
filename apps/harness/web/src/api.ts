@@ -38,9 +38,10 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
   }
   const data = await result.json().catch(() => null)
   if (!result.ok) {
-    if (result.status === 401) {
+    const revoked = result.status === 403 && result.headers.get('x-harness-access') === 'revoked'
+    if (result.status === 401 || revoked) {
       forget()
-      if (!path.startsWith('auth/')) window.dispatchEvent(new Event('harness:expired'))
+      if (!path.startsWith('auth/')) window.dispatchEvent(new CustomEvent('harness:expired', { detail: { revoked } }))
     }
     const fallback = result.status === 403 ? 'Доступ разрешён только администратору.' : 'Ошибка запроса ' + result.status
     throw new HttpError(result.status, typeof data?.error === 'string' ? data.error : fallback)

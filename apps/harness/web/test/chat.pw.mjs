@@ -21,7 +21,7 @@ async function mock(page) {
       { id: 'm3', role: 'assistant', text: 'Подготовил выборку из **50 разговоров**. Сравниваю потребление памяти.' },
     ],
     queue: [{ id: 'j1', ...target, reason: 'Достигнут лимит одновременных запусков', text: 'Проверь нагрузку' }],
-    pending: [{ id: 'd1', title: 'Разрешить действие?', revision: '9007199254740993', kind: 'approval' }],
+    pending: [{ runId: 'r1', generation: 'g1', id: 'd1', title: 'Разрешить действие?', revision: '9007199254740993', kind: 'approval' }],
   }
   const profiles = []
   const responses = {
@@ -54,6 +54,20 @@ async function mock(page) {
 const btn = (page, name) => page.getByRole('button', { name, exact: true })
 const input = page => page.getByRole('textbox', { name: 'Сообщение' })
 
+test('history and stop stay usable without a catalog, but disappear if access is revoked', async ({page}) => {
+  await mock(page)
+  await page.route('**/api/connections', route => route.fulfill({ status: 503, json: {error:'Нет ответа'} }))
+  await page.goto('/?chat=c1')
+  await expect(page.getByText('Как растёт память на длинных историях?')).toBeVisible()
+  await expect(btn(page, 'Остановить агента')).toBeEnabled()
+  await page.route('**/api/chats/c1', route => route.fulfill({
+    status: 403, headers: { 'x-harness-access': 'revoked' }, json: { error: 'Доступ отозван' },
+  }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(btn(page, 'Войти через Core')).toBeVisible()
+  await expect(page.getByText('Как растёт память на длинных историях?')).toHaveCount(0)
+})
+
 test('assistant keeps draft unsent, sends once on Enter, stays compact', async ({ page }) => {
   const calls = await mock(page)
   await page.setViewportSize({ width: 360, height: 740 })
@@ -83,7 +97,8 @@ test('running chat, switch, decision, stop, cancel', async ({ page }) => {
   await expect(page.getByText('read_file')).toBeVisible()
   await btn(page, 'Разрешить').click()
   await expect(btn(page, 'Разрешить')).toHaveCount(0)
-  expect(calls[0].body).toMatchObject({ decisionId: 'd1', decisionRevision: '9007199254740993', response: { kind: 'approval', decision: 'allow' } })
+  expect(calls[0].body).toMatchObject({ runId: 'r1', generation: 'g1', decisionId: 'd1', decisionRevision: '9007199254740993',
+    response: { kind: 'approval', decision: 'allow' } })
   await btn(page, 'Agent · Основной · Model One · medium').click()
   await page.getByLabel('Модель').selectOption('two')
   await btn(page, 'Применить').click()

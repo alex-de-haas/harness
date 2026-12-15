@@ -132,6 +132,18 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
         }
     }
     let agent = app.core.agent(&actor.token, &binding["provider"])?;
+    // A previous process may have crashed after persisting the command but before
+    // recording admission. Reconcile this exact UUID before replaying the PUT.
+    let uncertain = status == "starting" && !command.is_null();
+    if uncertain {
+        match agent.run(job).await {
+            Ok(snapshot) if snapshot["sessionId"] == sid => {
+                return save(app, job, chat, &sid, &binding, &selection, &snapshot).await;
+            }
+            Err(error) if error.status() == Some(404) => {}
+            _ => return Err(unconfirmed()),
+        }
+    }
     if status == "stopping" {
         let mut stop = saved(row, "stop_body")?;
         if stop.is_null() {
@@ -203,7 +215,10 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
         }
         match agent.start_run(&sid, job, &command).await {
             Ok(data) => data,
-            Err(e) if matches!(e.code(), "provider_busy" | "session_busy") => {
+            Err(e)
+                if e.status() == Some(409)
+                    && matches!(e.code(), "provider_busy" | "session_busy") =>
+            {
                 let reason = if e.code() == "provider_busy" {
                     "Все слоты провайдера заняты"
                 } else {
@@ -213,6 +228,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
                     .bind(reason).bind(job).execute(&app.db).await?;
                 return Ok(());
             }
+            Err(_) if uncertain => return Err(unconfirmed()),
             Err(e) => return Err(e.into()),
         }
     };
@@ -222,6 +238,12 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     save(app, job, chat, &sid, &binding, &selection, &snapshot).await
 }
 
+fn unconfirmed() -> Problem {
+    Problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Не удалось подтвердить состояние запуска. Повторяем проверку.",
+    )
+}
 async fn build_context(
     app: &App,
     actor: &Actor,
@@ -246,6 +268,14 @@ async fn build_context(
                 .await?
                 .ok_or_else(|| conflict("Профиль удалён. Выберите исполнителя."))?;
         let p = read_json(&raw)?;
+        if ["connectionId", "model", "effort"]
+            .iter()
+            .any(|key| p[*key] != selection[*key])
+        {
+            return Err(conflict(
+                "Исполнитель профиля изменился. Выберите его заново.",
+            ));
+        }
         if let Some(instructions) = p["instructions"].as_str().filter(|s| !s.trim().is_empty()) {
             blocks.push(json!({"id":"profile","text":instructions}));
         }
@@ -309,7 +339,11 @@ async fn save(
         _ if current == "stopping" => "stopping",
         _ => "running",
     };
-    let pending = snapshot["pending"].as_array().map_or(0, Vec::len) as i64;
+    let pending = if state == "running" {
+        snapshot["pending"].as_array().map_or(0, Vec::len) as i64
+    } else {
+        0
+    };
     let mut compact = snapshot.clone();
     if let Some(tools) = compact["tools"].as_array_mut() {
         for tool in tools {

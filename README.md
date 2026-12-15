@@ -2,7 +2,7 @@
 
 A self-hosted chat client for agents installed through Hosty. The app ID is `haas.harness`. It can run alongside the original Harness with an independent database. It does not import data, account secrets, or native sessions from other installations.
 
-This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/aada9221d0abf70a75cd288ee89ca8cbddac0316/packages/app-sdk-rust). Agent providers run independently and own their connections.
+This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/65dbe795928af1141b31ade18460d4966e927c16/packages/app-sdk-rust). Agent providers run independently and own their connections.
 
 ## First integration
 
@@ -24,7 +24,7 @@ docker build -t ghcr.io/alex-de-haas/harness:0.1.0 .
 
 Install [the manifest](apps/harness/manifest.json) in a test Core with the local image available. Review the `providers.agent` permission. Select the Docker runtime for normal operation. Grant an administrator access and configure a provider in its own application. This early build expects the image to be built locally.
 
-One Rust process serves the built React app, the HTTP API and the queue. Port 8080 is internal. Mount persistent writable storage at `/data` for UID 10001, including the SQLite WAL. Use a single instance per database. Back up the data as private conversation content. Core injects the app identity and service credentials. The process refuses to run as a different app. A restart needs a fresh authenticated visit to resume observation and queue dispatch. Grants stay out of SQLite.
+One Rust process serves the built React app, the HTTP API and the queue. Port 8080 is internal. Mount persistent writable storage at `/data`, including the SQLite WAL. The startup script drops privileges to the volume owner, using UID 10001 for a private subdirectory on root-owned mounts. Use a single instance per database. Back up the data as private conversation content. Core injects the app identity and service credentials. The process refuses to run as a different app. A restart needs a fresh authenticated visit to resume observation and queue dispatch. Grants stay out of SQLite.
 
 The optional local development runtime needs Node 24, npm, stable Rust and the native build toolchain. Core assigns the port and data directory. No separate Node service is required at runtime.
 

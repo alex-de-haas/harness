@@ -4,6 +4,7 @@
 !apps
 !apps/harness
 !apps/harness/Cargo.toml
+!apps/harness/entrypoint.sh
 !apps/harness/src
 !apps/harness/src/**
 !apps/harness/web

@@ -17,8 +17,12 @@ function answer(question: Question, data: FormData) {
 export function Respond({ path, decision, refresh }: { path: string; decision: Decision; refresh: () => void }) {
   const [warning, setWarning] = useState('')
   const { busy, run } = useAction()
+  if (!decision.runId || !decision.generation) {
+    return <p role="alert" className="text-sm text-caution">Не удалось определить запуск для ответа. Обновите чат.</p>
+  }
   const send = (response: unknown) => run(async () => {
     await api(path + '/respond', 'POST', {
+      runId: decision.runId, generation: decision.generation,
       decisionId: decision.id, decisionRevision: decision.revision, requestId: requestId(), response,
     })
     refresh()

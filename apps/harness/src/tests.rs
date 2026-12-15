@@ -495,6 +495,83 @@ async fn waiting_for_capacity_can_be_cancelled_before_native_admission() {
 }
 
 #[tokio::test]
+async fn selected_model_follows_a_starting_handoff_before_its_first_snapshot() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Switch").await;
+    sqlx::query(
+        "UPDATE jobs SET state='starting', selection=json_set(selection,'$.model','reviewer')",
+    )
+    .execute(&f.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.get(&path, "owner", StatusCode::OK).await["chat"]["model"],
+        "reviewer"
+    );
+    f.post(
+        &format!("{path}/messages"),
+        "owner",
+        &json!({"text":"Also check this","requestId":id()}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        f.get(&path, "owner", StatusCode::OK).await["queue"][0]["model"],
+        "reviewer"
+    );
+    f.app.db.close().await;
+}
+
+#[tokio::test]
+async fn restart_after_unknown_admission_reconciles_without_resubmitting() {
+    let f = Fixture::new().await;
+    f.log.lock().await.scenario = Scenario::LoseReplies;
+    let path = f.new_chat("Recover the original native run").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.wait_for(&path, |v| v["chat"]["error"].is_string()).await;
+    worker.abort();
+    let _ = worker.await;
+    f.log.lock().await.scenario = Scenario::Complete;
+    sqlx::query("UPDATE jobs SET retry_at=0")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.finished(&path, 1).await;
+    assert_eq!(f.log.lock().await.turns.len(), 1);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn decision_cannot_follow_a_chat_to_a_different_run() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("First question").await;
+    let current = id();
+    let snapshot = json!({"generation":current,"revision":"3",
+        "pending":[{"id":"approval","revision":"1","kind":"approval","delivery":"continue_run"}]});
+    sqlx::query("UPDATE jobs SET state='running',pending=1,snapshot=?")
+        .bind(snapshot.to_string())
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let page = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(page["pending"][0]["generation"], current);
+    let run = page["pending"][0]["runId"].as_str().unwrap();
+    for (r, g) in [(id(), current.clone()), (run.to_owned(), id())] {
+        let payload = json!({"requestId":id(),"runId":r,"generation":g,
+            "decisionId":"approval","decisionRevision":"1","response":{"kind":"approval","decision":"allow"}});
+        f.post(
+            &format!("{path}/respond"),
+            "owner",
+            &payload,
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    f.app.db.close().await;
+}
+
+#[tokio::test]
 async fn rejected_start_releases_capacity_instead_of_retrying_forever() {
     let f = Fixture::new().await;
     f.one_slot().await;

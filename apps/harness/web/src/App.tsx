@@ -107,7 +107,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
     else history.refresh()
   }
   const error = history.error || connections.error || profiles.error
-  const waiting = (view.chat && !history.data) || !connections.data || !profiles.data
+  const waiting = view.chat ? !history.data : !connections.data || !profiles.data
 
   return <div className="flex h-dvh overflow-hidden">
     <Sidebar chats={list} error={chats.error} refresh={chats.refresh} current={view.chat} manage={manage}
@@ -161,7 +161,10 @@ export function App() {
   }
   useEffect(() => {
     void verify()
-    const expire = () => identify(null)
+    const expire = (event: Event) => {
+      identify(null)
+      setProblem((event as CustomEvent).detail?.revoked ? 'Доступ к приложению отозван.' : '')
+    }
     window.addEventListener('harness:expired', expire)
     return () => window.removeEventListener('harness:expired', expire)
   }, [])
