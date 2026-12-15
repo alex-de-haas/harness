@@ -2,7 +2,7 @@
 
 A self-hosted chat client for agents installed through Hosty. The app ID is `haas.harness`. It can run alongside the original Harness with an independent database. It does not import data, account secrets, or native sessions from other installations.
 
-This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/ff732876d65cdd3dd9c0b15858f19e75c1eaa81d/packages/app-sdk-rust). Agent providers run independently and own their connections.
+This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/bb0dad0ff7277ced48ca58c6cf6f9d41bcb93c83/packages/app-sdk-rust). Agent providers run independently and own their connections.
 
 ## First integration
 
@@ -20,12 +20,14 @@ Review the Assistant role and select this installation in Shell. The Assistant v
 
 The panel opens an editable draft with the app IDs shown as plain `@app.id` references. References grant no access to the applications. Choose a connection and press Enter to send. Edits stay in the current browser tab. The saved incoming draft is consumed when a message is successfully queued. Attachments are not advertised.
 
+After sign-in, the embedded panel verifies the parent installation and the current user through Core. It reports readiness directly to that window. The readiness message includes the current chat route and excludes draft text, chat titles and credentials.
+
 ## Runtime
 
 Build from the repository root with Docker BuildKit.
 
 ```sh
-docker build -t ghcr.io/alex-de-haas/harness:0.2.0 .
+docker build -t ghcr.io/alex-de-haas/harness:0.2.1 .
 ```
 
 Install [the manifest](apps/harness/manifest.json) in a test Core with the local image available. Review `providers.agent` for model access and `apps.read` for validating incoming app references. Select the Docker runtime for normal operation. Grant an administrator access and configure a provider in its own application. This early build expects the image to be built locally. Preserve installed image digests across restarts. Build revisions under distinct version tags and update through the normal installation workflow.

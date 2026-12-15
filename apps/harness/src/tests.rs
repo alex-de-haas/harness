@@ -30,6 +30,12 @@ fn core_routes(provider: String) -> Router {
     descriptor["available"] = json!(true);
     descriptor["displayName"] = json!("Loopback");
     Router::new()
+        .route("/api/internal/apps/haas.harness/ui/bootstrap",get(async |headers:HeaderMap| {
+            assert!(headers.contains_key("x-hosty-user-token"));
+            Json(json!({"version":1,"userId":"alice","coreOrigin":"http://core.test",
+                "app":{"appId":"haas.harness","installationId":"harness"},
+                "peer":{"appId":"shell","installationId":"current","origins":["https://shell.test"]}}))
+        }))
         .route(
             "/api/auth/apps/token",
             post(async |Json(body): Json<Value>| {
@@ -369,6 +375,23 @@ impl Fixture {
         let _ = worker.await;
         self.app.db.close().await;
     }
+}
+
+#[tokio::test]
+async fn panel_requires_the_same_user_and_an_exact_host() {
+    let f = Fixture::new().await;
+    let path = "/api/ui/bootstrap?parentOrigin=https%3A%2F%2Fshell.test";
+    f.get(path, "", StatusCode::UNAUTHORIZED).await;
+    f.get(path, "other", StatusCode::FORBIDDEN).await;
+    f.get(
+        "/api/ui/bootstrap?parentOrigin=https%3A%2F%2Fother.test",
+        "owner",
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let data = f.get(path, "owner", StatusCode::OK).await;
+    assert_eq!(data["userId"], "alice");
+    assert_eq!(data["peer"]["appId"], "shell");
 }
 
 #[tokio::test]

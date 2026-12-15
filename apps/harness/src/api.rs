@@ -2,7 +2,7 @@ use super::*;
 use auth::Actor;
 use axum::{
     Extension,
-    extract::{Path as Param, State},
+    extract::{Path as Param, Query, State},
     middleware,
     routing::{delete, put},
 };
@@ -10,6 +10,7 @@ use sqlx::{Row, sqlite::SqliteRow};
 
 pub fn routes(app: App) -> Router<App> {
     Router::new()
+        .route("/api/ui/bootstrap", get(bootstrap))
         .route("/api/connections", get(connections))
         .route("/api/profiles", get(profiles).post(create_profile))
         .route(
@@ -25,6 +26,27 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/chats/{id}/resume", post(resume))
         .route("/api/chats/{id}/respond", post(respond))
         .route_layer(middleware::from_fn_with_state(app, auth::protect))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Parent {
+    parent_origin: String,
+}
+
+async fn bootstrap(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Query(parent): Query<Parent>,
+) -> Reply {
+    let data = app
+        .core
+        .ui_bootstrap(&actor.token, &parent.parent_origin)
+        .await?;
+    if data["userId"] != actor.user {
+        return Err(auth::denied());
+    }
+    Ok(Json(data))
 }
 
 fn field<'a>(data: &'a Value, name: &str, limit: usize) -> Result<&'a str> {

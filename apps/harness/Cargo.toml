@@ -1,12 +1,12 @@
 [package]
 name = "haas-harness"
-version = "0.2.0"
+version = "0.2.1"
 license = "MIT"
 edition = "2024"
 publish = false
 
 [dependencies]
-hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "ff732876d65cdd3dd9c0b15858f19e75c1eaa81d" }
+hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "bb0dad0ff7277ced48ca58c6cf6f9d41bcb93c83" }
 axum = "0.8"
 tokio = { version = "1", features = ["macros","rt-multi-thread","net","time","signal","io-util","sync"] }
 serde = { version = "1", features = ["derive"] }
