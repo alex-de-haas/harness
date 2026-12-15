@@ -35,6 +35,7 @@ export type Message = {
   agents?: import('./NativeAgents').AgentSummary[]
   job?: string
   streaming?: boolean
+  preview?: boolean
   text: string
   files?: { id: string; name: string; sizeBytes: number; mediaType: string }[]
   output?: RunOutput

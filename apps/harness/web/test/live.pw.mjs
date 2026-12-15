@@ -26,10 +26,17 @@ test('NDJSON reaches the chat before history catches up and the final reply repl
   // Every history poll still returns only the prompt until the stream is visible.
   const replies = page.locator('article .prose')
   await expect(replies).toHaveText([reply.text])
+  const pin = page.getByRole('button', { name: 'Закрепить ответ' })
+  const consult = page.getByRole('button', { name: 'Консультация' })
+  await expect(pin).toBeDisabled()
+  await expect(consult).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Копировать ответ' })).toBeEnabled()
 
   const final = { ...reply, text: 'Проверяю сборку. Все тесты прошли.' }
   chat.status = 'idle'
   responses['chats/c'] = { chat, queue: [], messages: [prompt, final] }
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await expect(replies).toHaveText([final.text])
+  await expect(pin).toBeEnabled()
+  await expect(consult).toBeEnabled()
 })

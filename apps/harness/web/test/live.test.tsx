@@ -50,9 +50,12 @@ it('batches split UTF-8 frames, preserves pins and first appearance, and reconci
   expect(result.current).toBe(history)
   await advance(30)
   expect(result.current?.messages.map(m => m.text)).toEqual(['продолжение', 'текст целиком', 'чтение'])
-  expect(result.current?.messages[0]).toMatchObject({ pinned: true, streaming: true })
+  expect(result.current?.messages[0]).toMatchObject({ pinned: true, streaming: true, preview: true })
+  expect(result.current?.messages[1].preview).toBe(true)
   rerender({ ...history, live: { job: 'run', sequence: String(start + 1n) } })
   expect(result.current?.messages.map(m => m.text)).toEqual(['начало', 'текст целиком', 'чтение'])
+  expect(result.current?.messages[0].preview).toBeFalsy()
+  expect(result.current?.messages[1].preview).toBe(true)
   expect(feeds).toHaveLength(1)
   const final = { ...history, live: undefined }
   rerender(final)

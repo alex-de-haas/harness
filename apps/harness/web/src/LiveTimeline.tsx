@@ -62,7 +62,11 @@ export function useLiveHistory(history?: History) {
 
   if (!history || !updates || updates.chat !== chat || updates.job !== job) return history
   const fresh = new Map<string, Message>()
-  for (const frame of updates.frames) if (frame.sequence > watermark) fresh.set(frame.message.id, frame.message)
+  // Even a completed live reply can be ahead of the persisted snapshot.
+  // Only the history endpoint confirms a saved ID and its quotable text.
+  for (const frame of updates.frames) if (frame.sequence > watermark) {
+    fresh.set(frame.message.id, { ...frame.message, preview: true })
+  }
   if (!fresh.size) return history
   const messages = history.messages.map(item => {
     const next = fresh.get(item.id)
