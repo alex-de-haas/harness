@@ -5,6 +5,7 @@ repo=ghcr.io/alex-de-haas/harness
 version=$(jq -er .version apps/harness/manifest.json)
 image="$repo:$version"
 sources=()
+declare -A digests
 for arch in amd64 arm64; do
   docker load -i "$RUNNER_TEMP/images/harness-$arch.tar.gz"
   test "$(docker image inspect harness:ci --format '{{.Os}}/{{.Architecture}}')" = "linux/$arch"
@@ -12,7 +13,10 @@ for arch in amd64 arm64; do
   source="$repo:sha-$GITHUB_SHA-$arch"
   docker tag harness:ci "$source"
   docker push "$source"
-  sources+=("$source")
+  digest=$(docker buildx imagetools inspect "$source" | awk '$1 == "Digest:" {print $2}')
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+  digests[$arch]=$digest
+  sources+=("$repo@$digest")
 done
 
 # Fail closed on registry errors. A re-run may verify an existing release,
@@ -25,14 +29,11 @@ if ! inspect 2>"$RUNNER_TEMP/inspect-error"; then
     cat "$RUNNER_TEMP/inspect-error" >&2
     exit 1
   fi
-  docker buildx imagetools create --tag "$image" \
-    --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-    --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-    "${sources[@]}"
+  docker buildx imagetools create --tag "$image" "${sources[@]}"
   inspect
 fi
-jq -e --arg revision "$GITHUB_SHA" '
-  .annotations["org.opencontainers.image.revision"] == $revision and
-  ([.manifests[].platform | .os + "/" + .architecture] | sort) == ["linux/amd64", "linux/arm64"]
+jq -e --arg amd "${digests[amd64]}" --arg arm "${digests[arm64]}" '
+  ([.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort) ==
+  [["linux", "amd64", $amd], ["linux", "arm64", $arm]]
 ' "$RUNNER_TEMP/index.json"
-echo "Published $image at $(sha256sum "$RUNNER_TEMP/index.json" | cut -d" " -f1)" >> "$GITHUB_STEP_SUMMARY"
+echo "Verified $image for linux/amd64 and linux/arm64" >> "$GITHUB_STEP_SUMMARY"
