@@ -290,10 +290,18 @@ async fn history(
             }
         }
     }
+    let mut result = json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending});
+    if let Some((prompt, ids)) = sqlx::query_as::<_, (String, String)>(
+        "SELECT prompt,app_ids FROM assistant_drafts WHERE chat=?",
+    )
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        result["draft"] = json!({"prompt":prompt,"appIds":read_json(&ids)?});
+    }
     tx.commit().await?;
-    Ok(Json(
-        json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending}),
-    ))
+    Ok(Json(result))
 }
 
 async fn create(
@@ -350,7 +358,8 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
         .as_deref()
         .map(read_json)
         .transpose()?
-        .or_else(|| previous.clone());
+        .or_else(|| previous.clone())
+        .filter(|p| p["connectionId"] != "");
     let choice = if v["connectionId"].is_null() {
         effective.clone().ok_or_else(bad)?
     } else {
@@ -385,6 +394,19 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
             .bind(title)
             .bind(choice.to_string())
             .bind(now())
+            .execute(&mut *tx)
+            .await?;
+    } else if previous.as_ref().is_some_and(|p| p["connectionId"] == "") {
+        // Consume an external draft only in the same transaction that queues
+        // the user's first message. A rejected request leaves it editable.
+        sqlx::query("DELETE FROM assistant_drafts WHERE chat=?")
+            .bind(&chat)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE chats SET updated=?,selection=?,problem=NULL,paused=0 WHERE id=?")
+            .bind(now())
+            .bind(choice.to_string())
+            .bind(&chat)
             .execute(&mut *tx)
             .await?;
     } else {

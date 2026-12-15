@@ -45,7 +45,13 @@ export type Decision = {
   input?: unknown
   questions?: Question[]
 }
-export type History = { chat: Chat; messages: Message[]; queue: Queued[]; pending?: Decision[] }
+export type History = {
+  chat: Chat
+  messages: Message[]
+  queue: Queued[]
+  pending?: Decision[]
+  draft?: { prompt: string; appIds: string[] }
+}
 
 export function choice(source: Selection): Selection {
   const { connectionId, profileId, model, effort } = source
