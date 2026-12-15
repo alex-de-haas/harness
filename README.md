@@ -19,9 +19,26 @@ This repository contains the new application. The Rust client for the platform i
 - Group chats in a workspace, attach an application's repositories, review local changes and PRs, and manage test environments. The activation dialog shows the exact set of eligible apps and Core before switching. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. Hosted pull requests and remote branches remain on GitHub.
 - The pull request list reads current open PRs from Core in pages of 100. The history view adds PRs linked to retained workspaces. While visible, the page listens for Core changes and falls back to timed refreshes. The Core GitHub scheduler determines how fresh the observations are.
 
-Agent v2 currently lacks a general live text input operation, so additional prompts wait their turn. Delegation through an external assistant, native context cleanup and advanced diagnostics remain separate work.
+### Collaboration
 
-### Permissions for version 0.4
+- Pin individual prompts and replies. The pin button in the header jumps to any saved message. Pins stay local to the chat and are never added to an agent's prompt.
+- Start a consultation from a message. Review the quote, ask a question and choose a profile or connection. The linked chat shares the original workspace, including write access to its worktrees. Only the quotation and question are sent. Return an excerpt to the original draft and edit it before sending.
+- For agent-initiated delegation, enable **Harness · Делегирование** in **Настройки → Инструменты MCP** and allow MCP launch on each eligible profile. Providers with Agent v2 workflow support can list approved profiles, assign work and read the assigned turn's status and answer. A delegated chat cannot delegate recursively. The user and provider concurrency limits still apply.
+- Native subagents belong to the provider run. Expand their status in the timeline for the prompt, messages and tool summaries that the provider exposes. These observations are separate from linked Harness chats.
+
+### Diagnostics and recovery
+
+Open the chart icon in a chat for a breakdown by turn, or switch to its workspace for a session summary. The table highlights errors, repeated calls and clipped payloads. Arguments and results are stored locally with the job, up to 32 KiB each per call, and only fetched when expanded. Treat backups as sensitive. Older releases retained only tool summaries. A provider can also clip or omit content before it reaches Harness.
+
+The composer displays the context window and remaining connection limits when available. Diagnostics distinguish provider token counts from estimates based on recorded text. Estimates exclude hidden context and are unsuitable for billing.
+
+After an interruption the worker looks up the same run and keeps the slot reserved until the provider confirms completion. **Проверить состояние** wakes the worker. When a snapshot has been shortened, Harness attempts a bounded replay through its cursor. Gaps outside the provider's retained window are marked as incomplete. Sign in again after a restart to resume reconciliation.
+
+**Новый контекст** starts a fresh native session on the next prompt while preserving the conversation. Choose how much prior text to transfer. Agent v2 currently lacks explicit compaction and general live text input operations, so additional prompts wait their turn.
+
+### Permissions for version 0.5
+
+The upgrade adds the **agent-sessions** role with the **session.subagents** capability for Core-authorized workflow callbacks. It keeps the Core permission list from 0.4. The role alone never enables profile launches.
 
 Review the changed manifest before upgrading. In addition to agent and app discovery, the new workflows require workspace and source access, MCP access requests, and reading and managing Core skills. Source access permits creating real worktrees and requesting their removal. Leave the old installation's permissions unchanged.
 

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ContextMenu, Dialog, DropdownMenu } from 'radix-ui'
 import {
   Activity, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Ellipsis, Inbox, LogOut,
-  Folder, FolderOpen, FolderPlus, GitPullRequest, Pin, Plus,
+  Folder, FolderOpen, FolderPlus, GitFork, GitPullRequest, MessagesSquare, Pin, Plus,
   MessageSquare, Moon, PanelLeft, Pencil, Settings, SquarePen, Sun, Trash2, WifiOff, X,
 } from 'lucide-react'
 import { read, save } from './api'
@@ -28,7 +28,8 @@ function StatusIcon({ chat }: { chat: Chat }) {
     case 'queued': return <Clock3 aria-label="В очереди" />
     case 'error': return <CircleAlert className="text-danger" aria-label="Ошибка" />
     case 'interrupted': return <WifiOff aria-label="Прервано" />
-    default: return <MessageSquare />
+    default: return chat.linkKind === 'delegate' ? <GitFork aria-label="Делегирование" />
+      : chat.linkKind === 'consult' ? <MessagesSquare aria-label="Консультация" /> : <MessageSquare />
   }
 }
 
@@ -49,7 +50,7 @@ function ChatRow({ chat, selected, select, manage, controls }: {
         <button className="flex min-w-0 flex-1 items-center gap-2.5 px-1 py-2 text-left"
           onKeyDown={event => { if (event.key === 'Delete') manage({ chat, type: 'delete' }) }}
           aria-current={selected ? 'page' : undefined} onClick={select}>
-          {chat.workspaceId && !chat.pendingCount && chat.status === 'idle'
+          {chat.workspaceId && !chat.linkKind && !chat.pendingCount && chat.status === 'idle'
             ? <span className="mx-1.5 size-1.5 shrink-0 rounded-full bg-muted/40" /> : <StatusIcon chat={chat} />}
           <span title={title} className="truncate">{title}</span>
         </button>

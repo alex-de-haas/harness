@@ -3,12 +3,16 @@ mod areas;
 mod assistant;
 mod auth;
 mod bridge;
+mod delegation;
+mod diagnostics;
 mod engine;
 mod inputs;
 mod invocation;
+mod links;
 mod outputs;
 mod providers;
 mod pulls;
+mod recovery;
 mod tools;
 
 use axum::{
@@ -42,6 +46,7 @@ use uuid::Uuid;
 const APP_ID: &str = "haas.harness";
 type Result<T> = std::result::Result<T, Problem>;
 type Reply = Result<Json<Value>>;
+#[derive(Debug)]
 struct Problem(StatusCode, &'static str);
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
@@ -139,6 +144,9 @@ async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
         include_str!("inputs.sql"),
         include_str!("tools.sql"),
         include_str!("areas.sql"),
+        include_str!("links.sql"),
+        include_str!("delegation.sql"),
+        include_str!("diagnostics/schema.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&db).await?;
     }
@@ -154,6 +162,7 @@ fn router(app: App, dist: PathBuf) -> Router {
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/logout", post(auth::logout))
         .merge(assistant::routes())
+        .merge(delegation::routes())
         .merge(api::routes(app.clone()))
         .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(SetResponseHeaderLayer::overriding(

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 mod tests;
 
 const CORE: &str = "hosty:core";
+const WORKFLOW: &str = "harness:delegation";
 const REFRESH: &str = "Список инструментов или правила изменились. Обновите настройки.";
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -69,8 +70,8 @@ async fn write(db: &SqlitePool, owner: &str, edit: Edit) -> Result<String> {
         || policy.targets.len() > 200
         || policy
             .targets
-            .values()
-            .filter(|target| target.enabled)
+            .iter()
+            .filter(|(id, target)| id.as_str() != WORKFLOW && target.enabled)
             .count()
             > 16
         || policy.targets.iter().any(|(name, target)| {
@@ -147,10 +148,89 @@ fn identity(target: &Value) -> String {
 }
 
 fn supports(capabilities: &Value, id: &str) -> bool {
-    let needs = if id == CORE { "mcp.core" } else { "mcp.apps" };
+    let needs = match id {
+        CORE => "mcp.core",
+        WORKFLOW => "workflow.subagents",
+        _ => "mcp.apps",
+    };
     capabilities["capabilities"]
         .as_array()
         .is_some_and(|caps| caps.iter().any(|cap| cap == needs))
+}
+
+// SHA-256 of JSON.stringify(tool) for the corresponding Hosty Agent v2
+// workflowTools definition. The provider rechecks these before auto-allowing.
+const DELEGATION: [(&str, &str, &str); 3] = [
+    (
+        "subagent_profiles",
+        "Показать профили, которым можно делегировать работу.",
+        "6367434ccf002d1e52f8dfd1a4d8abf1fd6063f0f5c5b1e6af16edf502e45340",
+    ),
+    (
+        "subagent_spawn",
+        "Создать дочерний чат и поставить задание выбранному профилю.",
+        "6429200f0139ce926409cba7991c4424c3a415e101f7c3932ae7cc39de537e0b",
+    ),
+    (
+        "subagent_status",
+        "Проверить состояние и прочитать результат делегированного задания.",
+        "6a89603a603b1be9fab80994a97ee3292894e03682d28cfe79b83d7914bdf4e7",
+    ),
+];
+
+fn workflow_identity(installation: &str) -> String {
+    providers::fingerprint(&json!([WORKFLOW, APP_ID, installation]))
+}
+
+fn workflow_catalog(installation: &str) -> Value {
+    let tools: Vec<_> = DELEGATION.iter().map(|(name,description,definition)| {
+        json!({"name":name,"description":description,"definition":definition,"group":"Делегирование"})
+    }).collect();
+    json!({"id":WORKFLOW,"name":"Harness · Делегирование","identity":workflow_identity(installation),
+        "ready":true,"offered":true,"denied":[],"tools":tools})
+}
+
+fn workflow_selection(policy: &Policy, installation: &str) -> Option<Value> {
+    let access = policy.targets.get(WORKFLOW)?;
+    if !access.enabled || access.identity != workflow_identity(installation) {
+        return None;
+    }
+    let mut tools = Vec::new();
+    let mut rules = serde_json::Map::new();
+    for (name, _, definition) in DELEGATION {
+        // Workflow actions inherit automatic execution at the provider unless
+        // an explicit ask rule is supplied. Materialize even inherited modes.
+        let mode = match access.rules.get(name) {
+            Some(rule) if rule.mode == Mode::Run && rule.definition != definition => Mode::Ask,
+            Some(rule) => rule.mode,
+            None => policy.default,
+        };
+        if mode == Mode::Disabled {
+            continue;
+        }
+        tools.push(name);
+        let rule = if mode == Mode::Run {
+            json!({"mode":"run","definition":definition})
+        } else {
+            json!({"mode":"ask"})
+        };
+        rules.insert(name.to_owned(), rule);
+    }
+    (!tools.is_empty()).then(|| json!({"tools":tools,"policy":{"default":"ask","tools":rules}}))
+}
+
+pub(crate) async fn delegation_policy<'a>(
+    db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+    owner: &str,
+    installation: &str,
+) -> Result<Option<Value>> {
+    let data: Option<String> = sqlx::query_scalar("SELECT policy FROM mcp_settings WHERE owner=?")
+        .bind(owner)
+        .fetch_optional(db)
+        .await?;
+    let Some(data) = data else { return Ok(None) };
+    let policy = serde_json::from_str(&data).map_err(|_| bad())?;
+    Ok(workflow_selection(&policy, installation))
 }
 
 fn selection(agents: &Value, capabilities: &Value, policy: &Policy) -> Vec<Value> {
@@ -159,6 +239,9 @@ fn selection(agents: &Value, capabilities: &Value, policy: &Policy) -> Vec<Value
         let Some(id) = target["id"].as_str() else {
             continue;
         };
+        if id == WORKFLOW {
+            continue;
+        }
         let Some(access) = policy.targets.get(id) else {
             continue;
         };
@@ -209,7 +292,11 @@ pub async fn attach_mcp(
     // Read the user's current settings at dispatch time, including on an existing session.
     // The full catalogs are only needed by the settings editor, never in the run hot path.
     let (_, policy) = read(app, &actor.user).await?;
-    if !policy.targets.values().any(|access| access.enabled) {
+    if !policy
+        .targets
+        .iter()
+        .any(|(id, access)| id != WORKFLOW && access.enabled)
+    {
         return Ok(());
     }
     let agent = app.core.agent(&actor.token, &binding["provider"])?;
@@ -354,6 +441,7 @@ async fn providers_for_preview(app: &App, actor: &Actor) -> Result<Vec<Value>> {
         {
             view["core"] = json!(supports(&caps, CORE));
             view["apps"] = json!(supports(&caps, "app"));
+            view["workflow"] = json!(supports(&caps, WORKFLOW));
         }
         providers.push(view);
     }
@@ -384,6 +472,9 @@ pub(super) async fn catalog(State(app): State<App>, Extension(actor): Extension<
             core,
             &permissions.ok().and_then(Result::ok).unwrap_or_default(),
         );
+    }
+    if let Some(installation) = delegation::installation() {
+        catalog.push(workflow_catalog(&installation));
     }
     Ok(Json(json!({
         "targets":catalog, "providers":providers.ok().and_then(Result::ok).unwrap_or_default(), "directory":agents["revision"],

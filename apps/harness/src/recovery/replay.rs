@@ -1,0 +1,267 @@
+//! Agent v2 may evict old messages and tool calls from its presentation
+//! snapshot. Only in that case, fill the gap up to the exact snapshot watermark.
+//! State, approvals and run ownership always come from the snapshot itself.
+use super::*;
+use std::collections::HashMap;
+
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+const MAX_EVENTS: u64 = 8192;
+
+fn number(v: &Value) -> Option<u64> {
+    v.as_str()?.parse().ok()
+}
+
+pub async fn restore(
+    agent: &hosty_app::Agent,
+    job: &str,
+    old: &Value,
+    next: &mut Value,
+) -> Result<()> {
+    if !old.is_null()
+        && (old["generation"] != next["generation"]
+            || number(&next["lastSequence"]) < number(&old["lastSequence"])
+            || number(&next["revision"]) < number(&old["revision"]))
+    {
+        return Err(Problem(
+            StatusCode::BAD_GATEWAY,
+            "Запуск изменился. Ожидаем подтверждения провайдера.",
+        ));
+    }
+    let missing_messages = next["coverage"]["messages"] == "truncated";
+    let missing_tools = next["coverage"]["tools"] == "truncated";
+    if !missing_messages && !missing_tools {
+        return Ok(());
+    }
+    let legacy_gap = old["historyPartial"].is_null()
+        && (old["coverage"]["messages"] == "truncated" || old["coverage"]["tools"] == "truncated");
+    let mut partial = old["historyPartial"] == true || legacy_gap;
+    let mut repairs = old["replayAttempts"].as_u64().unwrap_or_default();
+    let mut messages = Blocks::new(old, "messages");
+    let mut tools = Blocks::new(old, "tools");
+    // Once a gap was recorded, starting from the newest checkpoint would
+    // silently skip it forever. Attempt a full rebuild, without
+    // concatenating the recovered deltas with the old materialized text.
+    let repair = partial && repairs < 2;
+    if repair || old["lastSequence"] != next["lastSequence"] {
+        let from = if repair {
+            repairs += 1;
+            &Value::Null
+        } else {
+            old
+        };
+        let mut batch =
+            tokio::time::timeout(Duration::from_secs(3), read(agent, job, from, next)).await;
+        let mut rebuilt = repair;
+        if !matches!(batch, Ok(Some(_))) && repair && old["lastSequence"] != next["lastSequence"] {
+            // The start may have expired or exceeded the replay budget.
+            // Preserve the known prefix and recover the new events before
+            // advancing the checkpoint, keeping the previous gap visible.
+            rebuilt = false;
+            batch = tokio::time::timeout(Duration::from_secs(3), read(agent, job, old, next)).await;
+        } else if !matches!(batch, Ok(Some(_))) && next["stopConfirmed"] == true {
+            // A terminal snapshot won't be polled again.
+            batch =
+                tokio::time::timeout(Duration::from_secs(3), read(agent, job, from, next)).await;
+        }
+        if let Ok(Some(events)) = batch {
+            if rebuilt {
+                messages = Blocks::default();
+                tools = Blocks::default();
+                partial = false;
+            }
+            for event in events {
+                let kind = event["type"].as_str().unwrap_or_default();
+                if missing_messages && kind.starts_with("message.") {
+                    messages.event(&event, "messageId", kind);
+                } else if missing_tools && kind.starts_with("tool.") {
+                    tools.event(&event, "toolCallId", kind);
+                }
+            }
+        } else {
+            partial = true
+        }
+    }
+    if missing_messages {
+        partial |= messages.finish(next, "messages");
+    }
+    if missing_tools {
+        partial |= tools.finish(next, "tools");
+    }
+    next["historyPartial"] = json!(partial);
+    next["replayAttempts"] = json!(if partial { repairs } else { 0 });
+    Ok(())
+}
+
+async fn read(
+    agent: &hosty_app::Agent,
+    job: &str,
+    old: &Value,
+    next: &Value,
+) -> Option<Vec<Value>> {
+    let mut position = if old.is_null() {
+        0
+    } else {
+        number(&old["lastSequence"])?
+    };
+    let end = number(&next["lastSequence"])?;
+    if end.checked_sub(position)? > MAX_EVENTS || position >= end {
+        return None;
+    }
+    let mut response = agent.events(job, old["cursor"].as_str()).await.ok()?;
+    let mut bytes = 0;
+    let mut line = Vec::new();
+    let mut data = Vec::new();
+    let mut events = vec![];
+    while let Some(chunk) = response.chunk().await.ok()? {
+        bytes += chunk.len();
+        if bytes > MAX_BYTES {
+            return None;
+        }
+        for b in chunk {
+            if b != b'\n' {
+                if line.len() >= MAX_FRAME {
+                    return None;
+                }
+                line.push(b);
+                continue;
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            if let Some(payload) = line.strip_prefix(b"data:") {
+                data.extend_from_slice(payload);
+                data.push(b'\n');
+                if data.len() > MAX_FRAME {
+                    return None;
+                }
+            } else if line.is_empty() && !data.is_empty() {
+                let event: Value = serde_json::from_slice(&data).ok()?;
+                data.clear();
+                if event["schemaVersion"] != "agent-event.1"
+                    || !event["source"]["agentId"].is_string()
+                    || event["runId"] != job
+                    || event["generation"] != next["generation"]
+                    || number(&event["sequence"])? != position + 1
+                {
+                    return None;
+                }
+                position += 1;
+                if event["type"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("message.") || s.starts_with("tool."))
+                {
+                    events.push(event);
+                }
+                if position == end {
+                    return Some(events);
+                }
+            }
+            line.clear();
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct Blocks {
+    items: Vec<Value>,
+    indices: HashMap<String, usize>,
+}
+
+impl Blocks {
+    fn new(snapshot: &Value, key: &str) -> Self {
+        let mut blocks = Self::default();
+        for entry in snapshot[key].as_array().into_iter().flatten() {
+            if let Some(id) = entry["id"].as_str() {
+                let slot = blocks.slot(id);
+                *slot = entry.clone();
+                if key == "tools" {
+                    slot["retainedSummary"] = json!(true);
+                }
+            }
+        }
+        blocks
+    }
+    fn slot(&mut self, id: &str) -> &mut Value {
+        let index = self.indices.entry(id.to_owned()).or_insert_with(|| {
+            self.items.push(json!({"id":id}));
+            self.items.len() - 1
+        });
+        &mut self.items[*index]
+    }
+    fn event(&mut self, e: &Value, id_key: &str, kind: &str) {
+        let data = &e["data"];
+        let Some(id) = data[id_key].as_str() else {
+            return;
+        };
+        let item = self.slot(id);
+        item["source"] = e["source"].clone();
+        if id_key == "messageId" {
+            if matches!(data["role"].as_str(), Some("assistant" | "system")) {
+                item["role"] = data["role"].clone();
+            } else if item["role"].is_null() {
+                item["role"] = json!("assistant");
+            }
+            item["state"] = json!(if kind == "message.completed" {
+                "complete"
+            } else {
+                "streaming"
+            });
+            if let Some(text) = data["text"].as_str() {
+                if kind == "message.delta"
+                    && let Value::String(previous) = &mut item["text"]
+                {
+                    previous.push_str(text);
+                    return;
+                }
+                item["text"] = json!(text);
+            }
+        } else {
+            item["retainedSummary"] = json!(false);
+            for key in ["name", "state", "input", "output", "truncated", "command"] {
+                if let Some(v) = data.get(key) {
+                    item[key] = v.clone();
+                }
+            }
+        }
+    }
+    fn finish(mut self, next: &mut Value, key: &str) -> bool {
+        for current in next[key].as_array().into_iter().flatten() {
+            let Some(id) = current["id"].as_str() else {
+                continue;
+            };
+            let previous = self.slot(id);
+            if key == "tools" {
+                previous["retainedSummary"] = json!(false);
+            }
+            if let (Some(a), Some(b)) = (previous.as_object_mut(), current.as_object()) {
+                for (field, new) in b {
+                    // Streaming snapshots can contain just a clipped prefix.
+                    if matches!(field.as_str(), "text" | "output")
+                        && a.get(field).and_then(Value::as_str).is_some_and(|s| {
+                            new.as_str()
+                                .is_some_and(|t| s.len() > t.len() && s.starts_with(t))
+                        })
+                    {
+                        continue;
+                    }
+                    a.insert(field.clone(), new.clone());
+                }
+            }
+        }
+        let mut budget = MAX_BYTES;
+        let mut cut = 0;
+        for (i, item) in self.items.iter().enumerate().rev() {
+            let size = item.to_string().len();
+            if size > budget || self.items.len() - i > 4096 {
+                cut = i + 1;
+                break;
+            }
+            budget -= size;
+        }
+        self.items.drain(..cut);
+        next[key] = Value::Array(self.items);
+        cut > 0
+    }
+}

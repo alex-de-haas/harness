@@ -6,12 +6,14 @@ import { attachmentFile } from './api'
 import { useAction } from './data'
 import { groupMessages, settingsOf } from './model'
 import type { Catalog, History, Message } from './model'
+import { MessageActions, RelatedChats, messageAnchor } from './Links'
+import { NativeAgents, Recovery } from './NativeAgents'
 import { Respond } from './Decisions'
 import { Output } from './Output'
 import { SpeakButton } from './Voice'
 import { cn } from './ui'
 
-function Tools({ group }: { group: Message[] }) {
+function Tools({ group, inspect }: { group: Message[]; inspect: () => void }) {
   return <details className="tool text-sm text-muted">
     <summary className="flex cursor-pointer items-center gap-2">
       <Terminal />Вызовы инструментов · {group.length}
@@ -28,6 +30,7 @@ function Tools({ group }: { group: Message[] }) {
         {item.durationMs >= 1000 ? (item.durationMs / 1000).toLocaleString('ru', { maximumFractionDigits: 2 }) + ' с' : item.durationMs + ' мс'}
       </span>}
     </div>)}
+    <button className="mt-1 text-xs text-active hover:underline" onClick={inspect}>Диагностика сессии</button>
   </details>
 }
 
@@ -57,13 +60,20 @@ function Sent({ message, chat }: { message: Message; chat: string }) {
 
 const plugins = [remarkGfm]
 
-function Entry({ group, chatId }: { group: Message[]; chatId: string }) {
+type Options = { select: (chat: string, draft?: string) => void; inspect: () => void }
+
+function Entry({ group, history, catalog, refresh, select, inspect }: Options & {
+  group: Message[]; history: History; catalog: Catalog; refresh: () => void
+}) {
+  const chatId = history.chat.id
   const first = group[0]
-  if (first.role === 'tool') return <Tools group={group} />
+  if (first.role === 'tool') return <Tools group={group} inspect={inspect} />
+  if (first.role === 'native') return <NativeAgents message={first} chat={chatId} running={history.chat.status === 'running'} />
   if (first.role === 'output' && first.output) return <Output chatId={chatId} output={first.output} />
-  if (first.role === 'user') return <Sent message={first} chat={chatId} />
+  const actions = <MessageActions message={first} chat={history.chat} catalog={catalog} refresh={refresh} select={select} />
+  if (first.role === 'user') return <div id={messageAnchor(first.id)}><Sent message={first} chat={chatId} />{actions}</div>
   if (first.role === 'system') return <p className={cn('text-sm whitespace-pre-wrap text-muted', first.failed && 'text-danger')}>{first.text}</p>
-  return <article className="space-y-3">
+  return <article id={messageAnchor(first.id)} className="space-y-3">
     <strong className="flex items-center gap-2">
       <span className="grid size-7 place-items-center rounded-lg border"><Bot /></span>Агент
       <SpeakButton text={first.text} />
@@ -73,10 +83,11 @@ function Entry({ group, chatId }: { group: Message[]; chatId: string }) {
         components={{ a: props => <a href={props.href} target="_blank" rel="noopener noreferrer">{props.children}</a>,
           img: props => <span>{props.alt}</span> }}>{first.text}</Markdown>
     </div>
+    {actions}
   </article>
 }
 
-export function Timeline({ history, refresh, path, catalog }: {
+export function Timeline({ history, refresh, path, catalog, select, inspect }: Options & {
   history?: History; path: string; refresh: () => void; catalog: Catalog
 }) {
   const viewport = useRef<HTMLDivElement>(null)
@@ -99,8 +110,10 @@ export function Timeline({ history, refresh, path, catalog }: {
     following.current = scrollHeight - scrollTop - clientHeight < 80
   }}>
     {history ? <div ref={column} className="column space-y-5 py-6 text-[15px] leading-relaxed wrap-anywhere">
-      {groupMessages(history.messages).map(group => <Entry key={group[0].id} group={group} chatId={history.chat.id} />)}
-      {history.chat.error && <p role="alert" className="text-sm text-danger">{history.chat.error}</p>}
+      <RelatedChats history={history} select={select} />
+      {groupMessages(history.messages).map(group => <Entry key={group[0].id} group={group} history={history}
+        catalog={catalog} refresh={refresh} select={select} inspect={inspect} />)}
+      <Recovery history={history} refresh={refresh} path={path} />
       {history.pending?.map(item => <Respond key={JSON.stringify([item.runId, item.generation, item.id, item.revision])}
         decision={item} path={path} refresh={refresh} />)}
       {history.chat.status === 'running' && !history.messages.length &&

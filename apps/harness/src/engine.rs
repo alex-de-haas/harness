@@ -101,6 +101,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     let chat = row.get::<&str, _>("chat");
     let status = row.get::<&str, _>("state");
     let selection = saved(row, "selection")?;
+    let transfer = row.get::<&str, _>("context").strip_prefix("fresh:");
     let mut binding = saved(row, "binding")?;
     let mut sid = row
         .get::<Option<String>, _>("session_id")
@@ -110,9 +111,13 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     if status == "stopping" && command.is_null() {
         return finish_stopped(app, job).await;
     }
+    if matches!(status, "queued" | "starting") && command.is_null() {
+        delegation::check_assignment(&app.db, job).await?;
+    }
     if binding.is_null() {
         let skills = tools::profile_skills(app, actor, &selection).await?;
-        let reuse = selection == saved(row, "current_selection")?
+        let reuse = transfer.is_none()
+            && selection == saved(row, "current_selection")?
             && tools::same_skills(&saved(row, "current_binding")?, &skills)
             && !saved(row, "current_binding")?.is_null();
         if reuse {
@@ -143,7 +148,8 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     let uncertain = status == "starting" && !command.is_null();
     if uncertain {
         match agent.run(job).await {
-            Ok(snapshot) if snapshot["sessionId"] == sid && snapshot["ref"]["id"] == job => {
+            Ok(mut snapshot) if snapshot["sessionId"] == sid && snapshot["ref"]["id"] == job => {
+                recovery::restore(&agent, job, &saved(row, "snapshot")?, &mut snapshot).await?;
                 return save(app, job, chat, &sid, &binding, &selection, &snapshot).await;
             }
             Err(error) if error.status() == Some(404) => {}
@@ -164,9 +170,15 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
                 .execute(&app.db)
                 .await?;
         }
-        agent.cancel(job, &stop).await?;
+        if let Err(failure) = agent.cancel(job, &stop).await {
+            // A stop receipt may be lost even after the provider finished.
+            // Only a matching terminal observation below can release its slot.
+            if !matches!(failure.status(), Some(404 | 409 | 410 | 422)) {
+                return Err(failure.into());
+            }
+        }
     }
-    let snapshot = if matches!(status, "running" | "stopping") {
+    let mut snapshot = if matches!(status, "running" | "stopping") {
         agent.run(job).await?
     } else {
         if command.is_null() {
@@ -199,7 +211,9 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             command = json!({"expectedSessionRevision":session["revision"],"configurationRevision":session["configurationRevision"],
                 "continuation":continuation,"input":{"text":row.get::<&str,_>("text")},
                 "selection":{"model":selection["model"],"reasoningEffort":selection["effort"]}});
-            let mode = if selection == saved(row, "current_selection")? {
+            let mode = if let Some(mode) = transfer {
+                mode
+            } else if selection == saved(row, "current_selection")? {
                 let previous = saved(row, "current_binding")?;
                 if !previous.is_null() && previous["skillIds"] != binding["skillIds"] {
                     "last"
@@ -216,6 +230,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             inputs::prepare(app, actor, job, &binding["provider"], &mut command).await?;
             tools::attach_mcp(app, actor, &binding, &mut command).await?;
             areas::prepare(app, actor, chat, &mut command).await?;
+            delegation::prepare(app, actor, chat, job, &binding, &mut command).await?;
             if sqlx::query("UPDATE jobs SET command=? WHERE id=? AND state='starting'")
                 .bind(command.to_string())
                 .bind(job)
@@ -227,8 +242,16 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
                 return Ok(());
             }
         }
-        match agent.start_run(&sid, job, &command).await {
+        match delegation::start_run(app, actor, &binding, &agent, &sid, job, &command).await {
             Ok(data) => data,
+            Err(e) if uncertain && e.code() == "assignment_revoked" => {
+                // A 404 cannot rule out an earlier PUT still in flight. Never
+                // resubmit after revocation. Let the normal stop path fence
+                // that exact command and retain the slot until confirmation.
+                sqlx::query("UPDATE jobs SET state='stopping',stop_id=?,retry_at=0 WHERE id=? AND state='starting'")
+                    .bind(id()).bind(job).execute(&app.db).await?;
+                return Ok(());
+            }
             Err(e)
                 if e.status() == Some(409)
                     && matches!(e.code(), "provider_busy" | "session_busy") =>
@@ -249,6 +272,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     if snapshot["ref"]["id"] != job || snapshot["sessionId"] != sid {
         return Err(providers::unavailable());
     }
+    recovery::restore(&agent, job, &saved(row, "snapshot")?, &mut snapshot).await?;
     save(app, job, chat, &sid, &binding, &selection, &snapshot).await
 }
 
@@ -349,11 +373,15 @@ async fn save(
         .fetch_one(&mut *tx)
         .await?;
     let state = match snapshot["state"].as_str() {
-        Some(s @ ("succeeded" | "cancelled" | "failed")) if snapshot["stopConfirmed"] == true => s,
+        Some(s @ ("succeeded" | "cancelled" | "failed"))
+            if snapshot["stopConfirmed"] == true && !recovery::uncertain(snapshot) =>
+        {
+            s
+        }
         _ if current == "stopping" => "stopping",
         _ => "running",
     };
-    let pending = if state == "running" {
+    let pending = if state == "running" && !recovery::uncertain(snapshot) {
         snapshot["pending"].as_array().map_or(0, Vec::len) as i64
     } else {
         0
@@ -367,7 +395,7 @@ async fn save(
     }
     if let Some(tools) = compact["tools"].as_array_mut() {
         for tool in tools {
-            *tool = json!({"id":tool["id"],"name":tool["name"],"state":tool["state"],
+            *tool = json!({"id":tool["id"],"name":tool["name"],"state":tool["state"],"source":tool["source"],
                 "durationMs":tool["command"]["durationMs"].as_u64().or_else(||tool["durationMs"].as_u64())});
         }
     }
@@ -375,6 +403,7 @@ async fn save(
     let changed=sqlx::query("UPDATE jobs SET snapshot=?,state=?,retry_at=0,pending=? WHERE id=? AND (snapshot IS NOT ? OR state!=? OR retry_at>0)")
         .bind(&data).bind(state).bind(pending).bind(job).bind(&data).bind(state).execute(&mut *tx).await?;
     if changed.rows_affected() > 0 {
+        diagnostics::observe(&mut tx, job, snapshot).await?;
         areas::discovery::observe(&mut tx, job, snapshot, state).await?;
         let problem = (state == "failed").then_some("Провайдер завершил запуск с ошибкой");
         sqlx::query("UPDATE chats SET updated=?,session_id=?,binding=?,selection=?,problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END WHERE id=?")

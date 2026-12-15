@@ -7,7 +7,7 @@ use reqwest::{Client, Method, RequestBuilder};
 pub struct Bridge {
     origin: String,
     service: Arc<str>,
-    http: Client,
+    pub(crate) http: Client,
 }
 
 fn unavailable() -> Problem {
@@ -212,7 +212,7 @@ async fn checked(res: reqwest::Response) -> Result<Vec<u8>> {
     }
     bounded(res, 16 * 1024 * 1024).await
 }
-async fn bounded(mut res: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn bounded(mut res: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|_| unavailable())? {
         if bytes.len() + chunk.len() > limit {

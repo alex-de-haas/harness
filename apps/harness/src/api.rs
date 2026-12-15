@@ -14,6 +14,9 @@ pub fn routes(app: App) -> Router<App> {
         .merge(pulls::routes())
         .merge(inputs::routes())
         .merge(tools::routes())
+        .merge(links::routes())
+        .merge(diagnostics::routes())
+        .merge(recovery::routes())
         .route("/api/ui/bootstrap", get(bootstrap))
         .route("/api/connections", get(connections))
         .route("/api/profiles", get(profiles).post(create_profile))
@@ -195,6 +198,8 @@ async fn remove_profile(
 }
 
 const SUMMARY:&str="SELECT c.*,
+    (SELECT parent FROM chat_links WHERE child=c.id) AS parent_chat,
+    (SELECT kind FROM chat_links WHERE child=c.id) AS link_kind,
     (SELECT area FROM area_chats WHERE chat=c.id) AS area_id,
     (SELECT j.selection FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active_selection,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active,
@@ -220,6 +225,8 @@ fn summary(row: &SqliteRow) -> Result<Value> {
         "idle"
     };
     chat["id"] = json!(row.get::<&str, _>("id"));
+    chat["parentId"] = json!(row.get::<Option<&str>, _>("parent_chat"));
+    chat["linkKind"] = json!(row.get::<Option<&str>, _>("link_kind"));
     if let Some(area) = row.get::<Option<&str>, _>("area_id") {
         chat["workspaceId"] = json!(area);
     }
@@ -252,20 +259,23 @@ pub fn answer(s: &Value) -> String {
         .filter(|s| !s.is_empty())
         .or_else(|| {
             entries(s, "messages")
-                .filter(|m| m["role"] == "assistant")
+                .filter(|m| m["role"] == "assistant" && recovery::root(m))
                 .filter_map(|m| m["text"].as_str())
                 .last()
         })
         .unwrap_or_default()
         .into()
 }
-fn transcript(messages: &mut Vec<Value>, job: &str, s: &Value) {
-    for t in entries(s, "tools") {
+pub(super) fn transcript(messages: &mut Vec<Value>, job: &str, s: &Value) {
+    for t in entries(s, "tools").filter(|item| recovery::root(item)) {
         messages.push(json!({"id":format!("{job}:tool:{}",t["id"]),"role":"tool","text":t["name"],
             "state":t["state"],"durationMs":t["durationMs"],"failed":matches!(t["state"].as_str(),Some("failed"|"cancelled"))}));
     }
+    recovery::add_agents(messages, job, s);
     let mut last = None;
-    for m in entries(s, "messages").filter(|m| m["role"] == "assistant" || m["role"] == "system") {
+    for m in entries(s, "messages")
+        .filter(|m| recovery::root(m) && (m["role"] == "assistant" || m["role"] == "system"))
+    {
         if let Some(text) = m["text"].as_str().filter(|s| !s.is_empty()) {
             messages.push(json!({"id":format!("{job}:message:{}",m["id"]),"role":m["role"],"text":text,"failed":m["state"]=="interrupted"}));
             if m["role"] == "assistant" {
@@ -296,6 +306,8 @@ async fn history(
     let mut messages = vec![];
     let mut queue = vec![];
     let mut pending = vec![];
+    let mut metrics = Value::Null;
+    let mut recovery_info = Value::Null;
     let mut files = outputs::history(&mut tx, &id).await?;
     let rows = sqlx::query(
         "SELECT id,selection,text,state,reason,snapshot FROM jobs WHERE chat=? ORDER BY seq",
@@ -315,14 +327,21 @@ async fn history(
             queue.push(item);
             continue;
         }
+        let active = matches!(state, "starting" | "running" | "stopping");
+        if active && (!chat["error"].is_null() || state == "stopping") {
+            recovery_info = json!({"job":job,"interrupted":false,"stopping":state=="stopping"});
+        }
         messages.push(json!({"id":job,"role":"user","text":text,"failed":state=="failed"}));
         if let Some(items) = files.remove(job) {
             messages.extend(items);
         }
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
+            metrics = diagnostics::metrics(&snapshot);
             transcript(&mut messages, job, &snapshot);
-            if state == "running" {
+            if active && recovery::uncertain(&snapshot) {
+                recovery_info = json!({"job":job,"interrupted":true,"stopping":state=="stopping"});
+            } else if state == "running" {
                 for d in entries(&snapshot, "pending").filter(|d| d.is_object()) {
                     let mut decision = d.clone();
                     decision["runId"] = json!(job);
@@ -334,6 +353,9 @@ async fn history(
     }
     inputs::append_files(&mut tx, &id, &mut messages).await?;
     let mut result = json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending});
+    result["metrics"] = metrics;
+    result["recovery"] = recovery_info;
+    links::history(&mut tx, &a.user, &id, &mut result).await?;
     if let Some((prompt, ids)) = sqlx::query_as::<_, (String, String)>(
         "SELECT prompt,app_ids FROM assistant_drafts WHERE chat=?",
     )
@@ -363,14 +385,68 @@ async fn send(
     submit(app, actor, Some(id), body).await
 }
 async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
+    enqueue(app, a, chat, v, None).await
+}
+
+// Only the two authenticated entry points below the HTTP layer may create
+// relationships. A regular send cannot opt into the delegated path in JSON.
+pub(crate) async fn submit_child(
+    app: App,
+    a: Actor,
+    parent: String,
+    kind: &str,
+    message: Option<&str>,
+    v: Value,
+) -> Reply {
+    if !matches!(kind, "consult" | "delegate")
+        || (kind == "delegate" && !v["profileId"].is_string())
+    {
+        return Err(bad());
+    }
+    enqueue(app, a, None, v, Some((&parent, kind, message))).await
+}
+
+async fn enqueue(
+    app: App,
+    a: Actor,
+    chat: Option<String>,
+    mut v: Value,
+    link: Option<(&str, &str, Option<&str>)>,
+) -> Reply {
     let request = request_id(&v)?;
+    let fingerprint = match link {
+        Some(source) => providers::fingerprint(&json!(["child", source, v])),
+        None => providers::fingerprint(&json!([chat, v])),
+    };
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if let Some((parent, kind, _)) = link {
+        let area = sqlx::query_scalar::<_,Option<String>>(
+            "SELECT m.area FROM chats c LEFT JOIN area_chats m ON m.chat=c.id WHERE c.id=? AND c.owner=?"
+        ).bind(parent).bind(&a.user).fetch_one(&mut *tx).await?;
+        if kind == "consult" && v["workspaceId"] != json!(area) {
+            return Err(conflict("Рабочая область чата изменилась"));
+        }
+        v["workspaceId"] = json!(area);
+        if kind == "delegate"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM delegated_chats WHERE child=?)",
+            )
+            .bind(parent)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            return Err(auth::denied());
+        }
+    }
     let text = field(&v, "text", 524288)?;
+    let fresh = v["freshSession"] == true;
+    if fresh && chat.is_none() {
+        return Err(bad());
+    }
     let mode = match v["context"].as_str().unwrap_or("none") {
         m @ ("none" | "last" | "all") => m,
         _ => return Err(bad()),
     };
-    let fingerprint = providers::fingerprint(&json!([chat, v]));
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if let Some((hash, original)) = sqlx::query_as::<_, (String, String)>(
         "SELECT fingerprint,chat FROM requests WHERE owner=? AND request_id=?",
     )
@@ -416,6 +492,12 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
                 .fetch_one(&mut *tx)
                 .await?;
         let p = read_json(&raw)?;
+        if let Some((parent, "delegate", _)) = link {
+            if p["mcpLaunch"] != true {
+                return Err(auth::denied());
+            }
+            delegation::validate(&mut tx, parent, &v).await?;
+        }
         if ["connectionId", "model", "effort"]
             .iter()
             .any(|k| choice[*k] != p[*k])
@@ -424,7 +506,10 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
         }
     }
     if previous.is_none() {
-        let title: String = text
+        let title: String = link
+            .and_then(|_| v["title"].as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(text)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
@@ -460,15 +545,34 @@ async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
             .await?;
     }
     areas::check_submit(&mut tx, &a.user, &chat, previous.is_none(), &v).await?;
+    if let Some((parent, kind, message)) = link {
+        sqlx::query("INSERT INTO chat_links(child,parent,kind,message) VALUES(?,?,?,?)")
+            .bind(&chat)
+            .bind(parent)
+            .bind(kind)
+            .bind(message)
+            .execute(&mut *tx)
+            .await?;
+    }
     let changed = effective.is_some_and(|p| p != choice);
-    let reason = if changed {
+    let reason = if fresh {
+        "Новый контекст после текущего запуска"
+    } else if changed {
         "Смена исполнителя после текущего запуска"
     } else {
         "Ожидает запуска"
     };
     let job = id();
+    let context = if fresh {
+        format!("fresh:{mode}")
+    } else {
+        mode.to_owned()
+    };
     sqlx::query("INSERT INTO jobs(id,chat,selection,text,context,state,reason) VALUES(?,?,?,?,?,'queued',?)")
-        .bind(&job).bind(&chat).bind(choice.to_string()).bind(text).bind(mode).bind(reason).execute(&mut *tx).await?;
+        .bind(&job).bind(&chat).bind(choice.to_string()).bind(text).bind(context).bind(reason).execute(&mut *tx).await?;
+    if let Some((_, "delegate", _)) = link {
+        delegation::record(&mut tx, &chat, &job, &v).await?;
+    }
     inputs::bind(&mut tx, &a.user, &job, &v).await?;
     sqlx::query("INSERT INTO requests(owner,request_id,fingerprint,chat) VALUES(?,?,?,?)")
         .bind(&a.user)

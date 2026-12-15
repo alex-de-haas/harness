@@ -13,6 +13,7 @@ mod mcp;
 mod tests;
 
 pub use mcp::attach_mcp;
+pub(crate) use mcp::delegation_policy;
 
 pub fn routes() -> Router<App> {
     Router::new()

@@ -8,8 +8,11 @@ use axum::{
 };
 use tower::ServiceExt;
 mod area_tests;
+mod diagnostics_tests;
 mod input_tests;
+mod link_tests;
 mod output_tests;
+mod recovery_tests;
 mod tool_tests;
 
 // Only Core and the provider are doubles. The Harness router, SDK, worker and
@@ -113,6 +116,7 @@ enum Scenario {
     KeepRunning,
     RejectStart,
     LoseReplies,
+    MissingAdmission,
     Output,
 }
 
@@ -217,13 +221,20 @@ async fn stop_run(
     .into_response()
 }
 
-async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Json<Value> {
+async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Response {
     let mut log = log.lock().await;
     assert_eq!(log.turns.last().unwrap().0, run);
     let phase = match log.scenario {
         Scenario::KeepRunning => "running",
         Scenario::LoseReplies if log.stops.is_empty() => "running",
-        Scenario::LoseReplies => {
+        Scenario::MissingAdmission if log.stops.is_empty() => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":{"code":"run_not_found"}})),
+            )
+                .into_response();
+        }
+        Scenario::LoseReplies | Scenario::MissingAdmission => {
             log.stop_polls += 1;
             if log.stop_polls == 1 {
                 "running"
@@ -234,14 +245,15 @@ async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Js
         _ => "succeeded",
     };
     if phase == "running" {
-        return snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase);
+        return snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase).into_response();
     }
     log.session["nativeState"] = json!("available");
     log.session["revision"] = json!((log.turns.len() + 1).to_string());
     if matches!(log.scenario, Scenario::Output) {
-        return output_tests::image(log.session["ref"]["id"].as_str().unwrap(), &run, true);
+        return output_tests::image(log.session["ref"]["id"].as_str().unwrap(), &run, true)
+            .into_response();
     }
-    snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase)
+    snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase).into_response()
 }
 
 fn agent_routes(log: SharedLog) -> Router {
@@ -269,6 +281,7 @@ fn agent_routes(log: SharedLog) -> Router {
         }))
         .route("/sessions/{id}/runs/{run}", put(start_run))
         .route("/runs/{id}", get(read_run))
+        .route("/runs/{id}/events", get(recovery_tests::events))
         .route("/runs/{id}/outputs/{key}", get(output_tests::download))
         .route("/runs/{id}/outputs/{key}/ack", put(output_tests::receipt))
         .route("/runs/{id}/stop", put(stop_run))

@@ -88,9 +88,9 @@ export function Picker({ catalog, value, change, openSettings, disabled }: Props
   </>
 }
 
-export function Transfer({ mode, change }: { mode: ContextMode; change: (mode: ContextMode) => void }) {
+export function Transfer({ mode, change, fresh }: { mode: ContextMode; change: (mode: ContextMode) => void; fresh?: boolean }) {
   return <label className="flex flex-wrap items-center gap-2 px-1 pb-2 text-xs text-muted">
-    Новый исполнитель
+    {fresh ? 'Новый контекст' : 'Новый исполнитель'}
     <select className="w-auto py-1 text-xs" value={mode} onChange={e => change(e.target.value as ContextMode)}>
       <option value="none">Без контекста</option>
       <option value="last">Последний ответ</option>
