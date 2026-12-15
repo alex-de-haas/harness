@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { AssistantText } from './AssistantText'
 import { Bot, Check, ChevronRight, CircleHelp, Download, LoaderCircle, Terminal, X } from 'lucide-react'
 import { attachmentFile } from './api'
 import { useAction } from './data'
@@ -58,8 +57,6 @@ function Sent({ message, chat }: { message: Message; chat: string }) {
   </article>
 }
 
-const plugins = [remarkGfm]
-
 type Options = { select: (chat: string, draft?: string) => void; inspect: () => void }
 
 function Entry({ group, history, catalog, refresh, select, inspect }: Options & {
@@ -73,16 +70,15 @@ function Entry({ group, history, catalog, refresh, select, inspect }: Options & 
   const actions = <MessageActions message={first} chat={history.chat} catalog={catalog} refresh={refresh} select={select} />
   if (first.role === 'user') return <div id={messageAnchor(first.id)}><Sent message={first} chat={chatId} />{actions}</div>
   if (first.role === 'system') return <p className={cn('text-sm whitespace-pre-wrap text-muted', first.failed && 'text-danger')}>{first.text}</p>
+  const live = history.live?.job
+  const streaming = first.streaming === true && !first.failed && history.chat.status === 'running' &&
+    !!live && (first.job ? first.job === live : first.id.startsWith(live + ':'))
   return <article id={messageAnchor(first.id)} className="space-y-3">
     <strong className="flex items-center gap-2">
       <span className="grid size-7 place-items-center rounded-lg border"><Bot /></span>Агент
       <SpeakButton text={first.text} />
     </strong>
-    <div className="prose">
-      <Markdown remarkPlugins={plugins} skipHtml
-        components={{ a: props => <a href={props.href} target="_blank" rel="noopener noreferrer">{props.children}</a>,
-          img: props => <span>{props.alt}</span> }}>{first.text}</Markdown>
-    </div>
+    <AssistantText text={first.text} streaming={streaming} />
     {actions}
   </article>
 }
@@ -96,18 +92,21 @@ export function Timeline({ history, refresh, path, catalog, select, inspect }: O
   useLayoutEffect(() => {
     const node = viewport.current
     if (!node || !column.current) return
-    // A media item can change size after the corresponding poll.
+    following.current = true
+    // Both streaming words and media can grow independently of a history
+    // refresh. Resizing the composer also changes the viewport height.
     const scroll = () => { if (following.current) node.scrollTop = node.scrollHeight }
     scroll()
     if (!window.ResizeObserver) return
     const observer = new ResizeObserver(scroll)
     observer.observe(column.current)
+    observer.observe(node)
     return () => observer.disconnect()
   }, [history?.chat.id])
   const profile = history && settingsOf(catalog, history.chat).profile
   return <div ref={viewport} className="min-h-0 flex-1 overflow-y-auto" onScroll={event => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
-    following.current = scrollHeight - scrollTop - clientHeight < 80
+    following.current = scrollHeight - scrollTop - clientHeight < 8
   }}>
     {history ? <div ref={column} className="column space-y-5 py-6 text-[15px] leading-relaxed wrap-anywhere">
       <RelatedChats history={history} select={select} />

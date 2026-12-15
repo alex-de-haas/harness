@@ -34,6 +34,8 @@ export type Message = {
   role: 'user' | 'assistant' | 'tool' | 'system' | 'output' | 'native'
   agents?: import('./NativeAgents').AgentSummary[]
   job?: string
+  streaming?: boolean
+  preview?: boolean
   text: string
   files?: { id: string; name: string; sizeBytes: number; mediaType: string }[]
   output?: RunOutput
@@ -64,6 +66,7 @@ export type Decision = {
 }
 export type History = {
   chat: Chat
+  live?: { job: string; sequence: string }
   recovery?: { job: string; interrupted: boolean; stopping: boolean }
   metrics?: import('./Diagnostics').Metrics | null
   links?: import('./Links').Related[]

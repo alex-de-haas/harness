@@ -11,8 +11,10 @@ mod area_tests;
 mod diagnostics_tests;
 mod input_tests;
 mod link_tests;
+mod live_tests;
 mod output_tests;
 mod recovery_tests;
+mod timeline_tests;
 mod tool_tests;
 
 // Only Core and the provider are doubles. The Harness router, SDK, worker and

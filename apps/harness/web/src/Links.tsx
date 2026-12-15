@@ -38,7 +38,7 @@ function PinAction({ message, chat, refresh }: { message: Message; chat: Chat; r
   const pin = !message.pinned
   const label = message.role === 'assistant' ? 'ответ' : 'сообщение'
   return <IconButton title={(pin ? 'Закрепить ' : 'Открепить ') + label} size="xs" className={cn(!pin && 'text-active')}
-    disabled={busy} onClick={() => run(async () => {
+    disabled={busy || message.preview} onClick={() => run(async () => {
       await api('chats/' + encodeURIComponent(chat.id) + '/pin', 'POST', { messageId: message.id, pinned: pin })
       refresh()
     })}>{pin ? <Pin /> : <PinOff />}</IconButton>
@@ -105,7 +105,7 @@ export function MessageActions(props: MessageProps) {
       toast.success('Ответ скопирован')
     })}><Copy /></IconButton>}
     <PinAction {...{ message, chat, refresh }} />
-    {canQuote && <IconButton size="xs" title={mine ? 'Обсудить сообщение' : 'Консультация'}
+    {canQuote && <IconButton size="xs" disabled={message.preview} title={mine ? 'Обсудить сообщение' : 'Консультация'}
       onClick={() => edit({ source: message, returning: false })}><MessagesSquare /></IconButton>}
     {!mine && chat.parentId && <Button variant="ghost" size="sm"
       onClick={() => edit({ source: message, returning: true })}><Reply />Вернуть в черновик</Button>}

@@ -254,41 +254,45 @@ fn entries<'a>(s: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
     s[k].as_array().into_iter().flatten()
 }
 pub fn answer(s: &Value) -> String {
-    s["result"]["text"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            entries(s, "messages")
-                .filter(|m| m["role"] == "assistant" && recovery::root(m))
-                .filter_map(|m| m["text"].as_str())
-                .last()
-        })
-        .unwrap_or_default()
-        .into()
+    answer::last(s).unwrap_or_default().into()
+}
+pub(crate) fn tool(job: &str, t: &Value) -> Value {
+    json!({"id":format!("{job}:tool:{}",t["id"]),"role":"tool","text":t["name"],
+        "state":t["state"],"durationMs":t["durationMs"],"failed":matches!(t["state"].as_str(),Some("failed"|"cancelled"))})
+}
+pub(crate) fn message(job: &str, s: &Value, m: &Value) -> Option<Value> {
+    let text = answer::message_text(s, m)?;
+    Some(
+        json!({"id":format!("{job}:message:{}",m["id"]),"role":m["role"],"text":text,
+        "streaming":m["state"]=="streaming" && s["stopConfirmed"]!=true,"failed":m["state"]=="interrupted"}),
+    )
 }
 pub(super) fn transcript(messages: &mut Vec<Value>, job: &str, s: &Value) {
-    for t in entries(s, "tools").filter(|item| recovery::root(item)) {
-        messages.push(json!({"id":format!("{job}:tool:{}",t["id"]),"role":"tool","text":t["name"],
-            "state":t["state"],"durationMs":t["durationMs"],"failed":matches!(t["state"].as_str(),Some("failed"|"cancelled"))}));
+    let start = messages.len();
+    messages.extend(
+        entries(s, "tools")
+            .filter(|t| recovery::root(t))
+            .map(|t| tool(job, t)),
+    );
+    messages.extend(
+        entries(s, "messages")
+            .filter(|m| recovery::root(m) && (m["role"] == "assistant" || m["role"] == "system"))
+            .filter_map(|m| message(job, s, m)),
+    );
+    if let Some(order) = s["timeline"].as_object() {
+        messages[start..].sort_by_cached_key(|m| {
+            m["id"]
+                .as_str()
+                .and_then(|id| id.split_once(':'))
+                .and_then(|(_, key)| order.get(key))
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX)
+        });
     }
-    recovery::add_agents(messages, job, s);
-    let mut last = None;
-    for m in entries(s, "messages")
-        .filter(|m| recovery::root(m) && (m["role"] == "assistant" || m["role"] == "system"))
-    {
-        if let Some(text) = m["text"].as_str().filter(|s| !s.is_empty()) {
-            messages.push(json!({"id":format!("{job}:message:{}",m["id"]),"role":m["role"],"text":text,"failed":m["state"]=="interrupted"}));
-            if m["role"] == "assistant" {
-                last = Some(text)
-            }
-        }
-    }
-    if let Some(text) = s["result"]["text"]
-        .as_str()
-        .filter(|s| !s.is_empty() && Some(*s) != last)
-    {
+    if let Some(text) = answer::extra(s) {
         messages.push(json!({"id":format!("{job}:result"),"role":"assistant","text":text}));
     }
+    recovery::add_agents(messages, job, s);
 }
 async fn history(
     State(app): State<App>,
@@ -308,9 +312,11 @@ async fn history(
     let mut pending = vec![];
     let mut metrics = Value::Null;
     let mut recovery_info = Value::Null;
+    let mut live = Value::Null;
+    let mut backfill = None;
     let mut files = outputs::history(&mut tx, &id).await?;
     let rows = sqlx::query(
-        "SELECT id,selection,text,state,reason,snapshot FROM jobs WHERE chat=? ORDER BY seq",
+        "SELECT id,selection,text,state,reason,snapshot,binding IS NOT NULL AS bound FROM jobs WHERE chat=? ORDER BY seq",
     )
     .bind(&id)
     .fetch_all(&mut *tx)
@@ -337,6 +343,17 @@ async fn history(
         }
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
+            if state == "running"
+                && !recovery::uncertain(&snapshot)
+                && snapshot["lastSequence"].is_string()
+            {
+                live = json!({"job":job,"sequence":snapshot["lastSequence"]});
+            } else if !active
+                && j.get::<bool, _>("bound")
+                && recovery::timeline::needs_backfill(&snapshot)
+            {
+                backfill = Some(job.to_owned());
+            }
             metrics = diagnostics::metrics(&snapshot);
             transcript(&mut messages, job, &snapshot);
             if active && recovery::uncertain(&snapshot) {
@@ -355,6 +372,7 @@ async fn history(
     let mut result = json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending});
     result["metrics"] = metrics;
     result["recovery"] = recovery_info;
+    result["live"] = live;
     links::history(&mut tx, &a.user, &id, &mut result).await?;
     if let Some((prompt, ids)) = sqlx::query_as::<_, (String, String)>(
         "SELECT prompt,app_ids FROM assistant_drafts WHERE chat=?",
@@ -366,6 +384,9 @@ async fn history(
         result["draft"] = json!({"prompt":prompt,"appIds":read_json(&ids)?});
     }
     tx.commit().await?;
+    if let Some(job) = backfill {
+        recovery::timeline::schedule(app, a, job);
+    }
     Ok(Json(result))
 }
 

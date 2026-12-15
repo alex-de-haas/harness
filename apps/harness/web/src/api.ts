@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import type { RunOutput } from './model'
+import type { Message, RunOutput } from './model'
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -55,6 +55,40 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
   const data = await result.json().catch(() => null)
   if (!data && result.status !== 204) throw new Error('Некорректный ответ Harness.')
   return data
+}
+
+// A frame is a full message, not a delta. Ignore a torn final line and
+// let the next history poll reconcile it, without committing partial text.
+export async function* liveUpdates(chat: string, job: string, signal: AbortSignal) {
+  if (!/^[\w-]+$/.test(chat) || !/^[\w-]+$/.test(job)) return
+  const type = 'application/x-ndjson'
+  const reply = await request(`chats/${chat}/live/${job}`, 'GET', undefined, signal, type)
+  if (!reply.body || reply.headers.get('content-type')?.split(';')[0].trim() !== type) {
+    await reply.body?.cancel()
+    return
+  }
+  const reader = reply.body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let remainder = ''
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) return
+      const lines = (remainder + decoder.decode(value, { stream: true })).split('\n')
+      remainder = lines.pop()!
+      if (remainder.length > 2 * 1024 * 1024) return
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const frame = JSON.parse(line)
+        const message: Message = frame.message
+        if (frame.job === job && typeof frame.sequence === 'string' && /^\d{1,20}$/.test(frame.sequence)
+          && (message?.job == null || message.job === job)
+          && typeof message?.id === 'string' && message.id.startsWith(job + ':')
+          && ['assistant', 'tool', 'system'].includes(message.role) && typeof message.text === 'string')
+          yield { sequence: BigInt(frame.sequence), message }
+      }
+    }
+  } finally { await reader.cancel().catch(() => {}) }
 }
 
 export async function speech(text: string, signal: AbortSignal) {
