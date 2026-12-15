@@ -24,7 +24,22 @@ After sign-in, the embedded panel verifies the parent installation and the curre
 
 ## Preview releases
 
-The [preview feed](https://raw.githubusercontent.com/alex-de-haas/harness/preview/apps/harness/feeds.json) is independent of Marketplace. Install its [manifest](https://raw.githubusercontent.com/alex-de-haas/harness/preview/apps/harness/manifest.json) in Core, select Docker, then bind the feed in App Details → Updates. Review the Assistant role and permissions before accepting. A new installation does not need to be the selected assistant in Shell.
+The [preview feed](https://raw.githubusercontent.com/alex-de-haas/harness/preview/apps/harness/feeds.json) is independent of Marketplace. Review the Assistant role and the required permissions before installing. On the server, set `ROOT` to the intended Core data directory. These operator commands install the [preview manifest](https://raw.githubusercontent.com/alex-de-haas/harness/preview/apps/harness/manifest.json) and plan a binding to the named channel.
+
+```sh
+base=https://raw.githubusercontent.com/alex-de-haas/harness/preview/apps/harness
+hosty --data-root "$ROOT" apps install "$base/manifest.json" --runtime docker --autostart
+hosty --data-root "$ROOT" apps update-source plan haas.harness --index "$base/feeds.json" --feed preview
+```
+
+Verify the destination and use the returned `planDigest` and a fresh UUID. Keep that UUID for recovery.
+
+```sh
+hosty --data-root "$ROOT" apps update-source apply haas.harness --plan "$PLAN_DIGEST" --request-id "$UUID"
+hosty --data-root "$ROOT" apps health haas.harness --format json
+```
+
+The selected assistant is a Shell preference in each browser. Keep the existing selection when testing both installations.
 
 On a runtime change, bump the version in the app manifest, image tag, Cargo package and lockfile together. On push to main, CI tests the native Linux amd64 and arm64 containers, including a restart with persisted data. Once all jobs pass, CI publishes those same images as a versioned GHCR index and advances the preview branch by fast-forward. Check anonymous image pulls after the first publication. Core checks for updates from the channel. Applying one is a separate operator action.
 
