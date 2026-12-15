@@ -162,22 +162,34 @@ function EnvironmentRow({ env, applications, path, refresh }: MutationProps & {
 
 function CreateEnvironment({ path, refresh, close }: MutationProps & { close: () => void }) {
   const [draft, edit] = useState(() => ({ label: '', requestId: requestId() }))
+  const [approval, setApproval] = useState<{ approvalUrl: string; digest: string }>()
   const { busy, run } = useAction()
   return <Modal title="Установить окружение" close={() => { if (!busy) close() }}>
     <form className="fields" onSubmit={event => {
       event.preventDefault()
       if (!draft.label.trim()) return
       void run(async () => {
-        await api(path + '/environments', 'POST', { ...draft, label: draft.label.trim() })
+        const result = await api<{ approvalUrl?: string; digest?: string }>(path + '/environments', 'POST',
+          { ...draft, label: draft.label.trim(), digest: approval?.digest })
+        if (result.approvalUrl) {
+          const approvalUrl = previewLink(result.approvalUrl)
+          if (!approvalUrl || !result.digest) throw new Error('Не удалось получить ссылку на подтверждение.')
+          setApproval({ approvalUrl, digest: result.digest })
+          return
+        }
         refresh()
         close()
       })
     }}>
       <label>Название<input required maxLength={120} value={draft.label} disabled={busy}
-        onChange={event => edit({ label: event.target.value, requestId: requestId() })} /></label>
+        onChange={event => { setApproval(undefined); edit({ label: event.target.value, requestId: requestId() }) }} /></label>
+      {approval && <p role="status" className="text-sm text-muted">
+        Откройте <a className="text-ink underline" href={approval.approvalUrl} target="_blank" rel="noopener noreferrer">
+          запрос в Core</a>, проверьте параметры и разрешите запуск. Затем вернитесь сюда и продолжите установку.
+      </p>}
       <div className="flex justify-end gap-2">
         <Button variant="outline" onClick={close} disabled={busy}>Отмена</Button>
-        <Button type="submit" disabled={busy || !draft.label.trim()}>{busy ? 'Устанавливаем…' : 'Установить'}</Button>
+        <Button type="submit" disabled={busy || !draft.label.trim()}>{busy ? 'Устанавливаем…' : approval ? 'Продолжить установку' : 'Установить'}</Button>
       </div>
     </form>
   </Modal>

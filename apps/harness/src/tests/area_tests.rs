@@ -187,6 +187,132 @@ fn platform() -> Router {
 }
 
 #[tokio::test]
+async fn consent_retries_identical_launch_and_never_approves_for_the_user() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let expected = json!({"requestId":id(),"label":"Test","worktreeIds":[tree_id()]});
+    let original = expected.clone();
+    let plan = expected.clone();
+    let routes=Router::new()
+        .route("/core-environments",post(async move |Json(cmd):Json<Value>|{
+            assert_eq!(cmd,original);
+            match attempts.fetch_add(1,Ordering::SeqCst){
+                0=>(StatusCode::FORBIDDEN,Json(json!({"code":"environment_consent_required"}))),
+                1=>(StatusCode::OK,Json(json!({"id":"approved"}))),
+                _=>(StatusCode::FORBIDDEN,Json(json!({"code":"environment_worktree_forbidden"})))
+            }
+        }))
+        .route("/core-environments/consent",post(async move |h:HeaderMap,Json(cmd):Json<Value>|{
+            assert_eq!(h["x-hosty-user-token"],"owner");
+            assert_eq!(cmd,plan);
+            Json(json!({"approvalUrl":"https://core.test/review","environmentPlan":{"private":true}}))
+        }));
+    let origin = serve_local(Router::new().nest("/api/internal/apps/haas.harness", routes)).await;
+    let bridge = bridge::Bridge::new(&origin, "service").unwrap();
+    let review = bridge
+        .install_environment("owner", &expected)
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(
+        review,
+        json!({"approvalUrl":"https://core.test/review","digest":providers::fingerprint(&expected)})
+    );
+    assert_eq!(
+        bridge
+            .install_environment("owner", &expected)
+            .await
+            .ok()
+            .unwrap()["id"],
+        "approved"
+    );
+    assert!(matches!(
+        bridge.install_environment("owner", &expected).await,
+        Err(Problem(StatusCode::FORBIDDEN, _))
+    ));
+}
+
+#[tokio::test]
+async fn partially_attached_app_can_retry_with_original_id_until_complete() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let request = id();
+    let original = request.clone();
+    let routes = Router::new().route(
+        "/sessions/{id}/workspaces",
+        post(async move |Json(cmd): Json<Value>| {
+            assert_eq!(cmd["requestId"], original);
+            let complete = attempts.fetch_add(1, Ordering::SeqCst) > 0;
+            Json(
+                json!({"workspaceId":core_id(),"preparation":{"complete":complete,
+            "worktrees":[{"id":tree_id(),"apps":[{"appId":"demo"}]}]}}),
+            )
+        }),
+    );
+    let f =
+        Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", routes)).await;
+    let (path, _) = area(&f).await;
+    let attach = format!("{path}/repositories");
+    f.post(
+        &attach,
+        "owner",
+        &json!({"appId":"demo","requestId":request}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let ws = &f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"][0];
+    assert_eq!(ws["pendingAppId"], "demo");
+    assert_eq!(ws["coreId"], core_id());
+    f.post(
+        &attach,
+        "owner",
+        &json!({"appId":"demo","requestId":id()}),
+        StatusCode::OK,
+    )
+    .await;
+    let ws = &f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"][0];
+    assert!(ws["pendingAppId"].is_null());
+}
+
+#[tokio::test]
+async fn ambiguous_preparation_reconciles_the_original_allocation_before_unlocking() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let request = id();
+    let original = request.clone();
+    let routes = Router::new().route(
+        "/sessions/{id}/workspaces",
+        post(async move |Json(cmd): Json<Value>| {
+            assert_eq!(cmd["requestId"], original);
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::CONFLICT
+            }
+        })
+        .get(async || Json(json!({"workspaces":[{"workspaceId":core_id()}]}))),
+    );
+    let f =
+        Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", routes)).await;
+    let (path, _) = area(&f).await;
+    let attach = format!("{path}/repositories");
+    f.post(
+        &attach,
+        "owner",
+        &json!({"appId":"demo","requestId":request}),
+        StatusCode::BAD_GATEWAY,
+    )
+    .await;
+    f.post(
+        &attach,
+        "owner",
+        &json!({"appId":"demo","requestId":id()}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let ws = &f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"][0];
+    assert!(ws["pendingAppId"].is_null());
+    assert_eq!(ws["coreId"], core_id());
+}
+
+#[tokio::test]
 async fn real_worktree_revisions_and_recoverable_cleanup() {
     let f = Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", platform()))
         .await;

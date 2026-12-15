@@ -3,7 +3,7 @@
 CREATE TABLE IF NOT EXISTS areas (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0,
-    updated TEXT NOT NULL, core_id TEXT UNIQUE, preparing TEXT, deletion TEXT
+    updated TEXT NOT NULL, core_id TEXT UNIQUE, preparing TEXT, incomplete TEXT, deletion TEXT
 );
 CREATE INDEX IF NOT EXISTS area_owner ON areas(owner,pinned,updated);
 CREATE TABLE IF NOT EXISTS area_chats (

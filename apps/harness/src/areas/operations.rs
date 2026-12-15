@@ -29,7 +29,7 @@ pub(super) async fn repository(
     let pending = row.get::<Option<&str>, _>("preparing");
     // Reserve the exact request before the first network call. If the
     // response is lost, the next attempt must recover the same allocation.
-    let command = if let Some(raw) = pending {
+    let command = if let Some(raw) = pending.or_else(|| row.get("incomplete")) {
         let saved = read_json(raw)?;
         if saved["appId"] != target {
             return Err(conflict(
@@ -38,14 +38,15 @@ pub(super) async fn repository(
         }
         saved
     } else {
-        let command = json!({"requestId":api::request_id(&v)?,"sessionId":area,"appId":target,"name":row.get::<&str,_>("title")});
+        json!({"requestId":api::request_id(&v)?,"sessionId":area,"appId":target,"name":row.get::<&str,_>("title")})
+    };
+    if pending.is_none() {
         sqlx::query("UPDATE areas SET preparing=? WHERE id=?")
             .bind(command.to_string())
             .bind(&area)
             .execute(&app.db)
             .await?;
-        command
-    };
+    }
     let result = app
         .bridge
         .call(
@@ -58,32 +59,83 @@ pub(super) async fn repository(
     let result = match result {
         Ok(result) => result,
         Err(problem) => {
-            if problem.0.is_client_error() && pending.is_none() {
-                sqlx::query("UPDATE areas SET preparing=NULL WHERE id=?")
-                    .bind(&area)
-                    .execute(&app.db)
-                    .await?;
+            if problem.0.is_client_error() {
+                // A failed replay after a timeout does not prove that the first
+                // POST failed. Reconcile this exact owner session before unlocking.
+                let mut recovered = None;
+                let mut attached = false;
+                if pending.is_some() {
+                    let state = app
+                        .bridge
+                        .call(
+                            &a.token,
+                            Method::GET,
+                            &format!("/sessions/{area}/workspaces"),
+                            None,
+                        )
+                        .await?;
+                    for tree in state["workspaces"].as_array().ok_or_else(bad)? {
+                        attached |= tree["apps"]
+                            .as_array()
+                            .is_some_and(|apps| apps.iter().any(|app| app["appId"] == target));
+                        let key = api::field(tree, "workspaceId", 64)?;
+                        if !pulls::is_key(key)
+                            || core(&row).is_ok_and(|k| k != key)
+                            || recovered.as_deref().is_some_and(|k| k != key)
+                        {
+                            return Err(problem);
+                        }
+                        recovered = Some(key.to_owned());
+                    }
+                    app.views.invalidate().await;
+                }
+                sqlx::query(
+                    "UPDATE areas SET incomplete=CASE WHEN ? THEN preparing ELSE incomplete END,
+                     preparing=NULL,core_id=COALESCE(?,core_id) WHERE id=?",
+                )
+                .bind(attached)
+                .bind(recovered)
+                .bind(&area)
+                .execute(&app.db)
+                .await?;
             }
             return Err(problem);
         }
     };
+    if result["preparation"]["worktrees"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+        && result["preparation"]["complete"] == false
+    {
+        sqlx::query("UPDATE areas SET incomplete=preparing,preparing=NULL WHERE id=?")
+            .bind(&area)
+            .execute(&app.db)
+            .await?;
+        return Err(conflict(
+            "Не удалось подключить исходники приложения. Проверьте доступ к репозиторию.",
+        ));
+    }
     let core_id = result["workspaceId"]
         .as_str()
-        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .filter(|s| pulls::is_key(s))
         .ok_or_else(|| {
             conflict("Core не подтвердил подготовку рабочей области. Повторите подключение.")
         })?;
     if core(&row).is_ok_and(|stored| stored != core_id) {
         return Err(conflict("Изменился идентификатор рабочей области Core"));
     }
-    sqlx::query("UPDATE areas SET core_id=?,preparing=NULL,updated=? WHERE id=?")
+    // Keep Core's exact request UUID for incomplete multi-source allocations.
+    // Unlike an uncertain response this is a confirmed, usable set of trees.
+    let incomplete = result["preparation"]["complete"] == false;
+    sqlx::query("UPDATE areas SET core_id=?,incomplete=CASE WHEN ? THEN preparing END,preparing=NULL,updated=? WHERE id=?")
         .bind(core_id)
+        .bind(incomplete)
         .bind(now())
         .bind(&area)
         .execute(&app.db)
         .await?;
     app.views.invalidate().await;
-    if result["preparation"]["complete"] == false {
+    if incomplete {
         return Err(conflict(
             "Не все исходники приложения удалось подключить. Проверьте доступ к репозиториям.",
         ));
@@ -164,7 +216,11 @@ pub(super) async fn install(
             "Для окружения требуется от 1 до 16 активных рабочих копий",
         ));
     }
-    let ids: Vec<_> = active.iter().map(|t| &t["id"]).collect();
+    let mut ids: Vec<_> = active
+        .iter()
+        .map(|t| api::field(t, "id", 64))
+        .collect::<Result<_>>()?;
+    ids.sort_unstable();
     let mut command = json!({"requestId":api::request_id(&v)?,"label":api::field(&v,"label",480)?.trim(),
         "worktreeIds":ids,"mode":"current","context":{"workspaceId":core,"sessionId":area}});
     if let Some(project) = active
@@ -174,10 +230,14 @@ pub(super) async fn install(
         command["mode"] = json!("source");
         command["projectPath"] = json!(project);
     }
-    let env = app
-        .bridge
-        .call(&a.token, Method::POST, "/core-environments", Some(&command))
-        .await?;
+    if let Some(reviewed) = v.get("digest")
+        && *reviewed != providers::fingerprint(&command)
+    {
+        return Err(conflict(
+            "Состав области изменился. Откройте установку окружения заново.",
+        ));
+    }
+    let env = app.bridge.install_environment(&a.token, &command).await?;
     app.views.invalidate().await;
     Ok(Json(env))
 }
@@ -290,14 +350,40 @@ pub(super) async fn remove(
             )
             .await;
         app.views.invalidate().await;
-        match result {
-            Err(problem) => {
-                if prior.is_none() && problem.0.is_client_error() {
+        let result = if result.as_ref().is_err_and(|e| e.0.is_client_error()) {
+            // In particular a lost response may follow a successful removal.
+            // A status receipt belongs to this user and exact operation UUID.
+            let status = app
+                .bridge
+                .call(
+                    &a.token,
+                    Method::GET,
+                    &format!("/workspace-inspection/{core}/delete/status?requestId={request}"),
+                    None,
+                )
+                .await;
+            match status {
+                Ok(receipt)
+                    if receipt["workspaceId"] == core
+                        && receipt["requestId"] == request
+                        && receipt["state"] == "removed" =>
+                {
+                    Ok(receipt)
+                }
+                Err(Problem(StatusCode::NOT_FOUND, _)) => {
                     sqlx::query("UPDATE areas SET deletion=NULL WHERE id=?")
                         .bind(&area)
                         .execute(&app.db)
                         .await?;
+                    result
                 }
+                _ => result,
+            }
+        } else {
+            result
+        };
+        match result {
+            Err(problem) => {
                 return Err(problem);
             }
             Ok(r) if r["state"] != "removed" => {

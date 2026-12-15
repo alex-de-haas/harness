@@ -52,7 +52,10 @@ fn workspace(row: &SqliteRow) -> Result<Value> {
     if let Some(raw) = row.get::<Option<&str>, _>("deletion") {
         value["deleteRequestId"] = read_json(raw)?["requestId"].clone()
     }
-    if let Some(raw) = row.get::<Option<&str>, _>("preparing") {
+    if let Some(raw) = row
+        .get::<Option<&str>, _>("preparing")
+        .or_else(|| row.get("incomplete"))
+    {
         value["pendingAppId"] = read_json(raw)?["appId"].clone()
     }
     Ok(value)

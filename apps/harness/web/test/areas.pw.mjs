@@ -259,6 +259,25 @@ test('installing a stopped test environment lets the user explicitly start it', 
   expect(calls[1]).toMatchObject({ path: 'workspaces/w/environments/preview/start', body: { expectedRevision: 1 } })
 })
 
+test('an environment request waits for explicit Core consent and keeps the original request id', async ({ page }) => {
+  const calls = await mock(page)
+  let first
+  await page.route('**/api/workspaces/w/environments', route => {
+    if (first) return route.fallback()
+    first = route.request().postDataJSON()
+    return route.fulfill({ json: { approvalUrl: 'https://core.example/review', digest: 'reviewed' } })
+  })
+  await page.goto('/?chat=chat&panel=area')
+  await btn(page, 'Установить окружение').click()
+  await page.getByLabel('Название', { exact: true }).fill('Preview')
+  await btn(page, 'Установить').click()
+  await expect(page.getByRole('link', { name: 'запрос в Core' })).toHaveAttribute('href', 'https://core.example/review')
+  expect(calls).toHaveLength(0)
+  await btn(page, 'Продолжить установку').click()
+  await expect(btn(page, 'Preview')).toBeVisible()
+  expect(calls[0].body).toEqual({ ...first, digest: 'reviewed' })
+})
+
 test('PR notifications reload the list and stop on navigation', async ({ page }) => {
   await mock(page)
   let watches = 0

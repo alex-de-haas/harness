@@ -153,7 +153,7 @@ pub async fn expand(app: &App, a: &Actor, ws: &mut Value) {
         }
     }
 }
-fn is_key(key: &str) -> bool {
+pub fn is_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit())
 }
 

@@ -85,6 +85,42 @@ impl Bridge {
         String::from_utf8(receive(req).await?).map_err(|_| unavailable())
     }
 
+    // Only the explicit consent challenge can start an approval request.
+    // Never initiate one for a missing app grant or a forbidden worktree.
+    pub async fn install_environment(&self, token: &str, command: &Value) -> Result<Value> {
+        let response = self
+            .internal(Method::POST, "/core-environments")
+            .header("X-Hosty-User-Token", token)
+            .json(command)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == StatusCode::FORBIDDEN {
+            let error: Value =
+                serde_json::from_slice(&bounded(response, 8192).await?).unwrap_or_default();
+            if error["code"] != "environment_consent_required" {
+                return Err(Problem(
+                    StatusCode::FORBIDDEN,
+                    "Проверьте доступ Harness к окружениям и репозиториям",
+                ));
+            }
+            let review = self
+                .call(
+                    token,
+                    Method::POST,
+                    "/core-environments/consent",
+                    Some(command),
+                )
+                .await?;
+            let url = review["approvalUrl"]
+                .as_str()
+                .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                .ok_or_else(unavailable)?;
+            return Ok(json!({"approvalUrl":url,"digest":providers::fingerprint(command)}));
+        }
+        serde_json::from_slice(&checked(response).await?).map_err(|_| unavailable())
+    }
+
     pub async fn wait_for_pulls(&self, token: &str) -> Result<bool> {
         let scope = json!({"allInstalled":true});
         let sub = self
@@ -149,7 +185,9 @@ async fn decode(req: RequestBuilder, body: Option<&Value>) -> Result<Value> {
 }
 
 async fn receive(req: RequestBuilder) -> Result<Vec<u8>> {
-    let mut res = req.send().await.map_err(|_| unavailable())?;
+    checked(req.send().await.map_err(|_| unavailable())?).await
+}
+async fn checked(res: reqwest::Response) -> Result<Vec<u8>> {
     let status = res.status();
     if !status.is_success() {
         return Err(match status {
@@ -172,9 +210,12 @@ async fn receive(req: RequestBuilder) -> Result<Vec<u8>> {
             _ => unavailable(),
         });
     }
+    bounded(res, 16 * 1024 * 1024).await
+}
+async fn bounded(mut res: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
+        if bytes.len() + chunk.len() > limit {
             return Err(unavailable());
         }
         bytes.extend_from_slice(&chunk);
