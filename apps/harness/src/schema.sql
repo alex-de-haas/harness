@@ -28,3 +28,21 @@ CREATE TABLE IF NOT EXISTS requests (
     owner TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, chat TEXT NOT NULL,
     PRIMARY KEY (owner, request_id)
 );
+-- The file has an opaque local name unrelated to provider input. Its job
+-- captures the exact provider installation even after a chat changes model.
+CREATE TABLE IF NOT EXISTS outputs (
+    job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, storage_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('generating','saving','ready','failed','cancelled','expired')),
+    name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER,
+    PRIMARY KEY (job,id)
+);
+CREATE INDEX IF NOT EXISTS outputs_due ON outputs(retry_at) WHERE retry_at IS NOT NULL;
+-- Deletion is durable even if the process exits between a chat deletion
+-- and the unlink, or a download is in flight while the chat is deleted.
+CREATE TABLE IF NOT EXISTS output_cleanup (storage_key TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS release_output AFTER DELETE ON outputs
+BEGIN
+    INSERT OR IGNORE INTO output_cleanup VALUES(OLD.storage_key);
+END;

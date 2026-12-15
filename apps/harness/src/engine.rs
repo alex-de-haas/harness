@@ -137,7 +137,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     let uncertain = status == "starting" && !command.is_null();
     if uncertain {
         match agent.run(job).await {
-            Ok(snapshot) if snapshot["sessionId"] == sid => {
+            Ok(snapshot) if snapshot["sessionId"] == sid && snapshot["ref"]["id"] == job => {
                 return save(app, job, chat, &sid, &binding, &selection, &snapshot).await;
             }
             Err(error) if error.status() == Some(404) => {}
@@ -345,6 +345,12 @@ async fn save(
         0
     };
     let mut compact = snapshot.clone();
+    // Persist transfer work in the same commit as the observed run, including
+    // a final snapshot that won't be polled again. Never replay a generation.
+    outputs::observe(&mut tx, job, snapshot, state).await?;
+    if let Some(fields) = compact.as_object_mut() {
+        fields.remove("outputs");
+    }
     if let Some(tools) = compact["tools"].as_array_mut() {
         for tool in tools {
             *tool = json!({"id":tool["id"],"name":tool["name"],"state":tool["state"],

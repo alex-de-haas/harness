@@ -1,8 +1,37 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
-import { api, authReply, trustedOrigin } from '../src/api'
+import { api, authReply, outputFile, trustedOrigin } from '../src/api'
 
 afterEach(() => vi.unstubAllGlobals())
+
+const chat = '11eff415-8c28-4a63-bdaa-f968c80d51cf'
+const job = '8d3035ae-4a71-47a3-b7eb-15f3f5b355bb'
+const id = 'a4de9650-46f2-4f3d-af98-9401394e6dcb'
+const path = `/api/chats/${chat}/outputs/${job}/${id}`
+
+it('rejects foreign URLs, mismatched IDs, unpublished outputs and oversized files before fetching', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const output = { id, kind: 'file', state: 'ready', url: path } as const
+  const signal = new AbortController().signal
+  for (const url of [`https://other.test${path}`, path.replace(job, '..'), path.replace(chat, id),
+    path.replace(id, chat), path + '?token=oops', path + '/other', '//example.org']) {
+    await expect(outputFile(chat, { ...output, url }, signal)).rejects.toThrow()
+  }
+  await expect(outputFile(chat, { ...output, state: 'generating' }, signal)).rejects.toThrow()
+  await expect(outputFile(chat, { ...output, sizeBytes: 32 * 1024 * 1024 + 1 }, signal)).rejects.toThrow()
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
+it('checks file size, blocks redirects and forces inert downloads for active content', async () => {
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => new Response('abc', { headers: { 'content-type': 'text/html' } }))
+  vi.stubGlobal('fetch', fetcher)
+  const file = { id, kind: 'file', state: 'ready', url: path, sizeBytes: 3 } as const
+  const signal = new AbortController().signal
+  expect((await outputFile(chat, file, signal)).type).toBe('application/octet-stream')
+  expect(fetcher.mock.calls[0]).toMatchObject([path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error' }])
+  await expect(outputFile(chat, { ...file, sizeBytes: 4 }, signal)).rejects.toThrow()
+})
 
 it('accepts auth results only from the designated popup with matching origin and state', () => {
   const origin = 'https://core.test'

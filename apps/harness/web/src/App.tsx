@@ -37,7 +37,7 @@ function ManageChat({ action, close, done }: {
         done(remove ? chat.id : undefined)
       })
     }}>
-      {remove ? <p>Чат «{chat.title}», его история и очередь будут удалены.
+      {remove ? <p>Чат «{chat.title}», его история, файлы и очередь будут удалены.
         {chat.status === 'running' && ' Работа агента будет остановлена.'} Отменить удаление нельзя.</p>
         : <label>Название<input required value={name} onChange={event => rename(event.target.value)} /></label>}
       <div className="flex flex-wrap justify-end gap-2">

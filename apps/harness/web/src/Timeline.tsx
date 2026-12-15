@@ -5,6 +5,7 @@ import { Bot, Check, ChevronRight, CircleHelp, LoaderCircle, Terminal, X } from 
 import { groupMessages, settingsOf } from './model'
 import type { Catalog, History, Message } from './model'
 import { Respond } from './Decisions'
+import { Output } from './Output'
 import { cn } from './ui'
 
 function Tools({ group }: { group: Message[] }) {
@@ -29,9 +30,10 @@ function Tools({ group }: { group: Message[] }) {
 
 const plugins = [remarkGfm]
 
-function Entry({ group }: { group: Message[] }) {
+function Entry({ group, chatId }: { group: Message[]; chatId: string }) {
   const first = group[0]
   if (first.role === 'tool') return <Tools group={group} />
+  if (first.role === 'output' && first.output) return <Output chatId={chatId} output={first.output} />
   if (first.role === 'user') return <article className="user-message">{first.text}</article>
   if (first.role === 'system') return <p className={cn('text-sm whitespace-pre-wrap text-muted', first.failed && 'text-danger')}>{first.text}</p>
   return <article className="space-y-3">
@@ -50,19 +52,26 @@ export function Timeline({ history, refresh, path, catalog }: {
   history?: History; path: string; refresh: () => void; catalog: Catalog
 }) {
   const viewport = useRef<HTMLDivElement>(null)
+  const column = useRef<HTMLDivElement>(null)
   const following = useRef(true)
-  const last = history?.messages.at(-1)
   useLayoutEffect(() => {
     const node = viewport.current
-    if (node && following.current) node.scrollTop = node.scrollHeight
-  }, [last?.id, last?.text, history?.pending?.length])
+    if (!node || !column.current) return
+    // A media item can change size after the corresponding poll.
+    const scroll = () => { if (following.current) node.scrollTop = node.scrollHeight }
+    scroll()
+    if (!window.ResizeObserver) return
+    const observer = new ResizeObserver(scroll)
+    observer.observe(column.current)
+    return () => observer.disconnect()
+  }, [history?.chat.id])
   const profile = history && settingsOf(catalog, history.chat).profile
   return <div ref={viewport} className="min-h-0 flex-1 overflow-y-auto" onScroll={event => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
     following.current = scrollHeight - scrollTop - clientHeight < 80
   }}>
-    {history ? <div className="column space-y-5 py-6 text-[15px] leading-relaxed wrap-anywhere">
-      {groupMessages(history.messages).map(group => <Entry key={group[0].id} group={group} />)}
+    {history ? <div ref={column} className="column space-y-5 py-6 text-[15px] leading-relaxed wrap-anywhere">
+      {groupMessages(history.messages).map(group => <Entry key={group[0].id} group={group} chatId={history.chat.id} />)}
       {history.chat.error && <p role="alert" className="text-sm text-danger">{history.chat.error}</p>}
       {history.pending?.map(item => <Respond key={JSON.stringify([item.runId, item.generation, item.id, item.revision])}
         decision={item} path={path} refresh={refresh} />)}

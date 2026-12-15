@@ -63,6 +63,27 @@
   .fields label { @apply flex min-w-0 flex-col gap-1.5 font-medium; }
   .user-message { @apply ml-auto w-fit max-w-[84%] rounded-2xl rounded-br-sm border bg-soft px-4 py-3 whitespace-pre-wrap; }
   .tool[open] .caret { transform: rotate(90deg); }
+  .aurora {
+    @apply relative isolate overflow-hidden border;
+    background: linear-gradient(130deg, var(--color-panel), var(--color-soft));
+  }
+  .aurora::before, .aurora::after {
+    content: "";
+    position: absolute;
+    inset: -35%;
+    background: radial-gradient(ellipse 42% 32% at 32% 56%, #4fdeaf99, transparent),
+      radial-gradient(ellipse 42% 27% at 65% 52%, #8da7ffbd, transparent);
+    transform: rotate(-24deg);
+  }
+  .aurora::after {
+    background: radial-gradient(ellipse 42% 28% at 65% 40%, #a3e635a6, transparent),
+      radial-gradient(ellipse 32% 22% at 42% 56%, #b1f1ff9c, transparent);
+    transform: rotate(25deg);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .image-actions { opacity: 0; transition: opacity .16s; }
+    .group:is(:hover, :focus-within) .image-actions { opacity: 1; }
+  }
   .prose :is(ul,ol) { padding-inline-start: 1.5em; }
   .prose :is(ul,ol) li::marker { color: var(--color-muted); }
   .prose ul { list-style-type: disc; }
@@ -99,5 +120,16 @@
   }
   @media (prefers-reduced-motion: no-preference) {
     .live { animation: pulse 1.8s ease-in-out infinite; }
+    .aurora::before { animation: drift 6s ease-in-out infinite alternate; }
+    .aurora::after { animation: drift 4.5s ease-in-out infinite alternate-reverse; }
+    .output-reveal { animation: reveal .5s ease-out; }
+  }
+  @keyframes drift {
+    from { transform: translate(-7%, -6%) rotate(-24deg); }
+    to { transform: translate(7%, 7%) rotate(32deg) scale(1.12); }
+  }
+  @keyframes reveal {
+    from { opacity: .35; filter: blur(8px); }
+    to { opacity: 1; filter: blur(0); }
   }
 }
