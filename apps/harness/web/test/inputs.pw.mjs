@@ -193,19 +193,95 @@ test('cancelling dictation releases the track without uploading', async ({ page 
   await page.evaluate(() => window.fixtureAudio.audio.close())
 })
 
-test('speech is fetched only for an explicitly selected reply and can be stopped', async ({ page }) => {
+async function speechFixture(page, replies, { maxCharacters = 4000, longParts = Infinity } = {}) {
   const { data } = await fixture(page)
+  data['chats/c1'].chat.status = 'idle'
+  data['chats/c1'].messages = replies.map((text, i) => ({ role: 'assistant', id: 'run' + i + ':result', text }))
   const spoken = []
-  data['chats/c1'].messages.push({ role: 'assistant', id: 'm', text: 'Тест ответа' })
+  let bindings = 0
   await page.route('**/api/inputs/speech', route => {
-    spoken.push(route.request().postDataJSON().text)
-    return route.fulfill({ contentType: 'audio/pcm;rate=24000', body: Buffer.alloc(48000 * 10) })
+    const request = route.request()
+    if (request.method() === 'GET') {
+      bindings++
+      return route.fulfill({ json: { binding: 'speaker', maxCharacters } })
+    }
+    expect(bindings).toBeGreaterThan(0)
+    const { text, binding } = request.postDataJSON()
+    expect(binding).toBe('speaker')
+    expect(text.length).toBeLessThanOrEqual(maxCharacters)
+    spoken.push(text)
+    const bytes = spoken.length <= longParts ? 48000 * 20 : 4800
+    return route.fulfill({ contentType: 'audio/pcm;rate=24000', body: Buffer.alloc(bytes) })
   })
   await page.reload()
-  await expect(button(page, 'Озвучить ответ')).toBeVisible()
-  expect(spoken).toHaveLength(0)
+  await expect(button(page, 'Озвучить ответ')).toHaveCount(replies.length)
+  const player = page.getByRole('group', { name: 'Озвучивание ответа', exact: true })
+  await expect(player).toHaveCount(0)
+  expect(bindings).toBe(0)
+  expect(spoken).toEqual([])
+  // Track actual Web Audio starts. Pause/resume must keep the same source.
+  await page.evaluate(() => {
+    window.speechContexts = []
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      window.speechContexts.push(this.context)
+      return start.apply(this, args)
+    }
+  })
+  const states = () => page.evaluate(() => window.speechContexts.map(context => context.state))
+  return { player, spoken, states }
+}
+
+test('the mobile player above the draft can pause, resume and stop a paused reply', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  const { player, spoken, states } = await speechFixture(page, ['Тест ответа'])
+  await editor(page).fill('Мой черновик')
   await button(page, 'Озвучить ответ').click()
-  await expect.poll(() => spoken).toEqual(['Тест ответа'])
-  await button(page, 'Остановить озвучивание').click()
+  await expect.poll(states).toEqual(['running'])
+  await expect(player).toBeInViewport()
+  const box = await player.boundingBox()
+  expect(box.y + box.height).toBeLessThanOrEqual((await editor(page).boundingBox()).y)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+  await button(player, 'Приостановить озвучивание').click()
+  await expect.poll(states).toEqual(['suspended'])
+  await button(player, 'Продолжить озвучивание').click()
+  await expect.poll(states).toEqual(['running'])
+  await button(player, 'Приостановить озвучивание').click()
+  await expect.poll(states).toEqual(['suspended'])
+  await button(player, 'Остановить озвучивание').click()
+  await expect.poll(states).toEqual(['closed'])
+  await expect(player).toHaveCount(0)
   await expect(button(page, 'Озвучить ответ')).toBeVisible()
+  await expect(editor(page)).toHaveValue('Мой черновик')
+  expect(spoken).toEqual(['Тест ответа'])
+})
+
+test('selecting another reply replaces playback and its header can stop it', async ({ page }) => {
+  const { player, spoken, states } = await speechFixture(page, ['Первый ответ', 'Второй ответ'])
+  const first = page.getByRole('article').filter({ hasText: 'Первый ответ' })
+  const second = page.getByRole('article').filter({ hasText: 'Второй ответ' })
+  await button(first, 'Озвучить ответ').click()
+  await expect.poll(states).toEqual(['running'])
+  await button(second, 'Озвучить ответ').click()
+  await expect.poll(states).toEqual(['closed', 'running'])
+  await expect(player).toHaveCount(1)
+  await expect(button(first, 'Озвучить ответ')).toBeVisible()
+  await button(second, 'Остановить озвучивание ответа').click()
+  await expect.poll(states).toEqual(['closed', 'closed'])
+  await expect(player).toHaveCount(0)
+  expect(spoken).toEqual(['Первый ответ', 'Второй ответ'])
+})
+
+test('long final answers respect the provider limit and stopping skips remaining requests', async ({ page }) => {
+  const parts = ['Начало'.repeat(300) + '.', ' ' + 'Дальше'.repeat(300) + '.', ' ' + 'Конец'.repeat(100)]
+  const { player, spoken, states } = await speechFixture(page, [parts.join('')], { maxCharacters: 2000, longParts: 1 })
+  const play = button(page, 'Озвучить ответ')
+  await play.click()
+  await expect.poll(states).toEqual(['running'])
+  await button(player, 'Остановить озвучивание').click()
+  await play.click()
+  await expect.poll(() => spoken.length).toBe(4)
+  await expect(play).toBeVisible()
+  await expect(player).toHaveCount(0)
+  expect(spoken).toEqual([parts[0], ...parts])
 })

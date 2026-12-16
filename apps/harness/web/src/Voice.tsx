@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { LoaderCircle, Mic, Square, Volume2, X } from 'lucide-react'
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { LoaderCircle, Mic, Pause, Play, Square, Volume2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, speech } from './api'
 import { IconButton } from './ui'
@@ -157,16 +158,90 @@ export function Dictation({ disabled, active, insert }: DictationProps) {
   </div>
 }
 
+// The speech endpoint counts UTF-16 units per request. Prefer a sentence
+// or line break, then a word boundary. Even an unbroken token may span requests.
+export function* speechChunks(text: string, limit = 4000) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 4000) throw new Error('Недопустимый лимит озвучивания.')
+  let start = 0
+  while (start < text.length) {
+    let end = Math.min(start + limit, text.length)
+    if (end < text.length) {
+      let split = 0
+      for (let i = end; i > start; i--) {
+        if (!/\s/.test(text[i])) continue
+        split ||= i
+        if (text[i] === '\n' || /[.!?…]/.test(text[i - 1])) {
+          split = i
+          break
+        }
+      }
+      if (split) end = split
+      else if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--
+      if (end === start) throw new Error('Лимит провайдера слишком мал для озвучивания этого символа.')
+    }
+    const part = text.slice(start, end)
+    if (part.trim()) yield part
+    start = end
+  }
+}
+
+// The message owns playback and cancels it on unmount. Its controls stay
+// outside the scrolling transcript, including in read-only conversations.
+const PlayerSlot = createContext<HTMLDivElement | null>(null)
+
+export function Playback({ children }: { children: ReactNode }) {
+  const [slot, mount] = useState<HTMLDivElement | null>(null)
+  return <PlayerSlot.Provider value={slot}>
+    {children}
+    <div ref={mount} className="column shrink-0 empty:hidden" />
+  </PlayerSlot.Provider>
+}
+
+function Levels({ meter, paused }: { meter: AnalyserNode; paused: boolean }) {
+  const [bars, draw] = useState([6, 12, 8, 17, 13, 7, 11, 5])
+  useEffect(() => {
+    if (paused || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const bins = new Uint8Array(meter.frequencyBinCount)
+    const timer = window.setInterval(() => {
+      meter.getByteFrequencyData(bins)
+      draw(Array.from({ length: 8 }, (_, i) => 3 + Math.max(bins[2 * i], bins[2 * i + 1]) / 15))
+    }, 80)
+    return () => clearInterval(timer)
+  }, [meter, paused])
+  return <span aria-hidden className="flex h-6 w-8 items-center justify-center gap-0.5">
+    {bars.map((height, i) => <span key={i} style={{ height }} className="w-0.5 rounded-full bg-current" />)}
+  </span>
+}
+
+type PlaybackMode = 'idle' | 'loading' | 'playing' | 'paused'
+
 export function SpeakButton({ text }: { text: string }) {
+  const slot = useContext(PlayerSlot)
   const current = useRef<Capture | null>(null)
-  const [mode, show] = useState<'idle' | 'loading' | 'playing'>('idle')
+  const [mode, show] = useState<PlaybackMode>('idle')
+  const [meter, setMeter] = useState<AnalyserNode>()
   function stop() {
     current.current?.controller.abort()
     if (current.current) release(current.current)
     current.current = null
+    setMeter(undefined)
     show('idle')
   }
   useEffect(() => () => { if (current.current) stop() }, [text])
+  async function toggle() {
+    const job = current.current
+    const audio = job?.context
+    if (!job || !audio) return
+    try {
+      if (mode === 'paused') await audio.resume()
+      else await audio.suspend()
+    } catch {
+      if (current.current === job) {
+        stop()
+        toast.error('Не удалось изменить состояние воспроизведения.')
+      }
+    }
+  }
   async function play() {
     window.dispatchEvent(new Event('harness:stop-playback'))
     const job: Capture = { controller: new AbortController() }
@@ -177,17 +252,41 @@ export function SpeakButton({ text }: { text: string }) {
       show('loading')
       const audio = job.context = new AudioContext()
       await audio.resume()
-      const pcm = await speech(text, AbortSignal.any([signal, AbortSignal.timeout(320000)]))
       if (signal.aborted) return
-      const samples = audio.createBuffer(1, pcm.length, 24000)
-      const channel = samples.getChannelData(0)
-      for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768
-      const source = audio.createBufferSource()
-      source.buffer = samples
-      source.connect(audio.destination)
-      source.onended = () => { if (!signal.aborted) stop() }
-      source.start()
-      show('playing')
+      const analyser = audio.createAnalyser()
+      analyser.fftSize = 256
+      analyser.connect(audio.destination)
+      setMeter(analyser)
+      audio.onstatechange = () => {
+        if (!signal.aborted) show(prev => prev === 'loading' ? prev : audio.state === 'running' ? 'playing' : 'paused')
+      }
+      const { binding, maxCharacters } = await api<{ binding: string; maxCharacters: number }>(
+        'inputs/speech', 'GET', undefined, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+      if (!binding) throw new Error('Проверьте подключение в настройках голоса.')
+      for (const part of speechChunks(text, maxCharacters)) {
+        if (signal.aborted) return
+        show('loading')
+        const pcm = await speech(part, binding, AbortSignal.any([signal, AbortSignal.timeout(320000)]))
+        if (signal.aborted) return
+        const samples = audio.createBuffer(1, pcm.length, 24000)
+        const channel = samples.getChannelData(0)
+        for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768
+        const source = audio.createBufferSource()
+        source.buffer = samples
+        source.connect(analyser)
+        await new Promise<void>(resolve => {
+          const done = () => {
+            source.disconnect()
+            signal.removeEventListener('abort', done)
+            resolve()
+          }
+          signal.addEventListener('abort', done)
+          source.onended = done
+          source.start()
+          show(audio.state === 'running' ? 'playing' : 'paused')
+        })
+      }
+      if (!signal.aborted) stop()
     } catch (error) {
       if (!signal.aborted) {
         toast.error(error instanceof Error ? error.message : 'Не удалось озвучить ответ.')
@@ -195,9 +294,24 @@ export function SpeakButton({ text }: { text: string }) {
       }
     }
   }
-  if (!text.trim() || text.length > 4000) return null
-  return mode === 'idle' ? <IconButton size="xs" title="Озвучить ответ" onClick={play}><Volume2 /></IconButton> :
-    <IconButton size="xs" title="Остановить озвучивание" onClick={stop}>
-      {mode === 'loading' ? <LoaderCircle className="motion-safe:animate-spin" /> : <Square />}
-    </IconButton>
+  if (!text.trim()) return null
+  if (mode === 'idle') return <IconButton size="xs" title="Озвучить ответ" onClick={play}><Volume2 /></IconButton>
+  const paused = mode === 'paused'
+  const loading = mode === 'loading'
+  return <>
+    <IconButton size="xs" title="Остановить озвучивание ответа" onClick={stop}><Square /></IconButton>
+    {slot && createPortal(<div role="group" aria-label="Озвучивание ответа"
+      className="mb-1 flex items-center gap-2 rounded-xl border bg-panel py-1 pr-1.5 pl-3 text-[13px] text-nav">
+      <span className={paused ? 'text-muted' : 'text-active'}>
+        {loading || !meter ? <LoaderCircle className="mx-2 motion-safe:animate-spin" /> :
+          <Levels meter={meter} paused={paused} />}
+      </span>
+      <span role="status" className="min-w-0 flex-1 truncate font-medium">
+        {loading ? 'Подготовка аудио…' : paused ? 'На паузе' : 'Озвучивание ответа'}
+      </span>
+      <IconButton title={paused ? 'Продолжить озвучивание' : 'Приостановить озвучивание'}
+        onClick={toggle} disabled={loading}>{paused ? <Play /> : <Pause />}</IconButton>
+      <IconButton title="Остановить озвучивание" onClick={stop}><Square className="size-3.5 fill-current" /></IconButton>
+    </div>, slot)}
+  </>
 }
