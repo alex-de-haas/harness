@@ -113,6 +113,25 @@ fn native_group_stays_at_the_first_spawn_across_progress_and_final_snapshots() {
 }
 
 #[test]
+fn tools_alone_keep_native_group_at_launch_before_wait_and_separate_result() {
+    let s = json!({
+        "tools":[
+            {"id":"start","name":"spawn"},
+            {"id":"inspect","source":{"agentId":"worker","parentAgentId":"root","parentToolCallId":"start"}},
+            {"id":"wait","name":"wait"}
+        ],
+        "result":{"text":"Done"}
+    });
+    let mut messages = vec![];
+    api::transcript(&mut messages, "j", &s);
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0]["text"], "spawn");
+    assert_eq!(messages[1]["role"], "native");
+    assert_eq!(messages[2]["text"], "wait");
+    assert_eq!(messages[3]["text"], "Done");
+}
+
+#[test]
 fn native_group_precedes_both_forms_of_final_reply_without_a_journal() {
     let mut s = json!({"state":"succeeded","stopConfirmed":true,"historyPartial":true,
         "agents":[{"agentId":"child","state":"succeeded"}],

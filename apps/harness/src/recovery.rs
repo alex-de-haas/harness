@@ -54,9 +54,10 @@ pub fn root(item: &Value) -> bool {
 }
 
 fn native_position(turn: &[Value], job: &str, s: &Value, spawns: &BTreeSet<String>) -> usize {
-    // Only the journal can interleave the two snapshot arrays. Without it
-    // tools are listed first, even before the message announcing a spawn.
-    if s["timeline"].is_object()
+    // A tools-only turn already has a reliable order. If there are also
+    // parent messages, only the journal can interleave the two arrays.
+    let mut messages = s["messages"].as_array().into_iter().flatten();
+    if (s["timeline"].is_object() || !messages.clone().any(root))
         && let Some(index) = turn
             .iter()
             .position(|m| m["id"].as_str().is_some_and(|id| spawns.contains(id)))
@@ -66,7 +67,6 @@ fn native_position(turn: &[Value], job: &str, s: &Value, spawns: &BTreeSet<Strin
 
     // Older providers can expose a child's messages without its spawn call.
     // The order within the messages array is still meaningful.
-    let mut messages = s["messages"].as_array().into_iter().flatten();
     if messages.any(|m| !root(m))
         && let Some(next) = messages.find(|m| {
             root(m)
