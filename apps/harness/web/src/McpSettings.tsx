@@ -48,8 +48,8 @@ function ToolName({ item }: { item: Tool }) {
   </Popover.Root>
 }
 
-function Group({ title, items, children, expanded }: {
-  title: string; items?: Row[]; children: React.ReactNode; expanded: boolean
+function Group({ title, items, children, expanded, warning }: {
+  title: string; items?: Row[]; children: React.ReactNode; expanded: boolean; warning?: string
 }) {
   const [open, toggle] = useState(expanded)
   return <section>
@@ -60,6 +60,7 @@ function Group({ title, items, children, expanded }: {
       <span className="min-w-0 wrap-anywhere">{title}</span>
       {items ? <Counts items={items} /> : <span className="ml-auto text-xs text-caution">Нет данных</span>}
     </button>
+    {warning && <p className="px-2 pb-2 text-xs text-caution">{warning}</p>}
     {open && children}
   </section>
 }
@@ -113,7 +114,8 @@ function Delegation({ catalog, target, refresh }: { catalog: Catalog; target: Ta
 }
 
 function rows(target: Target): Row[] {
-  if (!target.ready || target.limit) return []
+  // Run limits affect dispatch only. The user must still be able to reduce the grant.
+  if (!target.ready) return []
   return (target.tools ?? []).map(item => ({
     ...item, targetId: target.id, key: target.key, mode: item.mode ?? 'disabled',
     uid: JSON.stringify([target.id, target.key, target.identity, item.name, item.definition, item.mode, item.isNew]),
@@ -138,7 +140,7 @@ function Editor({ catalog, showNew }: { catalog: Catalog; showNew: boolean }) {
   const all = sources.flatMap(source => source.items)
   const shown = sources.flatMap(source => source.visible)
   const active = all.filter(t => t.mode !== 'disabled').length
-  const incomplete = sources.some(s => !s.target.ready || !s.target.tools || s.target.limit)
+  const incomplete = sources.some(s => !s.target.ready || !s.target.tools)
   const changes = all.filter(t => draft.has(t.uid)).map(t => ({
     targetId: t.targetId, key: t.key, name: t.name, digest: t.definition, mode: draft.get(t.uid)!,
   }))
@@ -201,12 +203,17 @@ function Editor({ catalog, showNew }: { catalog: Catalog; showNew: boolean }) {
       {sources.map(({ target, items, visible }) => {
         if (filtering && !visible.length) return null
         const groups = new Map<string, Row[]>()
-        for (const row of visible) groups.set(row.group, [...(groups.get(row.group) ?? []), row])
-        const status = target.limit || (!target.ready || !target.tools ? 'Не удалось загрузить каталог' : '')
+        for (const row of visible) {
+          const entries = groups.get(row.group)
+          if (entries) entries.push(row)
+          else groups.set(row.group, [row])
+        }
+        const loaded = target.ready && !!target.tools
         const title = target.key && target.key !== 'default' ? target.name + ' · ' + target.key : target.name
-        return <Group key={JSON.stringify([target.id, target.key, filtering])} title={title} items={status ? undefined : items} expanded={filtering}>
+        return <Group key={JSON.stringify([target.id, target.key, filtering])} title={title}
+          items={loaded ? items : undefined} expanded={filtering} warning={target.limit}>
           <div className="mcp-section space-y-1 pb-2">
-            {status && <p className="text-xs text-caution">{status}</p>}
+            {!loaded && <p className="text-xs text-caution">Не удалось загрузить каталог</p>}
             {[...groups].map(([group, entries]) => <Group key={group} title={group} items={items.filter(row => row.group === group)} expanded={filtering}>
               {entries.map(item => <div key={item.name} className={cn('mcp-tool', draft.has(item.uid) && 'rounded-md bg-soft')}>
                 <div className="min-w-0 wrap-anywhere">

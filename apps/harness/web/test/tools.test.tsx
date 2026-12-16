@@ -93,6 +93,25 @@ it('searches descriptions and blocks a draft if a definition changes before subm
   expect((screen.getByText('Сохранить · 1') as HTMLButtonElement).disabled).toBe(true)
 })
 
+it.each(['Достигнут лимит в 16 источников на запуск.', 'Список инструментов не помещается в запрос к Core.'])(
+  'keeps loaded tools editable when the agent skips a source (%s)', async limit => {
+    const calls = mock({ mcp: { ...mcp, targets: [{ ...notes, limit }] }, 'mcp/access': review })
+    mount()
+    expect(await screen.findByText(limit)).toBeTruthy()
+    expect(screen.queryByText('Нет данных')).toBeNull()
+    expect(screen.getByText('Включено 2 из 4')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Разрешено 1' }))
+    fireEvent.change(screen.getByLabelText('Доступ · read'), { target: { value: 'disabled' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Новые 1' }))
+    fireEvent.change(screen.getByLabelText('Доступ для найденных инструментов'), { target: { value: 'disabled' } })
+    fireEvent.click(screen.getByText('Сохранить · 2'))
+    await screen.findByText('Открыть Core')
+    expect(calls[0].body).toMatchObject({ changes: [
+      { targetId: 'notes', key: 'main', name: 'read', digest: 'aa', mode: 'disabled' },
+      { targetId: 'notes', key: 'main', name: 'add', digest: 'cc', mode: 'disabled' },
+    ] })
+  })
+
 it('keeps unavailable MCP sources out of bulk changes and saves only delegation locally', async () => {
   const local = { ...notes, id: 'harness:delegation', identity: 'local', tools: [
     { name: 'subagent_spawn', group: 'Делегирование', definition: 'abc' },
