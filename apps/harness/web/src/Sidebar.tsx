@@ -6,6 +6,7 @@ import {
   MessageSquare, Moon, PanelLeft, Pencil, Settings, SquarePen, Sun, Trash2, WifiOff, X,
 } from 'lucide-react'
 import { api, read, save } from './api'
+import { McpBadge } from './McpCatalog'
 import type { Chat } from './model'
 import { Badge, Button, IconButton, Logo, Modal, Retry, cn } from './ui'
 import { AreaMenu, areaItems, linkItems, type AreaControls } from './WorkspaceActions'
@@ -347,7 +348,7 @@ export function Sidebar({ chats, current, select, close, open, mobile, manage, s
     <footer className="bar gap-1 border-t px-4">
       <Button variant="ghost" className={cn('min-w-0 flex-1 justify-start gap-2.5 px-2 text-nav', settingsActive && 'text-active')}
         aria-current={settingsActive ? 'page' : undefined} onClick={settings}>
-        <Settings />Настройки
+        <Settings />Настройки<McpBadge />
       </Button>
       <IconButton title={dark ? 'Светлая тема' : 'Тёмная тема'} onClick={toggle}>{dark ? <Sun /> : <Moon />}</IconButton>
       <IconButton title="Выйти" onClick={logout}><LogOut /></IconButton>

@@ -20,7 +20,7 @@ This repository contains the new application. The Rust client for the platform i
 
 - Use the plus menu to attach files, include installed app metadata (`@`) and insert saved prompts (`!`). Paste screenshots directly into the composer. The app keeps files in its own SQLite database. Each file can be up to 25 MiB. A message accepts up to 20 files, subject to provider limits. Unsent uploads expire after 24 hours and have a combined 128 MiB limit per user. Deleting the chat removes its local attachments. Provider-owned history follows the provider's retention policy.
 - In **Настройки → Голос**, select an installed speech provider. Dictation requires a secure browser context and microphone access. Stop recording to insert the transcript for editing. A recording can last up to ten minutes. Text-to-speech accepts up to 4,000 characters per reply.
-- Configure **Инструменты MCP** once per user for all chats, profiles and agent providers. Choose whether to ask or run by default and set exceptions for individual tools.
+- Configure **Инструменты MCP** for this Harness installation across all chats, profiles and agent providers. Core confirms and stores each tool's mode.
 - The shared skill library lives in Core. Profiles select one or more skills. Changing the selection starts a fresh native session on the next turn with the last exchange. A package update takes effect in a new native session.
 - Group chats in a workspace, attach an application's repositories, review local changes and PRs, and manage test environments. The activation dialog shows the exact set of eligible apps and Core before switching. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. Hosted pull requests and remote branches remain on GitHub.
 - The pull request list reads current open PRs from Core in pages of 100. The history view adds PRs linked to retained workspaces. While visible, the page listens for Core changes and falls back to timed refreshes. The Core GitHub scheduler determines how fresh the observations are.
@@ -33,11 +33,11 @@ Harness orders replies and tool groups by their first provider event. On opening
 
 ### MCP access
 
-The settings catalog works even when no agent provider is running. Sources approved for Harness in Core inherit the global default, initially **Спрашивать**. **Отключено** counts local restrictions. **Недоступно** includes missing Core grants, explicit Core denials and sources outside the run limits. Expand a source to see the reason. Approve access in Core and return to Harness to refresh the catalog. Harness keeps unsaved edits during the refresh.
+Upgrade Core to 0.196.0 and agent providers to releases with reviewed tool support before upgrading Harness. Grant `apps.mcp.use` during the app update. This lets Harness discover the catalog even if no provider is running. Every Core and app tool starts disabled, including tools previously covered by a blanket grant. No previous automatic exception transfers to a new installation or a changed definition.
 
-An explicit source opt-out saved in a previous version remains in effect. Use **Применить общие правила** once to re-enable that source. If an installation with saved rules changes, review it again. Prior per-tool denials remain in effect and automatic exceptions switch to asking for confirmation.
+Open **Настройки → Инструменты MCP → Новые**. Select tools individually or in groups and review the exact changes in the separate Core confirmation window. Explicitly choosing **Отключено** acknowledges a new tool. Simply opening the list leaves it new. **Спрашивать** requires a separate Core notification and confirmation for each invocation. The prompt expires after two minutes. The catalog refreshes on startup, when opening MCP settings, after review and on manual refresh.
 
-Each new run, including a continuation, uses the latest saved rules and grants. An executor receives only the sources its protocol supports. Agent v2 accepts up to 16 sources, with Core first and apps ordered by ID. Harness skips a source if its rules exceed the request budget or the 512-rule limit. It never discards an exception to make a source fit. If access changes while a prepared request waits for a busy provider, Harness prevents retries with outdated rules.
+Each new run uses the approved names for available sources within the provider limits. Harness skips sources that exceed the request budget and checks saved revisions before replaying prepared requests. Core enforces current grants on each invocation. Unavailable sources keep their approved rules.
 
 ### Collaboration
 
@@ -64,9 +64,9 @@ After an interruption the worker looks up the same run and keeps the slot reserv
 
 The upgrade adds the **agent-sessions** role with the **session.subagents** capability for Core-authorized workflow callbacks. It keeps the Core permission list from 0.4. The role alone never enables profile launches.
 
-Review the changed manifest before upgrading. In addition to agent and app discovery, the new workflows require workspace and source access, MCP access requests, and reading and managing Core skills. Source access permits creating real worktrees and requesting their removal. Leave the old installation's permissions unchanged.
+Review the changed manifest before upgrading. In addition to agent and app discovery, the new workflows require workspace and source access, reviewed MCP tool use, and reading and managing Core skills. Source access permits creating real worktrees and requesting their removal. Leave the old installation's permissions unchanged.
 
-Grant speech permissions for voice features, environment read and management for previews, and app lifecycle for switching. Switching Core also requires `core.workspace.activate`. Additional Core MCP tools can require separate grants. A disabled tool or denied Core permission stays unavailable even if the global policy allows tools. The app never copies provider credentials to the browser.
+Grant speech permissions for voice features, environment read and management for previews, and app lifecycle for switching. Switching Core also requires `core.workspace.activate`. Core reviews MCP permissions separately from direct API permissions. The app never copies provider credentials to the browser.
 
 ## Output files
 

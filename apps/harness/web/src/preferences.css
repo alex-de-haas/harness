@@ -52,7 +52,6 @@
 .pref-target { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
 .pref-target > p, .pref-target > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
-.mcp-default label { display: grid; grid-template-columns: 1fr 165px; align-items: center; gap: 24px; font-weight: 500; }
 .mcp-editor select { background-color: var(--color-paper); }
 .mcp-status { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; font-variant-numeric: tabular-nums; }
 .mcp-status button {
@@ -87,7 +86,7 @@
 .mcp-section .mcp-folder { min-height: 37px; font-weight: 400; color: var(--color-nav); }
 .mcp-section .mcp-app { display: none; }
 .mcp-tool { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 5px 6px 5px 32px; font-size: 12px; }
-.mcp-tool select { width: 147px; padding: 4px 10px; font-size: 13px; min-height: 32px; }
+.mcp-tool select { width: 201px; padding: 4px 10px; font-size: 13px; min-height: 32px; }
 
 @container preferences (max-width: 940px) {
   .pref-grid { padding: 22px; grid-template-columns: 180px minmax(0,1fr); gap: 18px; }
@@ -120,8 +119,7 @@
   .mcp-tool { padding: 7px 3px 7px 23px; }
 }
 @container pref-card (max-width: 455px) {
-  .pref-target, .mcp-default label, .mcp-tool { grid-template-columns: minmax(0, 1fr); }
-  .mcp-default label { gap: 8px; }
+  .pref-target, .mcp-tool { grid-template-columns: minmax(0, 1fr); }
   .mcp-tool select { width: 100%; min-height: 36px; }
   .mcp-tool + .mcp-tool { border-top: 1px solid var(--color-line); }
   .mcp-status button { font-size: 12px; min-height: 35px; gap: 4px; }

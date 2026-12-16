@@ -77,12 +77,14 @@ impl Bridge {
         decode(req, body).await
     }
 
-    // Hashes of MCP tool definitions are order sensitive.
-    pub async fn catalog(&self, token: &str, path: &str) -> Result<String> {
-        let req = self
-            .internal(Method::POST, path)
-            .header("X-Hosty-User-Token", token);
-        String::from_utf8(receive(req).await?).map_err(|_| unavailable())
+    pub async fn catalog(&self, token: &str, path: &str, key: &str) -> Result<Value> {
+        decode(
+            self.internal(Method::GET, path)
+                .header("X-Hosty-App-Identity", token)
+                .query(&[("key", key)]),
+            None,
+        )
+        .await
     }
 
     // Only the explicit consent challenge can start an approval request.

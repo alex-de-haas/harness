@@ -9,6 +9,7 @@ import type { Chat, Connection, History, Profile } from './model'
 import { type Appearance, Button, Directory, IconButton, Loading, Logo, Modal, Retry, cn } from './ui'
 import { Sidebar, type ChatAction } from './Sidebar'
 import { LiveTimeline } from './LiveTimeline'
+import { McpCatalog } from './McpCatalog'
 import { Composer, draftKey } from './Composer'
 import { useShellReadiness } from './shell'
 import { ManageArea, stopChat, type AreaAction, type AreaControls } from './WorkspaceActions'
@@ -186,6 +187,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   useShellReadiness(user, waiting ? null : view.chat, view.compact)
 
   return <Directory value={appearance.data}><DraftAnswers value={answers}>
+    <McpCatalog user={user} open={() => openSettings('mcp-new')}>
     <div className="flex h-dvh overflow-hidden">
     <Sidebar chats={list} error={chats.error} refresh={chats.refresh} current={view.chat} manage={manage}
       areas={areas} controls={controls} currentArea={areaId} pulls={screen === 'pulls'} openCount={openCount}
@@ -222,7 +224,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
         </div>
       </header>
       {screen === 'profiles' ? <Suspense fallback={<Loading />}>
-        <Preferences catalog={catalog} refresh={profiles.refresh} close={() => visit('')} section={view.section}
+        <Preferences key={view.section} catalog={catalog} refresh={profiles.refresh} close={() => visit('')} section={view.section}
           running={list?.filter(chat => chat.status === 'running').length} />
       </Suspense> : screen === 'attention' ?
         <Attention chats={list} areas={areas} select={followLink} refresh={() => { chats.refresh(); history.refresh() }} /> :
@@ -291,6 +293,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
         chats.refresh()
       }} />}
     </div>
+    </McpCatalog>
   </DraftAnswers></Directory>
 }
 

@@ -2,64 +2,78 @@ import { expect, test } from '@playwright/test'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const identity = 'a'.repeat(64)
-const tool = (name, hash) => ({ name, group: 'Каталог', definition: hash.repeat(64) })
+const tool = (name, hash, mode = 'disabled', isNew = false) => ({ name, group: 'Каталог', definition: hash.repeat(64), mode, isNew })
 const library = {
-  id: 'media.library', name: 'Медиатека', ready: true, offered: true, identity, denied: ['delete_movie'],
-  tools: [tool('list_movies', '1'), tool('edit_movie', '2'), tool('upload_poster', '3'), tool('delete_movie', '4')],
+  id: 'media.library', key: 'default', name: 'Медиатека', ready: true, identity,
+  tools: [tool('list_movies', '1', 'run'), tool('edit_movie', '2', 'ask'), tool('upload_poster', '3', 'disabled', true), tool('delete_movie', '4')],
 }
 const core = {
-  id: 'hosty:core', name: 'Core', ready: true, offered: true, identity: 'b'.repeat(64), denied: [],
-  tools: [{ ...tool('admin_only', '5'), blocked: 'Недоступно приложениям' }],
+  id: 'hosty:core', key: 'default', name: 'Core', ready: true, identity: 'b'.repeat(64),
+  tools: [tool('list_apps', '5', 'disabled', true)],
 }
 
-for (const width of [390, 1440]) test(`MCP rules without an agent provider at ${width}px`, async ({ page }) => {
+for (const width of [390, 1440]) test(`MCP access through Core at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 850 })
   const data = {
     'auth/me': { active: true, userId: 'u1', appId: 'haas.harness', hostRole: 'host.admin' },
     chats: { chats: [] }, connections: { connections: [] }, profiles: { profiles: [] },
-    mcp: { revision: 'r1', directory: 'd1', policy: { default: 'ask', targets: {} }, targets: [library, core] },
+    mcp: { revision: 'r1', policy: { default: 'ask', targets: {} }, targets: [library, core] },
+    'mcp/access/approval': { status: 'pending' },
   }
   const writes = []
+  const approvalUrl = 'https://core.invalid/install/confirm/approval'
+  await page.context().route(approvalUrl, route => route.fulfill({ contentType: 'text/html', body: 'Core' }))
   await page.route('**/api/**', route => {
     const request = route.request()
     const path = new URL(request.url()).pathname.slice(5)
     if (request.method() === 'GET') return route.fulfill({ json: data[path] ?? {} })
-    if (path !== 'mcp' || request.method() !== 'PUT') return route.abort()
+    if (path !== 'mcp/access' || request.method() !== 'POST') return route.abort()
     writes.push(request.postDataJSON())
-    return route.fulfill({ json: { revision: 'r2' } })
+    return route.fulfill({ json: { approvalUrl, id: 'approval' } })
   })
 
   await page.goto('/')
-  if (width === 390) await button(page, 'Открыть меню').click()
-  await button(page, 'Настройки').click()
-  await button(page, 'Инструменты MCP').click()
+  if (width === 390) {
+    await button(page, 'Открыть меню').click()
+    const settings = button(page, 'Настройки')
+    await expect(settings.getByTitle('Новые инструменты MCP · 2')).toBeVisible()
+    await settings.click()
+    await expect(button(page, 'Инструменты MCP').getByTitle('Новые инструменты MCP · 2')).toBeVisible()
+    await button(page, 'Инструменты MCP').click()
+  } else {
+    await button(page, 'Посмотреть').click()
+    await expect(page).toHaveURL(/section=mcp-new/)
+  }
   const filters = page.getByRole('group', { name: 'Фильтр по доступу' })
   const access = name => page.getByRole('combobox', { name: 'Доступ · ' + name, exact: true })
-  await button(filters, 'Спрашивать 3').click()
-  await expect(access('list_movies')).toHaveValue('inherit')
-  await expect(page.getByText('Доступность для')).toHaveCount(0)
-  await expect(page.getByText('Использовать в Harness')).toHaveCount(0)
-  await page.getByRole('combobox', { name: 'По умолчанию', exact: true }).selectOption('run')
-  await button(filters, 'Разрешено 3').click()
-  await access('edit_movie').selectOption('ask')
-  await access('upload_poster').selectOption('disabled')
+  if (width === 390) await button(filters, 'Новые 2').click()
+  await expect(button(filters, 'Новые 2')).toHaveAttribute('aria-pressed', 'true')
+  await expect(access('list_movies')).toHaveCount(0)
+  await expect(access('upload_poster')).toHaveValue('new')
+  await page.getByLabel('Доступ для найденных инструментов').selectOption('ask')
+  await access('list_apps').selectOption('run')
   await expect(button(filters, 'Разрешено 1')).toBeVisible()
-  await expect(button(filters, 'Спрашивать 1')).toBeVisible()
-  await button(filters, 'Отключено 1').click()
-  await expect(access('upload_poster')).toHaveValue('disabled')
-  await expect(page.getByText('admin_only')).toHaveCount(0)
-  await button(filters, 'Недоступно 2').click()
-  await expect(page.getByText('delete_movie')).toBeVisible()
-  await expect(page.getByText('Недоступно приложениям')).toBeVisible()
-  await expect(access('admin_only')).toHaveCount(0)
-  await expect(access('upload_poster')).toHaveCount(0)
-  const settings = page.getByRole('region', { name: 'Настройки' })
-  expect(await settings.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-  await button(settings, 'Сохранить').click()
-  await expect.poll(() => writes).toEqual([{ revision: 'r1', policy: { default: 'run', targets: {
-    [library.id]: expect.objectContaining({ identity, rules: {
-      edit_movie: { mode: 'ask', definition: library.tools[1].definition },
-      upload_poster: { mode: 'disabled', definition: library.tools[2].definition },
-    } }),
-  } } }])
+  const region = page.getByRole('region', { name: 'Настройки' })
+  expect(await region.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  const popup = page.context().waitForEvent('page')
+  await button(region, 'Сохранить · 2').click()
+  const review = await popup
+  await expect(review).toHaveURL(approvalUrl)
+  await expect(page.getByText('Ожидается подтверждение')).toBeVisible()
+  expect(writes).toEqual([{ requestId: expect.any(String), changes: [
+    { targetId: library.id, key: 'default', name: 'upload_poster', digest: '3'.repeat(64), mode: 'ask' },
+    { targetId: core.id, key: 'default', name: 'list_apps', digest: '5'.repeat(64), mode: 'run' },
+  ] }])
+  await expect(access('list_apps')).toBeDisabled()
+  await expect(button(filters, 'Разрешено 1')).toBeVisible()
+  data['mcp/access/approval'].status = 'succeeded'
+  data.mcp.targets = [library, core].map(source => ({
+    ...source, tools: source.tools.map(item => item.isNew ?
+      { ...item, isNew: false, mode: item.name === 'list_apps' ? 'run' : 'ask' } : item),
+  }))
+  await review.close()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(button(filters, 'Новые 0')).toBeVisible({ timeout: 8000 })
+  await expect(button(filters, 'Разрешено 2')).toBeVisible()
+  await expect(page.getByTitle('Новые инструменты MCP · 2')).toHaveCount(0)
 })

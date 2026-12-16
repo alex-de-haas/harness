@@ -10,6 +10,7 @@ import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { InputSettings } from './InputSettings'
 import { SkillLibrary, SkillPicker } from './Skills'
 import { McpSettings } from './McpSettings'
+import { McpBadge } from './McpCatalog'
 import { DiagnosticSettings } from './DiagnosticSettings'
 import './preferences.css'
 
@@ -139,7 +140,7 @@ export function Preferences({ catalog, refresh, close, section, running }: {
   catalog: Catalog; refresh: () => void; close: () => void; section?: string; running?: number
 }) {
   const [id, select] = useState<string>()
-  const initial = section === 'presets' ? 'prompts' : section
+  const initial = section === 'presets' ? 'prompts' : section === 'mcp-new' ? 'mcp' : section
   const [page, open] = useState<Page>(initial && Object.hasOwn(pages, initial) ? initial as Page : 'profiles')
   const profile = id === 'new' ? undefined : catalog.profiles.find(p => p.id === id) ?? catalog.profiles[0]
   return <section className="preferences min-h-0 flex-1 overflow-y-auto bg-panel" aria-label="Настройки"
@@ -166,7 +167,7 @@ export function Preferences({ catalog, refresh, close, section, running }: {
         {(Object.keys(pages) as (keyof typeof pages)[]).map(key => {
           const { Icon, title } = pages[key]
           return <button key={key} aria-current={key === page ? 'page' : undefined} onClick={() => open(key)}>
-            <Icon />{title}
+            <Icon />{title}{key === 'mcp' && <McpBadge />}
           </button>
         })}
       </nav>
@@ -174,7 +175,7 @@ export function Preferences({ catalog, refresh, close, section, running }: {
         {page === 'profiles' ? <EditProfile key={profile?.id ?? 'new'} catalog={catalog} profile={profile}
           done={next => { select(next); refresh() }} /> :
           page === 'runs' || page === 'instructions' ? <Global runs={page === 'runs'} running={running} /> :
-          page === 'mcp' ? <McpSettings /> : page === 'skills' ? <SkillLibrary /> :
+          page === 'mcp' ? <McpSettings showNew={section === 'mcp-new'} /> : page === 'skills' ? <SkillLibrary /> :
           page === 'diagnostics' ? <DiagnosticSettings /> : <InputSettings section={page} />}
       </div>
     </div>
