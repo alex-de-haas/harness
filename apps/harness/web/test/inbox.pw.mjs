@@ -11,7 +11,8 @@ async function fixture(page) {
   const history = { chat, queue: [], pending: [decision], authors: {}, messages: [] }
   for (let turn = 1; turn <= 15; turn++) {
     const job = 'j' + turn
-    history.authors[job] = { appId: turn === 1 ? 'a' : 'b', connectionId: turn === 1 ? 'first' : 'other' }
+    history.authors[job] = { appId: turn === 1 ? 'a' : 'b', connectionId: turn === 1 ? 'first' : 'other',
+      firstObservedAt: '2026-03-20T09:00:00Z' }
     history.messages.push({ id: job, role: 'user', text: 'Задача ' + turn })
     history.messages.push({ id: job + ':tool:1', role: 'tool', text: 'read_file' })
     history.messages.push({ id: job + ':msg:1', role: 'assistant', text: 'Ответ ' + turn, pinned: turn === 1 })
@@ -71,6 +72,7 @@ test('old pins reveal earlier turns with the original provider and keep the desk
   const message = page.locator('article').filter({ hasText: 'Ответ 1' }).first()
   await expect(message).toBeInViewport()
   await expect(message.getByText('First')).toBeVisible()
+  await expect(message.locator('time')).toHaveAttribute('datetime', '2026-03-20T09:00:00.000Z')
   await expect(message.locator('img')).toHaveAttribute('src', 'https://core.test/api/apps/a/assets/test.svg')
   await expect(message.locator('details')).toHaveCount(1)
   await expect(page.getByTitle('Перейти к сообщению')).toBeVisible()

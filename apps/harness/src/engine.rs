@@ -381,10 +381,16 @@ async fn save(
         _ if current == "stopping" => "stopping",
         _ => "running",
     };
-    let pending = if state == "running" && !recovery::uncertain(snapshot) {
-        snapshot["pending"].as_array().map_or(0, Vec::len) as i64
-    } else {
+    // Count inbox cards, including one recovery action instead of stale
+    // questions when the provider cannot confirm the run.
+    let pending = if state != "running" {
         0
+    } else if recovery::uncertain(snapshot) {
+        1
+    } else {
+        snapshot["pending"]
+            .as_array()
+            .map_or(0, |items| items.iter().filter(|d| d.is_object()).count()) as i64
     };
     let mut compact = snapshot.clone();
     // Persist transfer work in the same commit as the observed run, including
@@ -400,8 +406,8 @@ async fn save(
         }
     }
     let data = compact.to_string();
-    let changed=sqlx::query("UPDATE jobs SET snapshot=?,state=?,retry_at=0,pending=? WHERE id=? AND (snapshot IS NOT ? OR state!=? OR retry_at>0)")
-        .bind(&data).bind(state).bind(pending).bind(job).bind(&data).bind(state).execute(&mut *tx).await?;
+    let changed=sqlx::query("UPDATE jobs SET snapshot=?,state=?,retry_at=0,pending=? WHERE id=? AND (snapshot IS NOT ? OR state!=? OR pending!=? OR retry_at>0)")
+        .bind(&data).bind(state).bind(pending).bind(job).bind(&data).bind(state).bind(pending).execute(&mut *tx).await?;
     if changed.rows_affected() > 0 {
         diagnostics::observe(&mut tx, job, snapshot).await?;
         areas::discovery::observe(&mut tx, job, snapshot, state).await?;

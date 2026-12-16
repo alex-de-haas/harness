@@ -87,13 +87,13 @@ function Author({ message, history, catalog }: { message: Message; history: Hist
   const connection = catalog.connections.find(c => c.id === author?.connectionId)
   const appId = author?.appId || connection?.appId
   const provider = connection?.provider || (appId && directory?.apps?.[appId]?.name)
-  const time = localTime(message.createdAt || author?.startedAt)
+  const time = localTime(message.createdAt || author?.firstObservedAt)
   return <div className="flex items-center gap-2.5">
     <ProviderIcon appId={appId} />
     <strong className="truncate">{profile?.name || provider || 'Агент'}</strong>
     {profile && provider && <span className="truncate text-[13px] text-muted">{provider}</span>}
     {time && <time className="text-xs text-muted" dateTime={time.toISOString()}
-      title={(message.createdAt ? '' : 'Начало запуска · ') + time.toLocaleString('ru')}>
+      title={(message.createdAt ? '' : 'Первое обновление запуска · ') + time.toLocaleString('ru')}>
       {time.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}
     </time>}
     <SpeakButton text={message.text} />
@@ -195,7 +195,7 @@ export function Timeline({ history, refresh, path, catalog, select, inspect, anc
         const previous = groups[index - 1]
         const withCalls = first.role === 'assistant' && previous?.[0].role === 'tool' && turn(previous[0]) === turn(first)
         if (first.role === 'tool' && next?.role === 'assistant' && turn(first) === turn(next)) return null
-        const label = first.role === 'user' ? dayLabel(history.authors?.[first.id]?.startedAt) : undefined
+        const label = first.role === 'user' ? dayLabel(history.authors?.[first.id]?.firstObservedAt) : undefined
         const divider = label && day !== label && (!start || index > 0)
         if (label) day = label
         return <Fragment key={first.id}>

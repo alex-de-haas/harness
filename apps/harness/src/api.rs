@@ -207,7 +207,7 @@ const SUMMARY:&str="SELECT c.*,
     (SELECT j.selection FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active_selection,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state='queued') AS queued,
-    (SELECT COALESCE(SUM(pending),0) FROM jobs j WHERE j.chat=c.id) AS attention
+    (SELECT COALESCE(SUM(pending),0) FROM jobs j WHERE j.chat=c.id AND j.state='running') AS attention
     FROM chats c WHERE owner=?";
 fn summary(row: &SqliteRow) -> Result<Value> {
     let mut chat = read_json(
@@ -356,11 +356,8 @@ async fn history(
         }
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
-            if let Some(started) = snapshot["startedAt"]
-                .as_str()
-                .or_else(|| snapshot["createdAt"].as_str())
-            {
-                authors.get_mut(job).unwrap()["startedAt"] = json!(started);
+            if let Some(observed) = snapshot["firstObservedAt"].as_str() {
+                authors.get_mut(job).unwrap()["firstObservedAt"] = json!(observed);
             }
             if state == "running"
                 && !recovery::uncertain(&snapshot)
@@ -739,6 +736,9 @@ async fn respond(
     .fetch_one(&app.db)
     .await?;
     let snapshot = read_json(row.get("snapshot"))?;
+    if recovery::uncertain(&snapshot) {
+        return Err(conflict("Сначала проверьте состояние запуска."));
+    }
     if body["runId"] != row.get::<&str, _>("id")
         || !body["generation"].is_string()
         || body["generation"] != snapshot["generation"]

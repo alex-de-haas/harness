@@ -28,6 +28,20 @@ pub async fn restore(
             "Запуск изменился. Ожидаем подтверждения провайдера.",
         ));
     }
+    // Agent v2 timestamps the snapshot, not each message. Retain the first
+    // observation of a new run instead of displaying the last poll as its
+    // start. Never date a historical transcript with the time of a replay.
+    let first = if old.is_null() {
+        next["observedAt"].as_str().map(str::to_owned)
+    } else {
+        old["firstObservedAt"].as_str().map(str::to_owned)
+    };
+    if let Some(fields) = next.as_object_mut() {
+        fields.remove("firstObservedAt");
+        if let Some(first) = first {
+            fields.insert("firstObservedAt".into(), Value::String(first));
+        }
+    }
     let missing_messages = next["coverage"]["messages"] == "truncated";
     let missing_tools = next["coverage"]["tools"] == "truncated";
     let mut order = timeline::Order::previous(old);

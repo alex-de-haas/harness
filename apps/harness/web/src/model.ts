@@ -67,7 +67,7 @@ export type Decision = {
 }
 export type History = {
   chat: Chat
-  authors?: Record<string, { connectionId?: string; profileId?: string; appId?: string; startedAt?: string }>
+  authors?: Record<string, { connectionId?: string; profileId?: string; appId?: string; firstObservedAt?: string }>
   live?: { job: string; sequence: string }
   recovery?: { job: string; interrupted: boolean; stopping: boolean }
   metrics?: import('./Diagnostics').Metrics | null

@@ -167,7 +167,6 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
     })
   }
   return <div className="column composer">
-    {shell && draft.text === undefined && <p className="px-1 pb-2 text-sm text-muted">Черновик из приложения. Проверьте текст перед отправкой.</p>}
     {!valid && <div className="mb-1 flex items-center justify-between gap-2 text-sm text-caution">
       <span>{connection?.reason || (!catalog.connections.length ? 'Нет подключений. Настройте провайдера.' :
         'Выберите доступную модель или профиль.')}</span>

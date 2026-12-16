@@ -110,7 +110,7 @@ export function Attention({ chats, areas, select, refresh }: {
         <CircleCheck className="size-[18px] text-active" />Все запросы обработаны
       </div>}
       {!!items?.length && <h2 className="flex items-center gap-2 text-base font-semibold">
-        Требуют ответа <Badge className="border-line">{items.length}</Badge>
+        Ожидают действий <Badge className="border-line">{items.length}</Badge>
       </h2>}
       {items?.map(({ chatId, decision, interrupted }) => {
         const chat = chats?.find(c => c.id === chatId)
