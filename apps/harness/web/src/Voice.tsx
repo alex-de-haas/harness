@@ -146,13 +146,13 @@ export function Dictation({ disabled, active, insert }: DictationProps) {
   }
 
   if (mode === 'idle') return <IconButton title="Диктовка" disabled={disabled} onClick={begin}><Mic /></IconButton>
-  return <div className="flex items-center gap-0.5">
+  return <div role="group" aria-label="Диктовка" className="speech-tools">
     {mode === 'recording' ? <>
-      <div role="status" aria-label="Идёт запись" className="flex h-6 items-center gap-px text-active">
+      <div role="status" aria-label="Идёт запись" className="speech-meter">
         {peaks.map((peak, i) => <span key={i} style={{ height: Math.min(22, 3 + peak * 70) }} className="w-0.5 rounded-full bg-current" />)}
       </div>
-      <IconButton size="xs" title="Завершить диктовку" onClick={() => task.current?.stop?.()}><Square /></IconButton>
-    </> : <LoaderCircle aria-label={mode === 'starting' ? 'Подключение микрофона' : 'Распознавание речи'} className="motion-safe:animate-spin" />}
+      <IconButton size="xs" title="Завершить диктовку" onClick={() => task.current?.stop?.()}><Square className="size-3.5 fill-current" /></IconButton>
+    </> : <LoaderCircle role="status" aria-label={mode === 'starting' ? 'Подключение микрофона' : 'Распознавание речи'} className="mx-1.5 text-muted motion-safe:animate-spin" />}
     <IconButton title="Отменить диктовку" size="xs" onClick={cancel}><X /></IconButton>
   </div>
 }

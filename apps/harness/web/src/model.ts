@@ -1,5 +1,5 @@
 export type Model = { id: string; name: string; efforts: string[]; defaultEffort?: string }
-export type Connection = { id: string; provider: string; name: string; models: Model[]; ready?: boolean; reason?: string }
+export type Connection = { id: string; provider: string; appId?: string; name: string; models: Model[]; ready?: boolean; reason?: string }
 export type Target = { connectionId: string; model: string; effort: string | null }
 export type Selection = Target & { profileId: string | null }
 export type ContextMode = 'none' | 'last' | 'all'
@@ -30,6 +30,7 @@ export type RunOutput = {
 }
 export type Message = {
   id: string
+  createdAt?: string
   pinned?: boolean
   role: 'user' | 'assistant' | 'tool' | 'system' | 'output' | 'native'
   agents?: import('./NativeAgents').AgentSummary[]
@@ -66,6 +67,7 @@ export type Decision = {
 }
 export type History = {
   chat: Chat
+  authors?: Record<string, { connectionId?: string; profileId?: string; appId?: string; startedAt?: string }>
   live?: { job: string; sequence: string }
   recovery?: { job: string; interrupted: boolean; stopping: boolean }
   metrics?: import('./Diagnostics').Metrics | null

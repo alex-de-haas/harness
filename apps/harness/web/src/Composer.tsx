@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { Activity, ArrowUp, ChevronDown, Clock3, Play, RotateCw, Square, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Activity, ArrowRightLeft, ArrowUp, ChevronDown, Clock3, Play, RefreshCcw, RotateCw, Settings2, Square, X } from 'lucide-react'
 import { api, read, requestId, save } from './api'
 import { useAction } from './data'
-import { choice, different, initialTarget, isSend, settingsOf } from './model'
-import type { Catalog, ContextMode, History, Queued, Selection } from './model'
+import { asSelection, choice, different, initialTarget, isSend, settingsOf } from './model'
+import type { Catalog, ContextMode, History, Profile, Queued, Selection } from './model'
 import { Badge, Button, IconButton } from './ui'
 import { Picker, Transfer } from './Selection'
 import { AttachedFiles, mentions, useInputMenu } from './InputMenu'
@@ -20,40 +20,52 @@ type Draft = {
 }
 export const draftKey = (user: string, chat: string) => 'draft:' + encodeURIComponent(user) + ':' + chat
 
-function loadDraft(key: string, incoming: string): Draft {
+function fit(field: HTMLTextAreaElement) {
+  field.style.height = 'auto'
+  field.style.height = field.scrollHeight + 'px'
+}
+
+function loadDraft(key: string, incoming: string, analysis?: Profile): Draft {
+  if (analysis && incoming) return { text: incoming, selected: asSelection(analysis), mode: 'none', requestId: requestId() }
   let previous: Draft | undefined
   try { previous = JSON.parse(read(key) || 'null') } catch { /* Discard malformed storage. */ }
-  if (!incoming) return previous ?? { mode: 'none', requestId: requestId() }
+  if (!incoming) return previous ?? { mode: 'none', requestId: requestId(), selected: analysis && asSelection(analysis) }
   const text = [previous?.text, incoming].filter(Boolean).join('\n\n')
   return { ...previous, text, mode: 'none', requestId: requestId(), submittedMode: undefined }
 }
 
-function Queue({ history, catalog, action, busy }: {
+function Queue({ history, catalog, action, busy, limits }: {
   history: History; catalog: Catalog; action: (path: string, method: string) => void; busy: boolean
+  limits: () => void
 }) {
   const { queue, chat } = history
   const [expanded, expand] = useState(true)
-  return <section className="queue">
-    <div className="flex items-center justify-between gap-2">
-      <Button variant="ghost" size="sm" onClick={() => expand(!expanded)} aria-expanded={expanded}>
+  const capacity = queue.some(item => item.reason === 'Достигнут лимит одновременных запусков')
+  return <section className="turn-queue">
+    <div className="flex items-center gap-2">
+      <button className="queue-heading" onClick={() => expand(!expanded)} aria-expanded={expanded}>
         <ChevronDown className={expanded ? '' : '-rotate-90'} />
-        {chat.paused ? 'Очередь на паузе' : 'В очереди'}<Badge>{queue.length}</Badge>
-      </Button>
+        {chat.paused ? 'Очередь на паузе' : 'В очереди'}<Badge className="h-[18px] min-w-[18px] px-1 text-[11px] text-nav">{queue.length}</Badge>
+        {!chat.paused && !capacity && chat.status === 'running' &&
+          <span className="queue-hint truncate">По одному после текущего шага</span>}
+      </button>
+      {capacity && <IconButton title="Лимит одновременных запусков" size="xs" onClick={limits}><Settings2 /></IconButton>}
       {chat.paused && <Button variant="outline" size="sm" disabled={busy} onClick={() => action('resume', 'POST')}>
         <Play />Продолжить
       </Button>}
     </div>
-    {expanded && <ol className="divide-y">
+    {expanded && <ol>
       {queue.map((item: Queued, index) => {
         const { label, profile } = settingsOf(catalog, item)
         const prior = queue[index - 1] ?? chat
         const switching = !!prior.connectionId && different(item, prior)
-        return <li key={item.id} className="flex items-center gap-2 py-1.5 pl-2">
-          <span className="text-xs text-muted">{index + 1}</span>
+        const reason = item.reason !== 'Ожидает запуска' && !(switching && item.reason === 'Смена исполнителя после текущего запуска')
+        return <li key={item.id}>
+          <span className="w-[17px] shrink-0 text-center text-xs text-muted">{index + 1}</span>
           <div className="min-w-0 flex-1">
             <p className="truncate" title={item.text}>{item.text}</p>
-            <p className="text-xs text-muted">{item.reason}</p>
-            {switching && <p className="text-xs text-active">Смена исполнителя · {[profile?.name, label].filter(Boolean).join(' · ')}</p>}
+            {reason && item.reason && <p className="text-xs text-muted">{item.reason}</p>}
+            {switching && <p className="queue-switch"><ArrowRightLeft />Смена исполнителя · {[profile?.name, label].filter(Boolean).join(' · ')}</p>}
           </div>
           <IconButton title={'Отменить сообщение ' + (index + 1)} size="xs" disabled={busy}
             onClick={() => action('queue/' + encodeURIComponent(item.id), 'DELETE')}><X /></IconButton>
@@ -65,19 +77,22 @@ function Queue({ history, catalog, action, busy }: {
 
 type Props = {
   inspect: () => void
+  analysisProfile?: Profile
   user: string; history?: History; catalog: Catalog; incoming: string; workspaceId?: string
-  refreshCatalog: () => void; openSettings: () => void; consume: () => void
+  refreshCatalog: () => void; openSettings: (section?: string) => void; consume: () => void
   completed: (newId?: string) => void
 }
 
 export function Composer(props: Props) {
-  const key = draftKey(props.user, props.history?.chat.id ?? (props.workspaceId ? 'area:' + props.workspaceId : ''))
+  const analysis = !props.history && props.analysisProfile
+  const key = draftKey(props.user, analysis ? 'analysis:' + (props.workspaceId ?? '') + ':' + analysis.id
+    : props.history?.chat.id ?? (props.workspaceId ? 'area:' + props.workspaceId : ''))
   return <Editor key={key} storageKey={key} {...props} />
 }
 
-function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key }: Props & { storageKey: string }) {
+function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key, analysisProfile }: Props & { storageKey: string }) {
   const chat = history?.chat
-  const [draft, setDraft] = useState(() => loadDraft(key, incoming))
+  const [draft, setDraft] = useState(() => loadDraft(key, incoming, history ? undefined : analysisProfile))
   const shell = history?.draft
   const text = draft.text ?? (shell ? [...shell.appIds.map(id => '@' + id), shell.prompt].join('\n') : '')
   const previous = history?.queue.at(-1) ?? (chat?.connectionId || chat?.model ? chat : undefined)
@@ -94,8 +109,9 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   const modify = (changes: Partial<Draft>) => {
     setDraft(current => ({ ...current, ...changes, submittedMode: undefined, requestId: requestId() }))
   }
-  const menu = useInputMenu({ ref: textArea, busy: busy || recording, appIds, files, change: modify })
+  const menu = useInputMenu({ ref: textArea, busy: busy || recording, appIds, files, change: modify, prompts: () => openSettings('prompts') })
   const locked = busy || menu.uploading || recording
+  const waiting = running || !!history?.queue.length
   const canSend = (text.trim().length > 0 || files.length > 0) && valid && !locked
   useEffect(() => {
     if (incoming) consume()
@@ -104,12 +120,24 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   useEffect(() => {
     save(key, keepDraft ? JSON.stringify(draft) : null)
   }, [key, draft, keepDraft])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const field = textArea.current
-    if (field) {
-      field.style.height = 'auto'
-      field.style.height = field.scrollHeight + 'px'
-    }
+    if (!field) return
+    // The same draft can move between a compact Shell panel and a desktop
+    // conversation. Re-wrap even when only a sidebar has changed width.
+    if (!window.ResizeObserver) return
+    let width = field.offsetWidth
+    const observer = new ResizeObserver(() => {
+      if (width === field.offsetWidth) return
+      width = field.offsetWidth
+      fit(field)
+    })
+    observer.observe(field)
+    return () => observer.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    const field = textArea.current
+    if (field) fit(field)
   }, [text])
   const action = (suffix: string, method: string) => run(async () => {
     await api(path + '/' + suffix, method)
@@ -140,20 +168,23 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   }
   return <div className="column composer">
     {shell && draft.text === undefined && <p className="px-1 pb-2 text-sm text-muted">Черновик из приложения. Проверьте текст перед отправкой.</p>}
-    {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} />}
-    {(switching || draft.fresh) && <div className="flex items-start gap-1">
-      <Transfer fresh={draft.fresh} mode={draft.mode} change={mode => modify({ mode })} />
-      {draft.fresh && <IconButton title="Отменить новый контекст" disabled={locked} size="xs"
-        onClick={() => modify({ fresh: false, mode: 'none' })}><X /></IconButton>}
-    </div>}
     {!valid && <div className="mb-1 flex items-center justify-between gap-2 text-sm text-caution">
       <span>{connection?.reason || (!catalog.connections.length ? 'Нет подключений. Настройте провайдера.' :
         'Выберите доступную модель или профиль.')}</span>
       <IconButton title="Обновить подключения" onClick={refreshCatalog}><RotateCw /></IconButton>
     </div>}
+    {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} limits={() => openSettings('runs')} />}
+    {(switching || draft.fresh) && <div className="transfer-plan">
+      <ArrowRightLeft className="text-active" />
+      <Transfer fresh={draft.fresh} mode={draft.mode} change={mode => modify({ mode })} />
+      <IconButton title={draft.fresh ? 'Отменить новый контекст' : 'Отменить смену исполнителя'} disabled={locked} size="xs"
+        onClick={() => modify({ fresh: false, mode: 'none', ...(!draft.fresh && { selected: undefined }) })}><X /></IconButton>
+    </div>}
     <div className="editor">
-      <AttachedFiles items={files} busy={locked} discard={menu.discard} />
-      <textarea ref={textArea} rows={2} placeholder="Напишите сообщение…" aria-label="Сообщение"
+      <AttachedFiles items={files} busy={locked} discard={menu.discard} appIds={appIds}
+        detach={id => modify({ appIds: appIds.filter(app => app !== id) })} />
+      <textarea ref={textArea} rows={1} placeholder={waiting ? 'Добавить сообщение в очередь…' : 'Напишите сообщение…'} aria-label="Сообщение"
+        aria-controls={menu.choices} aria-activedescendant={menu.active}
         value={text} readOnly={busy || recording} onChange={event => {
           modify({ text: event.target.value })
           menu.typed(event.target)
@@ -163,13 +194,13 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
           if (pasted.length) { event.preventDefault(); void menu.upload(pasted) }
         }}
         onKeyDown={event => { if (!menu.key(event) && isSend(event)) { event.preventDefault(); send() } }} />
-      <div className="compose-controls flex items-center gap-1">
+      <div className="compose-controls">
         {menu.button}
         <div className="target">
           <Picker catalog={catalog} value={selected} change={selected => modify({ selected, mode: 'none' })}
-            openSettings={openSettings} disabled={busy} />
+            openSettings={openSettings} disabled={busy} existing={!!previous} waiting={waiting} />
         </div>
-        <div className="compose-send flex items-center gap-1">
+        <div className="compose-send">
           <Dictation disabled={busy || menu.uploading} active={setRecording} insert={transcript => {
             const field = textArea.current
             if (!field) return
@@ -177,23 +208,24 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
             const suffix = /^\S/.test(field.value.slice(field.selectionEnd)) ? ' ' : ''
             menu.insert(prefix + transcript + suffix, field.selectionStart, field.selectionEnd)
           }} />
-          {running && <IconButton title="Остановить агента" variant="outline" disabled={busy}
-            onClick={() => action('stop', 'POST')}><Square className="size-3.5" /></IconButton>}
-          <IconButton title="Отправить" variant="primary" onClick={send} disabled={!canSend}><ArrowUp /></IconButton>
+          {running && <IconButton title="Остановить агента" className="stop-run" variant="outline" disabled={busy}
+            onClick={() => action('stop', 'POST')}><Square /></IconButton>}
+          <IconButton title={waiting ? 'Добавить в очередь' : 'Отправить'} aria-label="Отправить"
+            className="send" variant="primary" onClick={send} disabled={!canSend}><ArrowUp /></IconButton>
         </div>
       </div>
     </div>
-    <div className="flex min-h-7 flex-wrap items-center gap-1.5 px-1 text-xs text-muted">
-      <span role="status" className="flex items-center gap-1.5">
+    <div className="composer-line">
+      <span role="status" className="run-status">
       {running && (chat.error || history?.recovery ? 'Проверяем состояние' : <><Activity className="live text-active" />Агент работает</>)}
       {chat?.status === 'queued' && <><Clock3 />В очереди</>}
       {chat?.status === 'interrupted' && 'Работа остановлена'}
       </span>
       {history && chat && <>
-        {history.messages.length > 0 && !draft.fresh && !switching && <button className="hover:text-ink disabled:opacity-50"
-          title="Следующее сообщение начнёт новую сессию провайдера. История чата сохранится."
-          disabled={locked} onClick={() => modify({ fresh: true, mode: 'last' })}>Новый контекст</button>}
-        <button className="ml-auto empty:hidden hover:text-ink" onClick={inspect}>
+        {history.messages.length > 0 && !draft.fresh && !switching && <button className="fresh-context" aria-label="Новый контекст"
+          title="Новый контекст · Начать новую сессию провайдера, сохранив историю чата"
+          disabled={locked} onClick={() => modify({ fresh: true, mode: 'last' })}><RefreshCcw /></button>}
+        <button className="empty:hidden" onClick={inspect}>
           <UsageIndicator chatId={chat.id} metrics={history.metrics} connectionId={chat.connectionId} />
         </button>
       </>}

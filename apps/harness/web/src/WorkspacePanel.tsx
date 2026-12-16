@@ -1,14 +1,15 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Dialog } from 'radix-ui'
 import {
   ChevronDown, ChevronRight, ExternalLink, FileDiff, FolderGit2, GitBranch, History,
   Play, Plus, Square, Trash2, X,
 } from 'lucide-react'
-import { api, read, requestId, save } from './api'
+import { api, requestId } from './api'
+import { ResizablePane } from './Sidebar'
 import { useAction, useData } from './data'
 import { Button, IconButton, Loading, Modal, Retry, cn } from './ui'
 import { AreaMenu, type AreaControls } from './WorkspaceActions'
-import { PullState, PullTitle } from './PullRequests'
+import { PullIcon, PullState, PullTitle } from './PullRequests'
 import { inspectedPull, type InspectedPull } from './pulls'
 import {
   changes, previewLink, repositoryName, workspacePath,
@@ -18,7 +19,7 @@ import { WorkspaceSwitch } from './WorkspaceSwitch'
 
 function Pull({ pull }: { pull: InspectedPull }) {
   const row = inspectedPull(pull)
-  return <div className="space-y-0.5 py-2 text-[13px]">
+  return <div className="workspace-pr">
     <PullTitle row={row} /><PullState row={row} compact />
     {pull.unavailable && <p className="ml-6 text-xs text-caution">{pull.unavailable}</p>}
   </div>
@@ -27,37 +28,59 @@ function Pull({ pull }: { pull: InspectedPull }) {
 function Repository({ tree }: { tree: Tree }) {
   const [expanded, expand] = useState(true)
   const [showHistory, reveal] = useState(false)
+  const [filesOpen, showFiles] = useState(false)
   const { count, stats, truncated } = changes(tree)
   const error = tree.detailError || tree.observation?.error || tree.observation?.local?.error
   const pulls = tree.pullRequests ?? []
-  const recent = pulls.filter(pull => !pull.historical)
-  const history = pulls.filter(pull => pull.historical)
-  return <section className="space-y-2 py-3">
-    <button className="flex w-full items-center gap-1.5" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+  const current = pulls.filter(pull => !pull.historical || pull.observation?.state === 'open')
+  const sorted = [...current, ...pulls.filter(pull => pull.historical && pull.observation?.state !== 'open')]
+  const limit = Math.max(3, current.length)
+  const files = tree.sessionChanges ?? []
+  const summary = <>
+    <FileDiff />Файлов с правками {count}{truncated && '+'}
+    {stats && <span className="ml-auto flex gap-2 font-mono text-xs font-medium">
+      <span className="text-active">+{stats.additions}</span><span className="text-danger">−{stats.deletions}</span>
+    </span>}
+  </>
+  return <section className="workspace-tree">
+    <button className="workspace-tree-title" aria-expanded={expanded} onClick={() => expand(!expanded)}>
       {expanded ? <ChevronDown className="size-3.5 text-muted" /> : <ChevronRight className="size-3.5 text-muted" />}
       <FolderGit2 className="text-muted" />
-      <b className="truncate">{repositoryName(tree.repository)}</b>
-      {!!pulls.length && <span className="ml-auto shrink-0 text-xs text-muted">{pulls.length} PR</span>}
+      <b className="min-w-0 flex-1 truncate" title={tree.repository}>{repositoryName(tree.repository)}</b>
+      {!expanded && sorted.slice(0, 4).map(pull => <PullIcon key={pull.url} row={inspectedPull(pull)} />)}
+      {!!pulls.length && <span className="shrink-0 text-xs text-muted">{pulls.length} PR</span>}
     </button>
     {expanded && <>
-      <p className="flex items-center gap-1.5 font-mono text-xs wrap-anywhere text-muted"><GitBranch />{tree.branch}</p>
+      <p className="mt-1 mb-2 flex items-center gap-1.5 font-mono text-[11.5px] wrap-anywhere text-muted">
+        <GitBranch className="size-3.5" />{tree.branch}
+      </p>
       {tree.observation?.conflict && <p className="text-sm text-danger">Конфликт изменений</p>}
       {error && <p className="text-xs wrap-anywhere text-danger">{error}</p>}
-      {count ? <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-paper px-2 py-1.5 text-xs">
-        <FileDiff className="text-muted" />Файлов с правками {count}{truncated && '+'}
-        {stats && <><span className="ml-auto text-active">+{stats.additions}</span>
-          <span className="text-danger">−{stats.deletions}</span></>}
-      </div> : !error && <p className="text-xs text-muted">
+      {count ? files.length ? <button className="workspace-changes" onClick={() => showFiles(true)}>
+        {summary}<ChevronRight />
+      </button> : <div className="workspace-changes">{summary}</div> : !error && <p className="text-xs text-muted">
         {count === 0 ? 'Без локальных изменений' : 'Нет данных об изменениях'}
       </p>}
-      <div className="divide-y">
-        {recent.map(pull => <Pull key={pull.url} pull={pull} />)}
-        {history.length > 0 && <Button variant="ghost" size="sm" className="px-0 text-xs"
+      {filesOpen && <Modal title="Изменения в файлах" close={() => showFiles(false)}>
+        <div className="mb-3 text-muted">{repositoryName(tree.repository)} · <code>{tree.branch}</code></div>
+        <ul className="max-h-[45dvh] divide-y overflow-y-auto">
+          {files.map(file => <li key={file.path} className="flex items-baseline gap-2 py-2 text-xs">
+            <code className="min-w-0 flex-1 wrap-anywhere">{file.path}</code>
+            <span className="text-muted">{file.status}</span>
+            {file.lineStats && <><span className="text-active">+{file.lineStats.additions}</span>
+              <span className="text-danger">−{file.lineStats.deletions}</span></>}
+          </li>)}
+        </ul>
+        {(truncated || (count ?? 0) > files.length) && <p className="mt-3 text-muted">Показана часть файлов</p>}
+      </Modal>}
+      {!!sorted.length && <div className="mt-1.5 divide-y">
+        {(showHistory ? sorted : sorted.slice(0, limit)).map(pull => <Pull key={pull.url} pull={pull} />)}
+        {sorted.length > limit && <Button variant="ghost" size="sm" className="h-auto w-full justify-start gap-2 px-0 pt-1.5 pb-0 text-xs"
           aria-expanded={showHistory} onClick={() => reveal(!showHistory)}>
-          <History />История · ещё {history.length} PR<ChevronDown className={showHistory ? 'rotate-180' : ''} />
+          <History />{showHistory ? 'Свернуть историю' : 'История · ещё ' + (sorted.length - limit) + ' PR'}
+          <ChevronDown className={showHistory ? 'rotate-180' : ''} />
         </Button>}
-        {showHistory && history.map(pull => <Pull key={pull.url} pull={pull} />)}
-      </div>
+      </div>}
     </>}
   </section>
 }
@@ -118,26 +141,25 @@ function EnvironmentRow({ env, applications, path, refresh }: MutationProps & {
       confirm(false)
     } finally { refresh() }
   })
-  return <div className="space-y-1 py-2">
+  return <div className="workspace-env">
     <div className="flex items-center gap-1">
-      <span className={cn('mr-1 size-2 shrink-0 rounded-full bg-muted', running && 'bg-active', env.error && 'bg-danger')} />
-      <button className="flex min-w-0 flex-1 items-center gap-1 text-[13px] font-medium" onClick={() => show(!details)}
+      <button className="workspace-env-name" onClick={() => show(!details)}
         aria-expanded={details}>
+        <span className={cn('size-[7px] shrink-0 rounded-full bg-muted', running && 'bg-active', env.error && 'bg-danger')} />
         <span className="truncate" title={env.label}>{env.label}</span>
         <ChevronRight className={cn('size-3 text-muted', details && 'rotate-90')} />
       </button>
-      {running && link && <a className="p-1 text-muted hover:text-ink" href={new URL('/login', link).href}
-        target="_blank" rel="noopener noreferrer" title="Открыть окружение"><ExternalLink /></a>}
       <IconButton title={running ? 'Остановить окружение' : 'Запустить окружение'} size="xs"
         disabled={busy || ['starting', 'stopping'].includes(env.state)} onClick={() => action(running ? 'stop' : 'start')}>
         {running ? <Square /> : <Play />}
       </IconButton>
-      <IconButton title="Удалить окружение" size="xs" disabled={busy} onClick={() => confirm(true)}><Trash2 /></IconButton>
+      {!running && <IconButton title="Удалить окружение" className="workspace-remove" size="xs" disabled={busy}
+        onClick={() => confirm(true)}><Trash2 /></IconButton>}
     </div>
-    <p className="ml-4 text-xs wrap-anywhere text-muted">
+    <p className="mt-0.5 ml-3.5 text-xs wrap-anywhere text-muted">
       {labels[env.state] ?? env.state}{!details && apps.length > 0 && ' · ' + apps.map(app => app.displayName).join(', ')}
     </p>
-    {details && <div className="ml-4 space-y-1 text-xs">
+    {details && <div className="mt-3 space-y-2 rounded-lg border bg-paper p-3 text-xs">
       {apps.map(app => {
         const url = previewLink(app.previewUrl)
         return <p key={app.id} className="flex items-center gap-1.5 wrap-anywhere">
@@ -148,6 +170,12 @@ function EnvironmentRow({ env, applications, path, refresh }: MutationProps & {
         </p>
       })}
       {!apps.length && <p className="text-muted">{applications?.error || 'Нет данных о приложениях'}</p>}
+      {running && <div className="flex items-center justify-between gap-2 border-t pt-2">
+        {link && <a className="inline-flex items-center gap-1 text-link hover:underline" href={new URL('/login', link).href}
+          target="_blank" rel="noopener noreferrer">Открыть окружение<ExternalLink /></a>}
+        <IconButton title="Удалить окружение" className="workspace-remove ml-auto" size="xs" disabled={busy}
+          onClick={() => confirm(true)}><Trash2 /></IconButton>
+      </div>}
     </div>}
     {env.error && <p className="text-xs wrap-anywhere text-danger">{env.error}</p>}
     {remove && <Modal title="Удалить окружение?" close={() => { if (!busy) confirm(false) }}>
@@ -203,21 +231,21 @@ function Inspector({ area, controls, close, overlay, changed }: PanelProps) {
   const pending = data?.workspace.pendingAppId || area.pendingAppId
   const trees = data?.detail?.worktrees ?? []
   const props = { path, refresh: () => { changed(); refresh() }, close: () => manage(undefined) }
-  return <div className="flex h-full flex-col bg-panel">
-    <header className="flex shrink-0 items-center gap-2 border-b bg-paper px-4 py-2.5">
-      <h2 className="min-w-0 flex-1 truncate font-semibold" title={area.title}>{area.title}</h2>
+  return <div className="workspace-detail">
+    <header className="workspace-head">
+      <h2 className="line-clamp-2 min-w-0 flex-1 text-base leading-[22px] font-semibold" title={area.title}>{area.title}</h2>
       <AreaMenu area={area} controls={controls} panel />
       {overlay && <IconButton title="Закрыть панель" onClick={close}><X /></IconButton>}
     </header>
-    <div className="min-h-0 flex-1 overflow-y-auto p-4">
+    <div className="workspace-body">
       {area.deleteRequestId ? <Button variant="outline" onClick={() => controls.manage({ type: 'delete', area })}>
         Продолжить удаление
       </Button> : error ? <Retry error={error} refresh={refresh} /> : !data && <Loading />}
       {data && <>
         <WorkspaceSwitch data={data} refresh={props.refresh} />
-        <section className="border-y py-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold tracking-widest text-muted uppercase">Тестовые окружения</h3>
+        <section>
+          <div className="workspace-label">
+            <h3>Тестовые окружения</h3>
             <IconButton title="Установить окружение" size="xs" disabled={!trees.length || !!pending || data.previewsUnavailable}
               onClick={() => manage('env')}><Plus /></IconButton>
           </div>
@@ -225,9 +253,9 @@ function Inspector({ area, controls, close, overlay, changed }: PanelProps) {
           {(data.environments ?? []).filter(env => env.state !== 'finished').map(env => <EnvironmentRow key={env.id}
             env={env} applications={data.applications?.[env.id]} path={path} refresh={refresh} />)}
         </section>
-        <section className="py-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold tracking-widest text-muted uppercase">Репозитории и PR</h3>
+        <section>
+          <div className="workspace-label">
+            <h3>Репозитории и PR</h3>
             <IconButton title="Добавить репозиторий" size="xs" disabled={!!pending || area.completed}
               onClick={() => manage('repo')}><Plus /></IconButton>
           </div>
@@ -238,7 +266,8 @@ function Inspector({ area, controls, close, overlay, changed }: PanelProps) {
               finally { props.refresh() }
             })}>Повторить подключение</Button>
           </div>}
-          <div className="divide-y">{trees.map(tree => <Repository key={tree.id} tree={tree} />)}</div>
+          {trees.map(tree => <Repository key={tree.id} tree={tree} />)}
+          {!trees.length && !pending && <p className="text-xs text-muted">Нет репозиториев</p>}
         </section>
         {dialog === 'env' && <CreateEnvironment {...props} />}
         {dialog === 'repo' && <AddRepository {...props} trees={trees} />}
@@ -251,33 +280,23 @@ type PanelProps = {
   area: Workspace; controls: AreaControls; overlay: boolean; close: () => void; changed: () => void
 }
 
-export function WorkspacePanel(props: PanelProps) {
-  const [width, setWidth] = useState(Number(read('inspector')) || 368)
-  const clamp = (size: number) => Math.round(Math.max(302, Math.min(540, innerWidth * .34, size)))
-  const resize = (input: number) => {
-    const next = clamp(input)
-    save('inspector', String(next))
-    setWidth(next)
-  }
-  if (props.overlay) return <Dialog.Root open onOpenChange={open => { if (!open) props.close() }}>
+export function ResizableInspector({ label, overlay, close, children }: {
+  label: string; overlay: boolean; close: () => void; children: ReactNode
+}) {
+  if (overlay) return <Dialog.Root open onOpenChange={open => { if (!open) close() }}>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-10 bg-slate-950/45 backdrop-blur-xs" />
-      <Dialog.Content className="fixed inset-y-0 right-0 z-20 w-96 max-w-[96vw] border-l" aria-describedby={undefined}>
-        <Dialog.Title className="sr-only">Рабочая область</Dialog.Title>
-        <Inspector {...props} />
+      <Dialog.Content className="fixed inset-y-0 right-0 z-20 w-[358px] max-w-full border-l" aria-describedby={undefined}>
+        <Dialog.Title className="sr-only">{label}</Dialog.Title>
+        {children}
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>
-  return <aside aria-label="Рабочая область" className="relative max-w-[34vw] shrink-0 border-l" style={{ width }}>
-    <div className="resizer right-auto left-[-4px]" role="separator" aria-label="Ширина области" tabIndex={0}
-      aria-orientation="vertical" aria-valuenow={clamp(width)} aria-valuemin={302} aria-valuemax={clamp(540)}
-      onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
-      onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(innerWidth - event.clientX) }}
-      onDoubleClick={() => resize(368)}
-      onKeyDown={event => {
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
-          resize(clamp(width) + (event.key === 'ArrowLeft' ? 12 : -12))
-      }} />
+  return <ResizablePane side="right" label={label}>{children}</ResizablePane>
+}
+
+export function WorkspacePanel(props: PanelProps) {
+  return <ResizableInspector label="Рабочая область" overlay={props.overlay} close={props.close}>
     <Inspector {...props} />
-  </aside>
+  </ResizableInspector>
 }

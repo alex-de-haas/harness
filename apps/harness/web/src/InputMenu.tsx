@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
-import { AtSign, BookOpen, FilePlus2, FileText, LoaderCircle, Plus, X } from 'lucide-react'
+import { ArrowLeft, Blocks, Check, FileText, LoaderCircle, Paperclip, Plus, Search, Settings2, X } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { toast } from 'sonner'
 import { useData } from './data'
@@ -11,7 +11,7 @@ import type { Prompt } from './InputSettings'
 export type Attachment = { id: string; name: string; sizeBytes: number; mediaType: string }
 type App = { id: string; displayName?: string }
 type Item = { title: string; info: string; insert: string; app?: string }
-type Trigger = { mode: '@' | '!'; start: number; end: number; query: string }
+type Trigger = { mode: '@' | '!'; start: number; end: number; query: string; search?: boolean }
 
 export function trigger(value: string, end: number): Trigger | undefined {
   const match = /(?:^|\s)([@!])([^\s@!]{0,128})$/u.exec(value.slice(0, end))
@@ -26,13 +26,18 @@ export function mentions(text: string, ids: string[]) {
   return [...new Set(ids.filter(id => tokens.has('@' + id) || tokens.has('@' + id + '.')))]
 }
 
-export function AttachedFiles({ items, busy, discard }: {
-  items: Attachment[]; busy: boolean; discard: (file: Attachment) => void
+export function AttachedFiles({ items, busy, discard, appIds, detach }: {
+  items: Attachment[]; busy: boolean; discard: (file: Attachment) => void; appIds: string[]; detach: (id: string) => void
 }) {
-  if (!items.length) return null
-  return <div className="mb-1 flex flex-wrap gap-1">
-    {items.map(file => <span className="flex max-w-full items-center gap-1 rounded-lg bg-soft pl-2 text-sm" key={file.id}>
-      <FileText className="text-muted" />
+  if (!items.length && !appIds.length) return null
+  return <div className="draft-items">
+    {appIds.map(id => <span className="draft-item" key={'app:' + id}>
+      <Blocks />
+      <span className="truncate" title={'Контекст приложения · ' + id}>{id}</span>
+      <IconButton title={'Убрать из контекста · ' + id} size="xs" disabled={busy} onClick={() => detach(id)}><X /></IconButton>
+    </span>)}
+    {items.map(file => <span className="draft-item" key={file.id}>
+      <Paperclip />
       <span className="truncate" title={file.name}>{file.name}</span>
       <span className="shrink-0 text-xs text-muted">{Math.ceil(file.sizeBytes / 1024)} КБ</span>
       <IconButton title={'Убрать ' + file.name} size="xs" disabled={busy} onClick={() => discard(file)}><X /></IconButton>
@@ -44,9 +49,10 @@ type Props = {
   ref: RefObject<HTMLTextAreaElement | null>
   busy: boolean; files: Attachment[]; appIds: string[]
   change: (patch: { text?: string; appIds?: string[]; files?: Attachment[] }) => void
+  prompts: () => void
 }
 
-export function useInputMenu({ ref, busy, files, appIds, change }: Props) {
+export function useInputMenu({ ref, busy, files, appIds, change, prompts }: Props) {
   const browse = useRef<HTMLInputElement>(null)
   const caret = useRef<number | null>(null)
   useLayoutEffect(() => {
@@ -91,27 +97,25 @@ export function useInputMenu({ ref, busy, files, appIds, change }: Props) {
   function begin(mode: '@' | '!') {
     const field = ref.current
     if (!field) return
-    const { selectionStart: start, selectionEnd: end } = field
-    const prefix = start && !/\s/.test(field.value[start - 1]) ? ' ' : ''
-    insert(prefix + mode, start, end)
-    open({ mode, query: '', start: start + prefix.length, end: start + prefix.length + 1 })
+    open({ mode, query: '', start: field.selectionStart, end: field.selectionEnd, search: true })
     highlight(0)
   }
   function pick(item: Item) {
     if (!shortcut || !ref.current) return
+    const prefix = shortcut.search && shortcut.start && !/\s/.test(ref.current.value[shortcut.start - 1]) ? ' ' : ''
     const suffix = item.app && !/^\s/.test(ref.current.value.slice(shortcut.end)) ? ' ' : ''
-    insert(item.insert + suffix, shortcut.start, shortcut.end, item.app)
+    insert(prefix + item.insert + suffix, shortcut.start, shortcut.end, item.app)
   }
-  function key(event: KeyboardEvent<HTMLTextAreaElement>) {
+  function key(event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) {
     if (!shortcut || event.nativeEvent.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false
     const count = visible.length
     if (event.key === 'Escape') open(undefined)
     else if (count && event.key === 'ArrowDown') highlight((current + 1) % count)
     else if (count && event.key === 'ArrowUp') highlight((current - 1 + count) % count)
-    else if (count && (event.key === 'Enter' || event.key === 'Tab')) pick(visible[current])
+    else if (count && (event.key === 'Enter' || (!shortcut.search && event.key === 'Tab'))) pick(visible[current])
     else if (event.key === 'Enter' && !source.data && !source.error) { /* wait for suggestions */ }
     else {
-      if (['Tab', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter'].includes(event.key)) open(undefined)
+      if (!shortcut.search && ['Tab', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter'].includes(event.key)) open(undefined)
       return false
     }
     event.preventDefault()
@@ -148,6 +152,7 @@ export function useInputMenu({ ref, busy, files, appIds, change }: Props) {
       toast.error('Не удалось удалить временный файл. Harness очистит его в течение суток.'))
   }
 
+  const active = shortcut && visible[current] ? 'shortcut-' + current : undefined
   const button = <>
     <input type="file" multiple ref={browse} tabIndex={-1} aria-label="Выбрать файлы" className="hidden!" onChange={event => {
       void upload(Array.from(event.target.files ?? []))
@@ -155,33 +160,51 @@ export function useInputMenu({ ref, busy, files, appIds, change }: Props) {
     }} />
     <Popover.Root open={menu !== undefined} onOpenChange={state => open(state ? '+' : undefined)}>
       <Popover.Trigger asChild>
-        <IconButton title="Добавить" disabled={busy || uploading}>
+        <IconButton title="Добавить" className="open-add" disabled={busy || uploading}>
           {uploading ? <LoaderCircle className="motion-safe:animate-spin" /> : <Plus />}
         </IconButton>
       </Popover.Trigger>
+      <Popover.Anchor className="pointer-events-none absolute left-1 top-0 size-px" />
       <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={10} collisionPadding={12}
-          className="z-20 max-h-[min(34dvh,var(--radix-popover-content-available-height))] max-w-[calc(100vw-24px)] overflow-auto rounded-xl border bg-paper p-1.5 shadow-lg"
+        <Popover.Content side="top" align="start" sideOffset={7} collisionPadding={12}
+          className="draft-picker"
           onOpenAutoFocus={e => { if (shortcut) e.preventDefault() }}
           onCloseAutoFocus={e => e.preventDefault()}>
-          {menu === '+' ? <div className="flex w-60 flex-col">
-            <Button className="justify-start text-ink" variant="ghost" onClick={() => begin('@')}><AtSign />Приложение<kbd className="ml-auto text-muted">@</kbd></Button>
-            <Button className="justify-start text-ink" variant="ghost" onClick={() => { open(undefined); browse.current?.click() }}><FilePlus2 />Добавить файл</Button>
-            <Button className="justify-start text-ink" variant="ghost" onClick={() => begin('!')}><BookOpen />Промпты<kbd className="ml-auto text-muted">!</kbd></Button>
-          </div> : <div className="w-80 max-w-[calc(100vw-42px)] text-sm" role="listbox" aria-label={apps ? 'Приложения' : 'Промпты'}>
+          {menu === '+' ? <div className="draft-actions">
+            <Button variant="ghost" onClick={() => begin('@')}><Blocks />Приложение как контекст<kbd>@</kbd></Button>
+            <Button variant="ghost" onClick={() => { open(undefined); browse.current?.click() }}><Paperclip />Добавить файл</Button>
+            <Button variant="ghost" onClick={() => begin('!')}><FileText />Промпты<kbd>!</kbd></Button>
+          </div> : shortcut && <>
+          <div className="flex min-h-9 items-center gap-1.5 px-1 text-[13px] text-muted">
+            {shortcut.search && <IconButton title="Назад к добавлению" size="xs" onClick={() => open('+')}><ArrowLeft /></IconButton>}
+            <span className="flex-1 px-1 font-medium">{apps ? 'Контекст приложения' : 'Промпты'}</span>
+            {!apps && <IconButton title="Настроить промпты" size="xs" onClick={() => { open(undefined); prompts() }}><Settings2 /></IconButton>}
+          </div>
+          {shortcut.search && <label className="draft-search"><Search />
+            <input autoFocus aria-label={apps ? 'Найти приложение' : 'Найти промпт'} placeholder={apps ? 'Название или ID' : 'Название промпта'}
+              aria-controls="draft-choices" aria-activedescendant={active} value={shortcut.query} onKeyDown={key}
+              onChange={event => { highlight(0); open({ ...shortcut, query: event.target.value }) }} />
+          </label>}
+          <div className="draft-choices" id="draft-choices" role="listbox" aria-label={apps ? 'Приложения' : 'Промпты'}>
             {source.error ? <Retry error={source.error} refresh={source.refresh} /> :
               !source.data ? <div className="p-3 text-muted">Загрузка…</div> :
               !visible.length ? <div className="p-3 text-muted">{!apps && !choices.length ? 'Добавьте промпты в настройках.' : 'Ничего не найдено'}</div> :
                 visible.map((item, i) => <button key={item.app || item.title} id={'shortcut-' + i}
-                  className={cn('block w-full rounded-lg px-3 py-2 text-left hover:bg-soft', i === current && 'bg-selected')}
+                  className={cn('draft-option', i === current && 'bg-soft')} onMouseMove={() => highlight(i)}
                   onMouseDown={e => e.preventDefault()} role="option" aria-selected={i === current} onClick={() => pick(item)}>
-                  <span className="block truncate font-medium">{item.title}</span>
-                  <span className="block truncate text-xs text-muted">{item.info}</span>
+                  {apps ? <Blocks /> : <FileText />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{item.title}</span>
+                    <span className="block truncate text-xs text-muted">{item.info}</span>
+                  </span>
+                  {item.app && appIds.includes(item.app) && <Check className="text-active" />}
                 </button>)}
-          </div>}
+          </div></>}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
   </>
-  return { button, typed, key, upload, uploading, discard, insert, close: () => open(undefined) }
+  const inline = shortcut && !shortcut.search
+  return { button, typed, key, upload, uploading, discard, insert, close: () => open(undefined),
+    active: inline ? active : undefined, choices: inline ? 'draft-choices' : undefined }
 }

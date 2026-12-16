@@ -91,7 +91,7 @@ async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
             }
             models.sort_by_key(|m| m["id"] != catalog["defaultModel"]);
         }
-        let mut item = json!({"id":fingerprint(&qualified(&provider,&c)),"provider":name,"name":c["name"],
+        let mut item = json!({"id":fingerprint(&qualified(&provider,&c)),"appId":provider["appId"],"provider":name,"name":c["name"],
             "ready":!models.is_empty(),"models":models});
         if models.is_empty() {
             item["reason"] = json!(c["reason"].as_str().unwrap_or("Нет доступных моделей"))

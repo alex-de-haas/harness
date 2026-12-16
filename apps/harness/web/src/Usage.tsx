@@ -66,15 +66,15 @@ export function UsageIndicator({ chatId, connectionId, metrics }: {
     return row.label + ' · осталось ' + count(row.remaining) + row.unit +
       (Number.isFinite(reset) ? ' · сброс ' + new Date(reset).toLocaleString('ru') : '')
   }).join('\n')
-  return <span className="ml-auto inline-flex flex-wrap justify-end gap-x-3 text-xs text-muted tabular-nums">
-    {value && <span className={cn('inline-flex items-center gap-1', value.warning && 'text-caution')}
+  return <span className="composer-usage">
+    {value && <span className={cn('inline-flex items-center gap-1.5', value.warning && 'text-caution')}
       title={value.label + (metrics?.stale ? ' · последние известные данные' : '')}>
-      {metrics?.max && <span className="size-3 rounded-full border border-line"
-        style={{background:'conic-gradient(currentColor ' + Math.min(100, (metrics.used ?? 0) * 100 / metrics.max) + '%,var(--color-line) 0)',mask:'radial-gradient(transparent 40%,black 42%)'}} />}
+      {!!metrics?.max && <span className="usage-ring" aria-hidden="true"
+        style={{background:`conic-gradient(${value.warning ? 'currentColor' : 'var(--composer-accent)'} ${Math.min(100, (metrics.used ?? 0) * 100 / metrics.max)}%, var(--composer-border) 0)`}} />}
       Контекст {value.text}{metrics?.stale && '*'}
     </span>}
     {quota && <span title={(data?.stale ? 'Последние известные данные\n' : '') + tooltip}
-      className={cn(quota.unit === '%' && quota.remaining <= 10 && 'text-caution')}>
+      className={cn('usage-quota', quota.unit === '%' && quota.remaining <= 10 && 'text-caution')}>
       Осталось {count(quota.remaining)}{quota.unit}{data?.stale && '*'}
     </span>}
   </span>
