@@ -118,7 +118,11 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     {
         return finish_stopped(app, job).await;
     }
-    if matches!(status, "queued" | "starting") && command.is_null() {
+    // Reconcile any uncertain POST first. If access has since been revoked
+    // we still need its reserved run ID to release the slot without starting.
+    let recovering_reply =
+        reply && !row.get::<bool, _>("reserved") && row.get::<Option<&str>, _>("control").is_some();
+    if matches!(status, "queued" | "starting") && command.is_null() && !recovering_reply {
         delegation::check_assignment(&app.db, job).await?;
     }
     if binding.is_null() {
