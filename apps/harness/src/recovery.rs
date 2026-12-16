@@ -7,7 +7,7 @@ use axum::{
     extract::{Path as Param, State},
 };
 use sqlx::Row;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod feeds;
 mod live;
@@ -53,12 +53,59 @@ pub fn root(item: &Value) -> bool {
     matches!(item["source"]["agentId"].as_str(), None | Some("root"))
 }
 
-pub fn add_agents(messages: &mut Vec<Value>, job: &str, s: &Value) {
+fn native_position(turn: &[Value], job: &str, s: &Value, spawns: &BTreeSet<String>) -> usize {
+    // A tools-only turn already has a reliable order. If there are also
+    // parent messages, only the journal can interleave the two arrays.
+    let mut messages = s["messages"].as_array().into_iter().flatten();
+    if (s["timeline"].is_object() || !messages.clone().any(root))
+        && let Some(index) = turn
+            .iter()
+            .position(|m| m["id"].as_str().is_some_and(|id| spawns.contains(id)))
+    {
+        return index + 1;
+    }
+
+    // Older providers can expose a child's messages without its spawn call.
+    // The order within the messages array is still meaningful.
+    if messages.any(|m| !root(m))
+        && let Some(next) = messages.find(|m| {
+            root(m)
+                && matches!(m["role"].as_str(), Some("assistant" | "system"))
+                && m["text"].as_str().is_some_and(|text| !text.is_empty())
+        })
+    {
+        let id = format!("{job}:message:{}", next["id"]);
+        if let Some(index) = turn.iter().position(|m| m["id"] == id) {
+            return index;
+        }
+    }
+
+    // A summary alone cannot date a spawn. Leave earlier progress in place
+    // until the final reply (either a message or a separate result) arrives.
+    if let Some(index) = turn.iter().rposition(|m| m["role"] == "assistant")
+        && (s["result"]["text"].is_string()
+            || s["result"]["messageId"].is_string()
+            || s["state"] == "succeeded"
+            || turn[index]["streaming"] == true)
+    {
+        return index;
+    }
+    turn.len()
+}
+
+pub fn add_agents(messages: &mut Vec<Value>, start: usize, job: &str, s: &Value) {
     // Older runs can have source-attributed messages without an agent.updated
     // event. Keep them out of the parent answer, including during handoff.
     let mut agents = BTreeMap::new();
+    let mut spawns = BTreeSet::new();
+    let mut note_spawn = |source: &Value| {
+        if source["parentAgentId"] == "root" && source["parentToolCallId"].is_string() {
+            spawns.insert(format!("{job}:tool:{}", source["parentToolCallId"]));
+        }
+    };
     for agent in s["agents"].as_array().into_iter().flatten() {
         if let Some(id) = agent["agentId"].as_str().filter(|id| *id != "root") {
+            note_spawn(agent);
             agents.insert(id,json!({"id":id,"name":agent["displayName"],"parent":agent["parentAgentId"],"state":agent["state"]}));
         }
     }
@@ -68,13 +115,16 @@ pub fn add_agents(messages: &mut Vec<Value>, job: &str, s: &Value) {
         .filter(|v| !root(v))
     {
         if let Some(id) = item["source"]["agentId"].as_str() {
+            note_spawn(&item["source"]);
             agents.entry(id).or_insert_with(
                 || json!({"id":id,"parent":item["source"]["parentAgentId"],"state":"unknown"}),
             );
         }
     }
     if !agents.is_empty() {
-        messages.push(
+        let position = native_position(&messages[start..], job, s, &spawns);
+        messages.insert(
+            start + position,
             json!({"id":format!("{job}:native"),"job":job,"role":"native","text":"",
             "agents":agents.into_values().collect::<Vec<_>>()}),
         );

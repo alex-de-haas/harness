@@ -92,8 +92,8 @@ export async function* liveUpdates(chat: string, job: string, signal: AbortSigna
   } finally { await reader.cancel().catch(() => {}) }
 }
 
-export async function speech(text: string, signal: AbortSignal) {
-  const response = await request('inputs/speech', 'POST', { text }, signal, 'audio/pcm')
+export async function speech(text: string, binding: string, signal: AbortSignal) {
+  const response = await request('inputs/speech', 'POST', { text, binding }, signal, 'audio/pcm')
   return new Int16Array(await response.arrayBuffer())
 }
 

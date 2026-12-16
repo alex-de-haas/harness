@@ -144,11 +144,22 @@ async fn inputs_bound_once_and_uploaded_under_actor_authority() {
     );
 }
 
-#[tokio::test]
-async fn voice_is_opt_in_and_bound_to_the_selected_implementation() {
+async fn voice_fixture() -> (Fixture, Arc<Mutex<Value>>) {
     let mut f = Fixture::new().await;
+    let caps = Arc::new(Mutex::new(json!({
+        "version":1,"ready":true,"mediaTypes":["audio/wav","audio/pcm"],"maxCharacters":300
+    })));
+    let capabilities = caps.clone();
     let speech = serve_local(
         Router::new()
+            .route(
+                "/capabilities",
+                get(async move |headers: HeaderMap| {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer speech-operation");
+                    assert!(!headers.contains_key("x-hosty-user-token"));
+                    Json(capabilities.lock().await.clone())
+                }),
+            )
             .route(
                 "/transcriptions",
                 post(async |headers: HeaderMap, data: Bytes| {
@@ -182,7 +193,9 @@ async fn voice_is_opt_in_and_bound_to_the_selected_implementation() {
                 get(async move |Param(kind): Param<String>| {
                     let mut item = options.clone();
                     item["kind"] = kind.into();
-                    Json(json!({"providers":[item]}))
+                    let mut second = item.clone();
+                    second["implementationId"] = json!("another");
+                    Json(json!({"providers":[item,second]}))
                 }),
             )
             .route(
@@ -201,6 +214,12 @@ async fn voice_is_opt_in_and_bound_to_the_selected_implementation() {
     .await;
     f.app.bridge = bridge::Bridge::new(&service, "service").unwrap();
     f.api = router(f.app.clone(), f._dir.path().join("dist"));
+    (f, caps)
+}
+
+#[tokio::test]
+async fn voice_is_opt_in_and_bound_to_the_selected_implementation() {
+    let (f, _) = voice_fixture().await;
     f.get("/api/inputs/transcribe", "owner", StatusCode::CONFLICT)
         .await;
     let voice = f.get("/api/inputs/voice", "owner", StatusCode::OK).await;
@@ -239,19 +258,75 @@ async fn voice_is_opt_in_and_bound_to_the_selected_implementation() {
         f.send(request(&path), StatusCode::OK).await["text"],
         "пример"
     );
-    let r = f
-        .api
-        .clone()
-        .oneshot(
-            Request::post("/api/inputs/speech")
-                .header(header::AUTHORIZATION, "Bearer owner")
-                .header("X-Harness-Request", "1")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"text":"hello"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    assert_eq!(&to_bytes(r.into_body(), 4096).await.unwrap()[..], &[2u8, 3]);
+}
+
+#[tokio::test]
+async fn speech_parts_stay_bound_to_the_implementation_that_reported_the_limit() {
+    let (f, caps) = voice_fixture().await;
+    let path = "/api/inputs/speech";
+    f.get(path, "owner", StatusCode::CONFLICT).await;
+    let voice = f.get("/api/inputs/voice", "owner", StatusCode::OK).await;
+    let choices = &voice["text-to-speech"]["options"];
+    let binding = &choices[0]["id"];
+    put_settings(
+        &f,
+        "/api/inputs/voice",
+        json!({"text-to-speech":binding}),
+        StatusCode::OK,
+    )
+    .await;
+    f.get(path, "other", StatusCode::CONFLICT).await;
+    assert_eq!(
+        f.get(path, "owner", StatusCode::OK).await,
+        json!({"binding":binding,"maxCharacters":300})
+    );
+    let part = json!({"text":"hello","binding":binding});
+    for body in [json!({"text":"hello"}), part.clone()] {
+        let r = f
+            .api
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::AUTHORIZATION, "Bearer owner")
+                    .header("X-Harness-Request", "1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(&to_bytes(r.into_body(), 4096).await.unwrap()[..], &[2u8, 3]);
+    }
+    f.post(
+        path,
+        "owner",
+        &json!({"text":"hello","binding":null}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let valid = caps.lock().await.clone();
+    for (field, invalid) in [
+        ("version", json!(2)),
+        ("mediaTypes", json!(["audio/wav"])),
+        ("maxCharacters", json!(0)),
+        ("maxCharacters", json!(4001)),
+        ("maxCharacters", json!(1.5)),
+    ] {
+        let mut data = valid.clone();
+        data[field] = invalid;
+        *caps.lock().await = data;
+        f.get(path, "owner", StatusCode::BAD_GATEWAY).await;
+    }
+    *caps.lock().await = valid;
+    caps.lock().await["ready"] = json!(false);
+    f.get(path, "owner", StatusCode::CONFLICT).await;
+    put_settings(
+        &f,
+        "/api/inputs/voice",
+        json!({"text-to-speech":choices[1]["id"]}),
+        StatusCode::OK,
+    )
+    .await;
+    f.post(path, "owner", &part, StatusCode::CONFLICT).await;
 }

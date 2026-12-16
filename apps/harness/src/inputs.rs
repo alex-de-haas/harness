@@ -21,7 +21,10 @@ pub fn routes() -> Router<App> {
         .route("/api/inputs/apps", get(apps))
         .route("/api/inputs/prompts", get(prompts).put(save_prompts))
         .route("/api/inputs/voice", get(voice::options).put(voice::save))
-        .route("/api/inputs/speech", post(voice::speech))
+        .route(
+            "/api/inputs/speech",
+            get(voice::speech_binding).post(voice::speech),
+        )
         .route(
             "/api/inputs/transcribe",
             get(voice::recording_binding)

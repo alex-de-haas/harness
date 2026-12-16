@@ -9,7 +9,7 @@ import { MessageActions, RelatedChats, messageAnchor, revealMessage } from './Li
 import { NativeAgents, Recovery } from './NativeAgents'
 import { Respond, decisionKey } from './Decisions'
 import { Output } from './Output'
-import { SpeakButton } from './Voice'
+import { Playback, SpeakButton } from './Voice'
 import { cn, Directory, Logo, ProviderIcon } from './ui'
 
 function Tools({ group, inspect }: { group: Message[]; inspect: () => void }) {
@@ -175,7 +175,7 @@ export function Timeline({ history, refresh, path, catalog, select, inspect, anc
     jump?.('')
   }, [anchor, history, start, jump])
   const profile = history && settingsOf(catalog, history.chat).profile
-  return <div ref={viewport} className="chat-body" onScroll={event => {
+  return <Playback><div ref={viewport} className="chat-body" onScroll={event => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
     following.current = scrollHeight - scrollTop - clientHeight < 8
   }}>
@@ -214,5 +214,5 @@ export function Timeline({ history, refresh, path, catalog, select, inspect, anc
       <h2 className="text-[21px] font-semibold tracking-tight">С чего начнём?</h2>
       <p className="text-muted">Добавьте приложение через @ или выберите промпт через !</p>
     </div>}
-  </div>
+  </div></Playback>
 }

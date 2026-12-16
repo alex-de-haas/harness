@@ -296,7 +296,7 @@ pub(super) fn transcript(messages: &mut Vec<Value>, job: &str, s: &Value) {
     if let Some(text) = answer::extra(s) {
         messages.push(json!({"id":format!("{job}:result"),"role":"assistant","text":text}));
     }
-    recovery::add_agents(messages, job, s);
+    recovery::add_agents(messages, start, job, s);
 }
 async fn history(
     State(app): State<App>,

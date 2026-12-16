@@ -73,6 +73,106 @@ fn check(messages: &[Value]) {
     assert_eq!(messages[22]["text"], "Done");
 }
 
+#[test]
+fn native_group_stays_at_the_first_spawn_across_progress_and_final_snapshots() {
+    let mut s = blocks("native");
+    s["timeline"] = json!({"message:\"a\"":1,"tool:\"first\"":2,"message:\"b\"":3,
+        "tool:\"second\"":4,"message:\"c\"":5});
+    s["tools"] = json!([
+        {"id":"first","name":"spawn"},
+        {"id":"second","name":"spawn"}
+    ]);
+    // Agent IDs and completion order need not match the order of the calls.
+    s["agents"] = json!([
+        {"agentId":"a","parentAgentId":"root","parentToolCallId":"second","state":"succeeded"},
+        {"agentId":"z","parentAgentId":"root","parentToolCallId":"first","state":"running"}
+    ]);
+    let mut live = s.clone();
+    live["state"] = json!("running");
+    live["stopConfirmed"] = json!(false);
+    live["result"] = Value::Null;
+    live["messages"].as_array_mut().unwrap().pop();
+    s["agents"][1]["state"] = json!("succeeded");
+    for snapshot in [&live, &s] {
+        let mut messages = vec![json!({"role":"assistant","text":"Earlier turn"})];
+        api::transcript(&mut messages, "native", snapshot);
+        assert_eq!(messages[0]["text"], "Earlier turn");
+        assert_eq!(messages[1]["text"], "Checking");
+        assert_eq!(messages[2]["text"], "spawn");
+        assert_eq!(messages[3]["id"], "native:native");
+        assert_eq!(messages[3]["agents"].as_array().unwrap().len(), 2);
+        assert_eq!(messages[4]["text"], "Found it");
+        assert_eq!(messages[5]["text"], "spawn");
+        if snapshot["stopConfirmed"] == true {
+            assert_eq!(messages[6]["text"], "Done");
+            assert_eq!(messages.len(), 7);
+        } else {
+            assert_eq!(messages.len(), 6);
+        }
+    }
+}
+
+#[test]
+fn tools_alone_keep_native_group_at_launch_before_wait_and_separate_result() {
+    let s = json!({
+        "tools":[
+            {"id":"start","name":"spawn"},
+            {"id":"inspect","source":{"agentId":"worker","parentAgentId":"root","parentToolCallId":"start"}},
+            {"id":"wait","name":"wait"}
+        ],
+        "result":{"text":"Done"}
+    });
+    let mut messages = vec![];
+    api::transcript(&mut messages, "j", &s);
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0]["text"], "spawn");
+    assert_eq!(messages[1]["role"], "native");
+    assert_eq!(messages[2]["text"], "wait");
+    assert_eq!(messages[3]["text"], "Done");
+}
+
+#[test]
+fn native_group_precedes_both_forms_of_final_reply_without_a_journal() {
+    let mut s = json!({"state":"succeeded","stopConfirmed":true,"historyPartial":true,
+        "agents":[{"agentId":"child","state":"succeeded"}],
+        "messages":[{"id":"a","role":"assistant","text":"Starting"}],
+        "result":{"text":"Done"}});
+    for separate in [true, false] {
+        if !separate {
+            s["messages"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"b","role":"assistant","text":"Done"}));
+            s["result"] = json!({"messageId":"b","text":"Starting\n\nDone"});
+        }
+        let mut messages = vec![];
+        api::transcript(&mut messages, "j", &s);
+        assert_eq!(messages[0]["text"], "Starting");
+        assert_eq!(messages[1]["role"], "native");
+        assert_eq!(messages[2]["text"], "Done");
+        assert_eq!(messages[3]["id"], "j:partial");
+        assert_eq!(messages.len(), 4);
+    }
+}
+
+#[test]
+fn child_messages_locate_legacy_groups_without_exposing_child_text() {
+    let s = json!({"messages":[
+        {"id":"a","role":"assistant","text":"Starting"},
+        {"id":"b","role":"assistant","text":"Private","source":{"agentId":"worker"}},
+        {"id":"b","role":"assistant","text":"Checking"},
+        {"id":"c","role":"assistant","text":"Done"}
+    ]});
+    let mut messages = vec![];
+    api::transcript(&mut messages, "job", &s);
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0]["text"], "Starting");
+    assert_eq!(messages[1]["role"], "native");
+    assert_eq!(messages[2]["text"], "Checking");
+    assert_eq!(messages[3]["text"], "Done");
+    assert!(!json!(messages).to_string().contains("Private"));
+}
+
 #[tokio::test]
 async fn keeps_first_event_order_across_snapshots_replay_and_reconnect() {
     let f = Fixture::new().await;

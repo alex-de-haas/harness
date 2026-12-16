@@ -2,6 +2,7 @@ use super::*;
 
 const STT: &str = "speech-to-text";
 const TTS: &str = "text-to-speech";
+const SPEECH_LIMIT: usize = 4000;
 const RECORDING_LIMIT: usize = 600 * 32_000 + 44;
 
 async fn selected(app: &App, user: &str) -> Result<Value> {
@@ -98,19 +99,31 @@ fn missing_choice() -> Problem {
     conflict("Выберите подключение в настройках голоса.")
 }
 
+enum Operation {
+    Transcribe,
+    SpeechCapabilities,
+    Speech,
+}
+
 async fn connect(
     app: &App,
     user: &str,
-    kind: &str,
+    operation: Operation,
     binding: Option<&str>,
-) -> Result<reqwest::RequestBuilder> {
+) -> Result<(reqwest::RequestBuilder, String)> {
+    let (kind, method, path, timeout) = match operation {
+        Operation::Transcribe => (STT, Method::POST, "/transcriptions", 300),
+        Operation::SpeechCapabilities => (TTS, Method::GET, "/capabilities", 10),
+        Operation::Speech => (TTS, Method::POST, "/speech", 300),
+    };
     let prefs = selected(app, user).await?;
     let p = &prefs[kind]["reference"];
     let change = || conflict("Подключение изменилось. Проверьте настройки голоса.");
     if p.is_null() {
         return Err(missing_choice());
     }
-    if binding.is_some_and(|id| id != fingerprint(p)) {
+    let current = fingerprint(p);
+    if binding.is_some_and(|id| id != current) {
         return Err(change());
     }
     let issued = app
@@ -126,15 +139,11 @@ async fn connect(
     if provider["kind"] != kind || provider["version"] != 1 || provider_ref(provider)? != *p {
         return Err(change());
     }
-    let url = endpoint(
-        field(provider, "url")?,
-        if kind == STT {
-            "/transcriptions"
-        } else {
-            "/speech"
-        },
-    )?;
-    Ok(client(300)?.post(url).bearer_auth(field(&issued, "token")?))
+    let url = endpoint(field(provider, "url")?, path)?;
+    let request = client(timeout)?
+        .request(method, url)
+        .bearer_auth(field(&issued, "token")?);
+    Ok((request, current))
 }
 
 #[derive(serde::Deserialize)]
@@ -165,8 +174,9 @@ pub(super) async fn transcribe(
             "Запись пуста или повреждена.",
         ));
     }
-    let response = connect(&app, &a.user, STT, Some(&capture.binding))
-        .await?
+    let (request, _) =
+        connect(&app, &a.user, Operation::Transcribe, Some(&capture.binding)).await?;
+    let response = request
         .header(header::CONTENT_TYPE, "audio/wav")
         .body(data)
         .send()
@@ -181,6 +191,30 @@ pub(super) async fn transcribe(
     Ok(Json(json!({"text":text})))
 }
 
+pub(super) async fn speech_binding(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+) -> Reply {
+    // Bind all parts to the exact implementation that supplied this limit.
+    let (request, binding) = connect(&app, &a.user, Operation::SpeechCapabilities, None).await?;
+    let caps = json_reply(request.send().await.map_err(|_| unavailable())?).await?;
+    if caps["ready"] != true {
+        return Err(conflict("Подключение для озвучивания пока не готово."));
+    }
+    if caps["version"] != 1
+        || !caps["mediaTypes"]
+            .as_array()
+            .is_some_and(|types| types.iter().any(|t| t == "audio/pcm"))
+    {
+        return Err(unavailable());
+    }
+    let maximum = caps["maxCharacters"]
+        .as_u64()
+        .filter(|n| (1..=SPEECH_LIMIT as u64).contains(n))
+        .ok_or_else(unavailable)?;
+    Ok(Json(json!({"binding":binding,"maxCharacters":maximum})))
+}
+
 pub(super) async fn speech(
     State(app): State<App>,
     Extension(a): Extension<Actor>,
@@ -189,13 +223,18 @@ pub(super) async fn speech(
     let text = v["text"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 4000)
+        .filter(|s| !s.is_empty() && s.encode_utf16().count() <= SPEECH_LIMIT)
         .ok_or(Problem(
             StatusCode::BAD_REQUEST,
-            "Для озвучивания доступно до 4000 символов.",
+            "Фрагмент для озвучивания должен содержать от 1 до 4000 символов.",
         ))?;
-    let response = connect(&app, &a.user, TTS, None)
-        .await?
+    // Older clients send a single request without a binding.
+    let binding = v
+        .get("binding")
+        .map(|id| id.as_str().ok_or_else(bad))
+        .transpose()?;
+    let (request, _) = connect(&app, &a.user, Operation::Speech, binding).await?;
+    let response = request
         .header(header::ACCEPT, "audio/pcm")
         .json(&json!({"text":text}))
         .send()
