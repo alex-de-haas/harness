@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { AppWindow, Check, ChevronRight, CircleCheck, CircleHelp, CircleX, ExternalLink, RotateCcw, RotateCw, Search } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AppWindow, Check, ChevronRight, CircleCheck, CircleHelp, CircleX, ExternalLink, LockKeyhole, RotateCcw, RotateCw, Search } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { toast } from 'sonner'
 import { api } from './api'
@@ -13,23 +13,25 @@ type Policy = { default: 'run' | 'ask'; targets: Record<string, Access> }
 type Settings = { policy: Policy; revision: string }
 type Tool = { name: string; description?: string; definition: string; group: string; blocked?: string }
 type Target = {
-  id: string; name: string; offered: boolean; identity: string; denied: string[]; ready: boolean; tools?: Tool[]; permissionsUnknown?: boolean
+  id: string; name: string; offered: boolean; identity: string; denied: string[]; ready: boolean; tools?: Tool[]; permissionsUnknown?: boolean; limit?: string
 }
-type Provider = { name: string; core?: boolean; apps?: boolean; workflow?: boolean }
-type Catalog = Settings & { directory: string; providers: Provider[]; targets: Target[] }
-type Row = Tool & { effective: Mode; rule?: Rule; stale: boolean; denied: boolean }
-const modes = ['run', 'ask', 'disabled'] as const
-const labels = { run: 'Разрешено', ask: 'Спрашивать', disabled: 'Отключено' }
-const icons = { run: CircleCheck, ask: CircleHelp, disabled: CircleX }
-const colors = { run: 'text-active', ask: 'text-caution', disabled: 'text-danger' }
+type Catalog = Settings & { directory: string; targets: Target[] }
+type Status = Mode | 'unavailable'
+type Row = Tool & { effective: Status; rule?: Rule; stale: boolean; denied: boolean }
+const workflow = 'harness:delegation'
+const modes = ['run', 'ask', 'disabled', 'unavailable'] as const
+const labels = { run: 'Разрешено', ask: 'Спрашивать', disabled: 'Отключено', unavailable: 'Недоступно' }
+const icons = { run: CircleCheck, ask: CircleHelp, disabled: CircleX, unavailable: LockKeyhole }
+const colors = { run: 'text-active', ask: 'text-caution', disabled: 'text-danger', unavailable: 'text-muted' }
 
-function rows(target: Target, access: Access | undefined, fallback: Mode, capable: boolean): Row[] {
-  const available = target.ready && target.offered && capable && access?.enabled && access.identity === target.identity
+function rows(target: Target, access: Access | undefined, fallback: Mode, enabled: boolean): Row[] {
+  const available = target.ready && target.offered && !target.limit
   return (target.tools ?? []).map(tool => {
     const rule = access && Object.hasOwn(access.rules, tool.name) ? access.rules[tool.name] : undefined
     const stale = rule?.mode === 'run' && rule.definition !== tool.definition
     const denied = target.denied.includes(tool.name)
-    const effective = !available || denied || tool.blocked ? 'disabled' : stale ? 'ask' : rule?.mode ?? fallback
+    const effective = !available || denied || tool.blocked ? 'unavailable' :
+      !enabled ? 'disabled' : stale ? 'ask' : rule?.mode ?? fallback
     return { ...tool, rule, stale, denied, effective }
   })
 }
@@ -97,10 +99,10 @@ function AccessRequest({ directory, target, tool, refresh }: {
   })}>Запросить доступ</Button>
 }
 
-function targetStatus(target: Target, capable: boolean) {
+function targetStatus(target: Target) {
   if (!target.ready) return 'Приложение недоступно'
   if (!target.offered) return 'Нужен доступ в Core'
-  if (!capable) return 'Провайдер не поддерживает эти инструменты или недоступен'
+  if (target.limit) return target.limit
   if (!target.tools) return 'Не удалось загрузить каталог'
   return ''
 }
@@ -114,30 +116,33 @@ function Editor({ catalog, refresh }: { catalog: Catalog; refresh: () => void })
   const [saved, remember] = useState<Settings & { previous: string }>()
   const [query, search] = useState('')
   const [custom, onlyCustom] = useState(false)
-  const [filter, setFilter] = useState<Mode>()
-  const [provider, preview] = useState(0)
+  const [filter, setFilter] = useState<Status>()
   const { busy, run } = useAction()
   const current = saved?.previous === catalog.revision ? saved : catalog
   const { policy, revision } = draft ?? current
   const change = (next: Policy) => setDraft({ policy: next, revision })
-  const pick = catalog.providers[provider]
   const sources = catalog.targets.map(target => {
     const access = getAccess(policy, target.id)
-    const capable = (target.id === 'harness:delegation' ? pick?.workflow :
-      target.id === 'hosty:core' ? pick?.core : pick?.apps) === true
-    return { target, access, status: targetStatus(target, capable), items: rows(target, access, policy.default, capable) }
+    const replaced = !!access && target.ready && access.identity !== target.identity
+    const enabled = !replaced && (access?.enabled ?? target.id !== workflow)
+    return { target, replaced, enabled, status: targetStatus(target), items: rows(target, access, policy.default, enabled) }
   })
   const all = sources.flatMap(source => source.items)
-  const disabled = all.filter(t => t.effective === 'disabled').length
-  const incomplete = sources.some(s => !s.target.tools || s.target.permissionsUnknown) || !pick || pick.core == null
+  const active = all.filter(t => t.effective === 'run' || t.effective === 'ask').length
+  const incomplete = sources.some(s => !s.target.tools || s.target.permissionsUnknown)
   const term = query.trim().toLowerCase()
   const filtering = !!term || !!filter || custom
 
   function update(target: Target, changes: Partial<Access>) {
     const access = getAccess(policy, target.id)
-    const current = !target.ready || access?.identity === target.identity ? access : undefined
-    // A reinstalled app starts disabled. Never silently copy automatic permissions to it.
-    const next = { enabled: false, identity: target.identity, rules: {}, ...current, ...changes }
+    // Keep explicit restrictions across a reinstall, even with an automatic default.
+    const rules = { ...access?.rules }
+    if (access && access.identity !== target.identity) {
+      for (const [name, rule] of Object.entries(rules)) {
+        if (rule.mode === 'run') rules[name] = { ...rule, mode: 'ask' }
+      }
+    }
+    const next = { enabled: access?.enabled ?? target.id !== workflow, identity: target.identity, rules, ...changes }
     change({ ...policy, targets: { ...policy.targets, [target.id]: next } })
   }
   function editRule(target: Target, row: Row, mode: string) {
@@ -151,7 +156,7 @@ function Editor({ catalog, refresh }: { catalog: Catalog; refresh: () => void })
     <div className="pref-heading sticky top-0 z-10 -mt-2.5 bg-paper py-2.5">
       <div className="min-w-0 grow">
         <h2>Инструменты MCP</h2>
-        <small aria-live="polite">Включено {all.length - disabled} из {all.length}</small>
+        <small aria-live="polite">Включено {active} из {all.length}</small>
       </div>
       <IconButton title="Обновить каталог" onClick={refresh}><RotateCw /></IconButton>
       {draft && <IconButton title="Сбросить" disabled={busy} onClick={() => setDraft(undefined)}><RotateCcw /></IconButton>}
@@ -159,25 +164,21 @@ function Editor({ catalog, refresh }: { catalog: Catalog; refresh: () => void })
         const result = await api<{ revision: string }>('mcp', 'PUT', draft)
         remember({ policy, revision: result.revision, previous: catalog.revision })
         setDraft(undefined)
+        refresh()
         toast.success('Правила MCP сохранены')
       })}><Check />Сохранить</Button>
     </div>
     {draft && revision !== current.revision && <p role="alert" className="text-sm text-caution">Правила изменились в другом окне. Сбросьте правки, чтобы загрузить текущие настройки.</p>}
     <div className="mcp-default -mt-1.5 flex flex-col gap-3 border-y py-3.5">
       <label>
-        <span>Доступ по умолчанию<small>Для всех чатов и профилей. Отдельные правила инструментов сохраняются.</small></span>
+        <span>Доступ по умолчанию<small>Общее правило для всех агентов. Действует со следующего запуска, если для инструмента не задано своё правило.</small></span>
         <select aria-label="По умолчанию" disabled={busy} value={policy.default}
           onChange={e => change({ ...policy, default: e.target.value as Policy['default'] })}>
           <option value="ask">Спрашивать</option><option value="run">Разрешить</option>
         </select>
       </label>
-      <label>Доступность для
-        <select value={provider} onChange={e => preview(Number(e.target.value))}>
-          {catalog.providers.length ? catalog.providers.map((p, i) => <option key={i} value={i}>{p.name}</option>) : <option>Нет данных</option>}
-        </select>
-      </label>
     </div>
-    {incomplete && <p className="text-xs text-caution">Данные неполные. Счётчики учитывают только загруженные инструменты и доступные возможности провайдера.</p>}
+    {incomplete && <p className="text-xs text-caution">Данные неполные. Счётчики учитывают только загруженные инструменты с учётом известных прав в Core.</p>}
     <div className="mcp-status" role="group" aria-label="Фильтр по доступу">
       <button aria-pressed={!filter} onClick={() => setFilter(undefined)}>Все {all.length}</button>
       {modes.map(mode => {
@@ -196,28 +197,30 @@ function Editor({ catalog, refresh }: { catalog: Catalog; refresh: () => void })
       <label className="flex items-center gap-2"><input type="checkbox" checked={custom} onChange={e => onlyCustom(e.target.checked)} />Только свои правила</label>
     </div>
     <fieldset disabled={busy} className="mcp-tree min-w-0 divide-y border-y">
-      {sources.map(({ target, access, status, items }) => {
+      {sources.map(({ target, replaced, enabled, status, items }) => {
         const visible = items.filter(row =>
           (!filter || filter === row.effective) && (!custom || row.rule) &&
           (!term || [target.name, target.id, row.name, row.group, row.description].join(' ').toLowerCase().includes(term)))
         if (filtering && !visible.length) return null
         const groups = new Map<string, Row[]>()
         for (const row of visible) groups.set(row.group, [...(groups.get(row.group) ?? []), row])
-        const replaced = access && access.identity !== target.identity && target.ready
-        const enabled = !!access?.enabled && !replaced
+        const delegation = target.id === workflow
         return <Group key={target.id + '-' + filtering} title={target.name} items={target.tools && items} expanded={filtering}>
           <div className="mcp-section space-y-1 pb-2">
-            <div className="flex flex-wrap items-center gap-2 py-1 text-xs">
-              <label className="flex items-center gap-1.5">
-                <input type="checkbox" aria-label={'Использовать ' + target.name} checked={enabled}
-                  disabled={!enabled && (!target.offered || !target.ready || !target.tools)}
-                  onChange={e => update(target, { enabled: e.target.checked })} />
-                Использовать в Harness
-              </label>
+            {(delegation || status || !enabled) && <div className="flex flex-wrap items-center gap-2 py-1 text-xs">
               {status && <span className="text-caution">{status}</span>}
               {!target.offered && target.ready && <AccessRequest target={target} directory={catalog.directory} refresh={refresh} />}
-            </div>
-            {replaced && <p className="text-xs text-caution">Установка изменилась. При повторном включении старые исключения будут сброшены.</p>}
+              {replaced && <span className="text-caution">Установка изменилась. Для ранее разрешённых вручную инструментов потребуется подтверждение.</span>}
+              {delegation && <label className="flex items-center gap-1.5">
+                <input type="checkbox" checked={enabled}
+                  onChange={e => update(target, { enabled: e.target.checked })} />
+                Разрешить делегирование
+              </label>}
+              {!delegation && !enabled && !status && <>
+                {!replaced && <span className="text-muted">Источник отключён в прежней версии Harness.</span>}
+                <Button size="sm" variant="outline" onClick={() => update(target, { enabled: true })}>Применить общие правила</Button>
+              </>}
+            </div>}
             {[...groups].map(([group, entries]) => <Group key={group} title={group} items={items.filter(row => row.group === group)} expanded={filtering}>
               <div>
                 {entries.map(item => <div key={item.name} className="mcp-tool">
@@ -227,10 +230,10 @@ function Editor({ catalog, refresh }: { catalog: Catalog; refresh: () => void })
                       item.denied ? <p className="text-caution">Отключено в Core</p> :
                       item.stale && <p className="text-caution">Описание изменилось. Нужна повторная проверка.</p>}
                   </div>
-                  {item.denied && target.offered && !item.blocked ?
+                  {item.denied && target.offered && !item.blocked && target.ready ?
                     <AccessRequest target={target} tool={item.name} directory={catalog.directory} refresh={refresh} /> :
-                    <select aria-label={'Доступ · ' + item.name}
-                      disabled={!target.ready || !!replaced || !target.offered || !!item.blocked}
+                    !item.blocked && target.offered && target.ready && <select aria-label={'Доступ · ' + item.name}
+                      disabled={!enabled}
                       value={item.stale ? 'stale' : item.rule?.mode ?? 'inherit'} onChange={e => editRule(target, item, e.target.value)}>
                       {item.stale && <option value="stale" disabled>Нужна проверка</option>}
                       <option value="inherit">По умолчанию</option><option value="ask">Спрашивать</option>
@@ -248,12 +251,18 @@ function Editor({ catalog, refresh }: { catalog: Catalog; refresh: () => void })
           onClick={() => { search(''); onlyCustom(false); setFilter(undefined) }}>Сбросить фильтры</Button>}
       </div>
     </fieldset>
-    <small>Включите нужные приложения в списке выше. Счётчики учитывают возможности выбранного провайдера. Новые правила действуют со следующего запуска.</small>
+    <small>«Отключено» показывает запреты в Harness. В разделе «Недоступно» указаны причины, по которым инструмент нельзя использовать.</small>
   </div>
 }
 
 export function McpSettings() {
   const catalog = useData<Catalog>('mcp')
+  // Core may open in a separate window without hiding the settings document.
+  const refresh = catalog.refresh
+  useEffect(() => {
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [refresh])
   return <div>
     {catalog.error && <Retry error={catalog.error} refresh={catalog.refresh} />}
     {catalog.data ? <Editor catalog={catalog.data} refresh={catalog.refresh} /> : !catalog.error && <Loading />}

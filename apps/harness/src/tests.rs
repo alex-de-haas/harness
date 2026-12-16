@@ -119,6 +119,7 @@ enum Scenario {
     Complete,
     KeepRunning,
     RejectStart,
+    Busy,
     LoseReplies,
     MissingAdmission,
     Diagnostics,
@@ -195,6 +196,11 @@ async fn start_run(
     );
     log.turns.push((run.clone(), body));
     match log.scenario {
+        Scenario::Busy => (
+            StatusCode::CONFLICT,
+            Json(json!({"error":{"code":"provider_busy","retryable":true}})),
+        )
+            .into_response(),
         Scenario::RejectStart => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error":{"code":"invalid_input","retryable":false}})),

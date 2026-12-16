@@ -22,7 +22,6 @@ function mock(data: Record<string, unknown>) {
 
 const mcp = {
   directory: 'directory-1', revision: 'r1',
-  providers: [{ name: 'Codex', core: true, apps: true }, { name: 'Limited', core: false, apps: false }],
   policy: { default: 'ask', targets: {
     notes: { enabled: true, identity: 'notes-1', rules: {
       edit: { mode: 'run', definition: 'old' }, delete: { mode: 'disabled', definition: 'v1' },
@@ -53,18 +52,81 @@ it('counts effective MCP permissions, rechecks changed definitions and keeps exp
   } } })
 })
 
-it('never counts denied tools, missing grants or unsupported providers as enabled', async () => {
-  const calls = mock({ mcp, 'mcp/access': { approvalUrl: 'https://shell.invalid/review' } })
+it('distinguishes a Core denial from a local exception and keeps edits across approval', async () => {
+  const data = { mcp, 'mcp/access': { approvalUrl: 'https://shell.invalid/review' } }
+  const calls = mock(data)
   render(<McpSettings />)
   await screen.findByText('Включено 2 из 4')
-  fireEvent.change(screen.getByLabelText(/Доступность для/), { target: { value: '1' } })
-  expect(screen.getByText('Включено 0 из 4')).toBeTruthy()
-  fireEvent.click(screen.getByText('Отключено 4'))
+  fireEvent.change(screen.getByLabelText('По умолчанию'), { target: { value: 'run' } })
+  expect(screen.getByText('Отключено 1')).toBeTruthy()
+  fireEvent.click(screen.getByText('Недоступно 1'))
   expect(screen.queryByLabelText('Доступ · search')).toBeNull()
   fireEvent.click(screen.getByText('Запросить доступ'))
   await screen.findByText('Подтвердить в Core')
   expect(calls[0].body).toEqual({ directory: 'directory-1', id: 'notes', tool: 'search' })
+  expect(screen.getByText('Включено 2 из 4')).toBeTruthy()
+  data.mcp = { ...mcp, directory: 'd2', targets: [{ ...mcp.targets[0], denied: [] }] }
+  fireEvent.focus(window)
+  await screen.findByText('Включено 3 из 4')
+  expect(screen.getByText('Разрешено 2')).toBeTruthy()
+  expect(screen.getByText('Недоступно 0')).toBeTruthy()
+})
+
+it('inherits the global policy when a source is approved in Core without a second opt-in', async () => {
+  const source = { ...mcp.targets[0], offered: false }
+  const data = { mcp: { ...mcp, targets: [source], policy: { default: 'run', targets: {} } },
+    'mcp/access': { approvalUrl: 'https://shell.invalid/review' } }
+  const calls = mock(data)
+  render(<McpSettings />)
+  fireEvent.click(await screen.findByText('Недоступно 4'))
+  fireEvent.click(screen.getByText('Запросить доступ'))
+  await screen.findByText('Подтвердить в Core')
+  expect(calls[0].body).toEqual({ directory: 'directory-1', id: 'notes' })
+  data.mcp.targets = [{ ...source, offered: true }]
+  fireEvent.focus(window)
+  await screen.findByText('Разрешено 3')
+  expect(screen.getByText('Недоступно 1')).toBeTruthy()
+  expect(calls).toHaveLength(1)
+})
+
+it('explains skipped sources and lets the owner reduce their rules', async () => {
+  const limit = 'Правила не помещаются в запрос к Core.'
+  mock({ mcp: { ...mcp, targets: [{ ...mcp.targets[0], limit }] } })
+  render(<McpSettings />)
+  fireEvent.click(await screen.findByText('Недоступно 4'))
+  expect(screen.getByText(limit)).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Доступ · edit'), { target: { value: 'inherit' } })
   expect(screen.getByText('Включено 0 из 4')).toBeTruthy()
+})
+
+it('preserves a previous opt-out, and requires separate explicit consent to delegate', async () => {
+  const notes = mcp.targets[0]
+  const access = { ...mcp.policy.targets.notes, enabled: false }
+  const delegation = { ...notes, id: 'harness:delegation', name: 'Harness', denied: [], tools: [notes.tools[0]] }
+  const calls = mock({ mcp: { ...mcp, targets: [notes, delegation], policy: { default: 'run', targets: { notes: access } } } })
+  render(<McpSettings />)
+  await screen.findByText('Включено 0 из 5')
+  fireEvent.click(screen.getByText('Отключено 4'))
+  fireEvent.click(screen.getByText('Применить общие правила'))
+  expect(screen.getByText('Включено 2 из 5')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('Разрешить делегирование'))
+  expect(screen.getByText('Включено 3 из 5')).toBeTruthy()
+  fireEvent.click(screen.getByText('Сохранить'))
+  await waitFor(() => expect(calls[0].body).toMatchObject({ policy: { targets: {
+    notes: { ...access, enabled: true }, 'harness:delegation': { enabled: true },
+  } } }))
+})
+
+it('requires explicit reactivation after a reinstall and downgrades old automatic rules', async () => {
+  const calls = mock({ mcp: { ...mcp, targets: [{ ...mcp.targets[0], identity: 'notes-2' }] } })
+  render(<McpSettings />)
+  fireEvent.click(await screen.findByText('Отключено 3'))
+  expect(screen.getByText(/Установка изменилась/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Применить общие правила'))
+  fireEvent.click(screen.getByText('Сохранить'))
+  await waitFor(() => expect(calls[0].body).toMatchObject({ policy: { targets: {
+    notes: { enabled: true, identity: 'notes-2', rules: { edit: { mode: 'ask' }, delete: { mode: 'disabled' } } },
+  } } }))
 })
 
 const skills = ['review', 'performance'].map(name => ({ name, id: name, description: 'Check ' + name, path: name, sourceKind: 'git' }))

@@ -10,6 +10,11 @@ mod tests;
 
 const CORE: &str = "hosty:core";
 const WORKFLOW: &str = "harness:delegation";
+const MAX_TARGETS: usize = 16; // Agent v2 limit per run, including Core.
+const MAX_RULES: usize = 512;
+// Core caps the authorization ceiling at 64 KiB. Reserve space for the
+// configuration revision, worktree references and delegation workflow.
+const MCP_BUDGET: usize = 60 * 1024;
 const REFRESH: &str = "Список инструментов или правила изменились. Обновите настройки.";
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -68,16 +73,10 @@ async fn write(db: &SqlitePool, owner: &str, edit: Edit) -> Result<String> {
     let policy = edit.policy;
     if policy.default == Mode::Disabled
         || policy.targets.len() > 200
-        || policy
-            .targets
-            .iter()
-            .filter(|(id, target)| id.as_str() != WORKFLOW && target.enabled)
-            .count()
-            > 16
         || policy.targets.iter().any(|(name, target)| {
             !valid_name(name)
                 || !digest(&target.identity)
-                || target.rules.len() > 512
+                || target.rules.len() > MAX_RULES
                 || target
                     .rules
                     .iter()
@@ -147,12 +146,7 @@ fn identity(target: &Value) -> String {
     ]))
 }
 
-fn supports(capabilities: &Value, id: &str) -> bool {
-    let needs = match id {
-        CORE => "mcp.core",
-        WORKFLOW => "workflow.subagents",
-        _ => "mcp.apps",
-    };
+fn supports(capabilities: &Value, needs: &str) -> bool {
     capabilities["capabilities"]
         .as_array()
         .is_some_and(|caps| caps.iter().any(|cap| cap == needs))
@@ -233,81 +227,132 @@ pub(crate) async fn delegation_policy<'a>(
     Ok(workflow_selection(&policy, installation))
 }
 
-fn selection(agents: &Value, capabilities: &Value, policy: &Policy) -> Vec<Value> {
-    let mut entries = Vec::new();
+#[derive(Default)]
+struct Plan<'a> {
+    entries: Vec<Value>,
+    skipped: BTreeMap<&'a str, &'static str>,
+}
+
+// Core grants opt external sources in. Existing local opt-outs and exceptions
+// bound to a different installation must never turn into implicit grants.
+// Use the same stable set for the catalog and every executor.
+fn plan<'a>(agents: &'a Value, policy: &Policy) -> Plan<'a> {
+    let mut targets = BTreeMap::new();
     for target in agents["targets"].as_array().into_iter().flatten() {
-        let Some(id) = target["id"].as_str() else {
+        let (Some(id), Some(interface)) = (target["id"].as_str(), ready(target)) else {
             continue;
         };
-        if id == WORKFLOW {
+        if id == WORKFLOW
+            || target["offered"] != true
+            || (id != CORE && !target["installationId"].is_string())
+            || policy
+                .targets
+                .get(id)
+                .is_some_and(|access| !access.enabled || access.identity != identity(target))
+        {
             continue;
         }
-        let Some(access) = policy.targets.get(id) else {
-            continue;
-        };
-        let Some(interface) = ready(target) else {
-            continue;
-        };
-        if !access.enabled
-            || target["offered"] != true
-            || !supports(capabilities, id)
-            || access.identity != identity(target)
-        {
+        targets.insert((id != CORE, id), (target, interface));
+    }
+    let mut result = Plan::default();
+    let mut bytes = br#"{"targets":[]}"#.len();
+    for ((_, id), (target, interface)) in targets {
+        if result.entries.len() >= MAX_TARGETS {
+            result
+                .skipped
+                .insert(id, "Достигнут лимит в 16 источников на запуск.");
             continue;
         }
         let reference = if id == CORE {
             json!({"kind":"core"})
         } else {
-            if !target["installationId"].is_string() {
-                continue;
-            }
             json!({"kind":"app","appId":id,"installationId":target["installationId"],"key":interface["key"]})
         };
         let mut rules = serde_json::Map::new();
-        for (name, rule) in &access.rules {
-            // A Core denial always wins, even over a locally reviewed 'run' rule.
-            if target["deniedTools"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|n| n == name))
-            {
-                continue;
-            }
+        for (name, rule) in policy.targets.get(id).into_iter().flat_map(|a| &a.rules) {
             let mut item = json!({"mode":rule.mode});
             if rule.mode == Mode::Run {
                 item["definition"] = json!(rule.definition);
             }
             rules.insert(name.clone(), item);
         }
-        entries.push(json!({"target":reference,"policy":{"default":policy.default,"tools":rules}}));
+        // Keep the provider's list consistent with Core's own enforcement.
+        // Skip a whole source rather than dropping exceptions to fit the limit.
+        for name in target["deniedTools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if valid_name(name) {
+                rules.insert(name.to_owned(), json!({"mode":"disabled"}));
+            }
+        }
+        if rules.len() > MAX_RULES {
+            result
+                .skipped
+                .insert(id, "Превышен лимит в 512 правил на источник.");
+            continue;
+        }
+        let entry = json!({"target":reference,"policy":{"default":policy.default,"tools":rules}});
+        let size = entry.to_string().len() + 1;
+        if bytes + size > MCP_BUDGET {
+            result
+                .skipped
+                .insert(id, "Правила не помещаются в запрос к Core.");
+            continue;
+        }
+        bytes += size;
+        result.entries.push(entry);
     }
-    entries
+    result
+}
+
+fn selection(agents: &Value, capabilities: &Value, policy: &Policy) -> Vec<Value> {
+    plan(agents, policy)
+        .entries
+        .into_iter()
+        .filter(|entry| {
+            supports(
+                capabilities,
+                if entry["target"]["kind"] == "core" {
+                    "mcp.core"
+                } else {
+                    "mcp.apps"
+                },
+            )
+        })
+        .collect()
 }
 
 pub async fn attach_mcp(
     app: &App,
     actor: &Actor,
-    binding: &Value,
+    capabilities: &Value,
     command: &mut Value,
 ) -> Result<()> {
-    // Read the user's current settings at dispatch time, including on an existing session.
-    // The full catalogs are only needed by the settings editor, never in the run hot path.
-    let (_, policy) = read(app, &actor.user).await?;
-    if !policy
-        .targets
-        .iter()
-        .any(|(id, access)| id != WORKFLOW && access.enabled)
-    {
+    if !supports(capabilities, "mcp.core") && !supports(capabilities, "mcp.apps") {
         return Ok(());
     }
-    let agent = app.core.agent(&actor.token, &binding["provider"])?;
-    let (agents, capabilities) = tokio::try_join!(directory(app), async {
-        Ok::<_, Problem>(agent.capabilities().await?)
-    })?;
-    let targets = selection(&agents, &capabilities, &policy);
+    // Read current grants and rules even on resume. The full tool catalogs
+    // are only needed by the settings editor.
+    let (agents, (_, policy)) = tokio::try_join!(directory(app), read(app, &actor.user))?;
+    let targets = selection(&agents, capabilities, &policy);
     if !targets.is_empty() {
         command["mcp"] = json!({"targets":targets});
     }
     Ok(())
+}
+
+// A prepared PUT has an immutable digest, even after a busy response. New
+// sources can wait for the next turn. Never retry with superseded rules.
+pub(crate) async fn replay_allowed(app: &App, actor: &Actor, command: &Value) -> Result<bool> {
+    let Some(entries) = command["mcp"]["targets"].as_array() else {
+        return Ok(true);
+    };
+    let (agents, (_, policy)) = tokio::try_join!(directory(app), read(app, &actor.user))?;
+    let current = plan(&agents, &policy);
+    Ok(entries.iter().all(|entry| current.entries.contains(entry)))
 }
 
 #[derive(Deserialize)]
@@ -431,23 +476,6 @@ async fn inspect(
     view
 }
 
-async fn providers_for_preview(app: &App, actor: &Actor) -> Result<Vec<Value>> {
-    let mut providers = vec![];
-    for provider in app.core.providers(&actor.token).await? {
-        let mut view = json!({"name":provider["displayName"].as_str().unwrap_or("Провайдер")});
-        if provider["available"] == true
-            && let Ok(agent) = app.core.agent(&actor.token, &provider)
-            && let Ok(caps) = agent.capabilities().await
-        {
-            view["core"] = json!(supports(&caps, CORE));
-            view["apps"] = json!(supports(&caps, "app"));
-            view["workflow"] = json!(supports(&caps, WORKFLOW));
-        }
-        providers.push(view);
-    }
-    Ok(providers)
-}
-
 pub(super) async fn catalog(State(app): State<App>, Extension(actor): Extension<Actor>) -> Reply {
     let (revision, policy) = read(&app, &actor.user).await?;
     let agents = directory(&app).await?;
@@ -459,9 +487,8 @@ pub(super) async fn catalog(State(app): State<App>, Extension(actor): Extension<
         .iter()
         .map(|t| inspect(&app, &actor, t, deadline))
         .collect();
-    let (mut catalog, providers, permissions) = tokio::join!(
+    let (mut catalog, permissions) = tokio::join!(
         stream::iter(requests).buffered(6).collect::<Vec<_>>(),
-        tokio::time::timeout_at(deadline, providers_for_preview(&app, &actor)),
         tokio::time::timeout_at(
             deadline,
             app.bridge.service(Method::GET, "/permissions", None)
@@ -473,11 +500,17 @@ pub(super) async fn catalog(State(app): State<App>, Extension(actor): Extension<
             &permissions.ok().and_then(Result::ok).unwrap_or_default(),
         );
     }
+    let limits = plan(&agents, &policy).skipped;
+    for view in &mut catalog {
+        if let Some(reason) = view["id"].as_str().and_then(|id| limits.get(id)) {
+            view["limit"] = json!(reason);
+        }
+    }
     if let Some(installation) = delegation::installation() {
         catalog.push(workflow_catalog(&installation));
     }
     Ok(Json(json!({
-        "targets":catalog, "providers":providers.ok().and_then(Result::ok).unwrap_or_default(), "directory":agents["revision"],
+        "targets":catalog, "directory":agents["revision"],
         "revision":revision, "policy":policy
     })))
 }
