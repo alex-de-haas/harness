@@ -1,6 +1,88 @@
 use super::*;
 
 #[tokio::test]
+async fn navigation_scopes_search_decisions_and_run_authors() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Проверь лимиты").await;
+    let chat = f.get(&path, "owner", StatusCode::OK).await;
+    let job = chat["queue"][0]["id"].as_str().unwrap();
+    let snapshot = json!({
+        "generation":"native-2",
+        "messages":[{"id":"a","role":"assistant","text":"Сводка с Ёлкой"}],
+        "tools":[{"id":"private", "name":"only_tool", "input":{"secret":"not searchable"}}],
+        "pending":[{"id":"confirm","revision":"123","kind":"approval","delivery":"continue_run"}]
+    });
+    sqlx::query("UPDATE jobs SET state='running',binding=?,pending=1,snapshot=? WHERE id=?")
+        .bind(json!({"provider":{"appId":"demo.app"},"hidden":"not searchable"}).to_string())
+        .bind(snapshot.to_string())
+        .bind(job)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let data = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(data["authors"][job]["appId"], "demo.app");
+    let inbox = f.get("/api/attention", "owner", StatusCode::OK).await;
+    assert_eq!(inbox["items"][0]["decision"], data["pending"][0]);
+    assert_eq!(inbox["items"][0]["decision"]["runId"], job);
+    assert_eq!(
+        f.get("/api/attention", "other", StatusCode::OK).await["items"],
+        json!([])
+    );
+    for (actor, query, expected) in [
+        ("owner", "ёлкой", Some("Сводка с Ёлкой")),
+        ("owner", "ЛИМИТЫ", Some("Проверь лимиты")),
+        ("other", "Сводка", None),
+        ("owner", "only_tool", None),
+        ("owner", "not searchable", None),
+    ] {
+        let hits = f
+            .post(
+                "/api/search",
+                actor,
+                &json!({"query":query}),
+                StatusCode::OK,
+            )
+            .await;
+        assert_eq!(hits["hits"][0]["excerpt"].as_str(), expected);
+    }
+    let mut stale = snapshot;
+    stale["freshness"] = json!("last_known");
+    sqlx::query("UPDATE jobs SET snapshot=? WHERE id=?")
+        .bind(stale.to_string())
+        .bind(job)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let interrupted = f.get("/api/attention", "owner", StatusCode::OK).await;
+    assert_eq!(interrupted["items"][0]["interrupted"], true);
+    assert!(interrupted["items"][0]["decision"].is_null());
+    f.post(
+        &format!("{path}/respond"),
+        "owner",
+        &json!({
+            "requestId":id(), "decisionId":"confirm","decisionRevision":"123","runId":job,
+            "generation":"native-2","response":{"kind":"approval","decision":"allow"}
+        }),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    sqlx::query("UPDATE jobs SET state='stopping' WHERE id=?")
+        .bind(job)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.get("/api/attention", "owner", StatusCode::OK).await["items"],
+        json!([])
+    );
+    assert_eq!(
+        f.get(&path, "owner", StatusCode::OK).await["chat"]["pendingCount"],
+        0
+    );
+    f.app.db.close().await;
+}
+
+#[tokio::test]
 async fn legacy_result_pin_follows_final_message_and_old_quote_still_resolves() {
     let f = Fixture::new().await;
     let path = f.new_chat("Plan this").await;

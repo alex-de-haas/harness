@@ -1,42 +1,69 @@
 import { useState } from 'react'
-import { Blocks, BookOpen, ChevronLeft, ChevronRight, Mic, Plus, Save, Trash2, UserRound, Wrench } from 'lucide-react'
+import { Blocks, BookOpen, Check, CodeXml, FileText, Headphones, Plus, ScanSearch, SlidersHorizontal, Trash2, Waypoints, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './api'
 import { useAction, useData } from './data'
 import { asSelection, initialTarget, settingsOf } from './model'
 import type { Catalog, Profile, ProfileData, Settings } from './model'
 import { TargetFields } from './Selection'
-import { Button, Loading, Modal, Retry } from './ui'
+import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { InputSettings } from './InputSettings'
 import { SkillLibrary, SkillPicker } from './Skills'
 import { McpSettings } from './McpSettings'
 import './preferences.css'
 
-function Global({ initial }: { initial: Settings }) {
-  const [limit, setLimit] = useState(String(initial.maxRuns))
-  const [instructions, setInstructions] = useState(initial.instructions)
+function Global({ runs, running }: { runs: boolean; running?: number }) {
+  const { data: initial, error, refresh } = useData<Settings>('settings')
+  const [saved, remember] = useState<Settings>()
+  const data = saved ?? initial
+  const [limit, setLimit] = useState<string>()
+  const [instructions, setInstructions] = useState<string>()
   const { run, busy } = useAction()
+  if (error) return <Retry error={error} refresh={refresh} />
+  if (!data) return <Loading />
+  const maxRuns = Number(limit ?? data.maxRuns)
+  const changed = runs ? maxRuns !== data.maxRuns : (instructions ?? data.instructions) !== data.instructions
   return <form className="fields" onSubmit={event => {
     event.preventDefault()
     void run(async () => {
-      await api('settings', 'PUT', { maxRuns: Number(limit), instructions })
-      toast.success('Настройки сохранены')
+      // The API stores these two sections together. Submit only the current
+      // section's edits alongside the last saved value of the other section.
+      const body = runs ? { ...data, maxRuns } : { ...data, instructions: instructions ?? data.instructions }
+      await api('settings', 'PUT', body)
+      toast.success(runs ? 'Лимит запусков сохранён' : 'Общие инструкции сохранены')
+      remember(body)
     })
   }}>
-    <label className="flex-row! items-center justify-between!">Одновременные запуски
-      <input className="max-w-22" type="number" min={1} max={64} required value={limit}
-        onChange={event => setLimit(event.target.value)} />
-    </label>
-    <label>Общие инструкции для агентов
-      <textarea rows={4} value={instructions} placeholder="Применяются ко всем профилям и чатам"
-        onChange={event => setInstructions(event.target.value)} />
-    </label>
-    <Button className="self-end" type="submit" disabled={busy}><Save />Сохранить</Button>
+    <div className="pref-heading">
+      <h2>{runs ? 'Запуски агентов' : 'Общие инструкции'}</h2>
+      <Button type="submit" disabled={busy || !changed}><Check />Сохранить</Button>
+    </div>
+    {runs ? <>
+      <label>Одновременные запуски
+        <input type="number" min={1} max={64} required value={limit ?? data.maxRuns}
+          onChange={event => setLimit(event.target.value)} />
+      </label>
+      {running != null && <div className="flex items-center justify-between gap-2 text-[13px] text-muted">
+        <span>Сейчас работают {running} из {data.maxRuns}</span>
+        <span className="flex w-45 max-w-[54%] gap-0.5" aria-hidden>
+          {Array.from({ length: data.maxRuns }, (_, i) =>
+            <i key={i} className={'h-1.75 flex-1 rounded-full ' + (i < running ? 'bg-active' : 'bg-line')} />)}
+        </span>
+      </div>}
+      <p className="text-muted">Если все места заняты, сообщение останется в очереди чата и отправится, когда освободится место. Заявку можно отменить в очереди.</p>
+      {running != null && maxRuns < running && <small>Агенты закончат текущую работу. Новые запуски подождут.</small>}
+    </> : <>
+      <p className="text-muted">Эти инструкции действуют во всех чатах. При запуске агента к ним добавляются инструкции выбранного профиля.</p>
+      <label>Общие инструкции для агентов
+        <textarea rows={12} value={instructions ?? data.instructions} placeholder="Применяются ко всем профилям и чатам"
+          onChange={event => setInstructions(event.target.value)} />
+      </label>
+    </>}
   </form>
 }
 
-function EditProfile({ catalog, profile, back, refresh }: {
-  catalog: Catalog; profile?: Profile; back: () => void; refresh: () => void
+function EditProfile({ catalog, profile, done }: {
+  catalog: Catalog; profile?: Profile; done: (id?: string) => void
 }) {
   const [name, rename] = useState(profile?.name ?? '')
   const [instructions, setInstructions] = useState(profile?.instructions ?? '')
@@ -46,90 +73,107 @@ function EditProfile({ catalog, profile, back, refresh }: {
   const [confirm, ask] = useState(false)
   const { run, busy } = useAction()
   const path = profile ? 'profiles/' + encodeURIComponent(profile.id) : 'profiles'
-  const finish = () => { refresh(); back() }
-  if (confirm) return <div className="space-y-4">
-    <p>Удалить профиль «{profile?.name}»?</p>
-    <div className="flex justify-end gap-2">
-      <Button variant="outline" onClick={() => ask(false)}>Отмена</Button>
-      <Button variant="destructive" disabled={busy} onClick={() => run(async () => {
-        await api(path, 'DELETE')
-        finish()
-      })}>Удалить</Button>
-    </div>
-  </div>
   return <form className="fields" onSubmit={event => {
     event.preventDefault()
     const { connectionId, model, effort } = target
     const data: ProfileData = { name: name.trim(), connectionId, model, effort, instructions, mcpLaunch }
     if (skillIds.length || profile?.skillIds) data.skillIds = skillIds
     void run(async () => {
-      await api(path, profile ? 'PUT' : 'POST', data)
-      finish()
+      const result = await api<{ id?: string }>(path, profile ? 'PUT' : 'POST', data)
+      toast.success('Профиль сохранён')
+      done(profile?.id ?? result?.id)
     })
   }}>
-    <Button className="self-start" size="sm" variant="ghost" onClick={back}><ChevronLeft />Все профили</Button>
-    <label>Название профиля<input required value={name} onChange={e => rename(e.target.value)} /></label>
-    <TargetFields catalog={catalog} value={target} change={change} />
-    <label>Инструкции профиля<textarea rows={4} value={instructions} onChange={e => setInstructions(e.target.value)} /></label>
-    <SkillPicker ids={skillIds} change={selectSkills} />
-    {profile && JSON.stringify(profile.skillIds ?? []) !== JSON.stringify(skillIds) &&
-      <p className="text-xs text-muted">После смены навыков следующий запуск откроет новую сессию у провайдера с последним обменом сообщениями. История чата сохранится.</p>}
-    <label className="flex-row! items-center">
-      <input type="checkbox" checked={mcpLaunch} onChange={e => allow(e.target.checked)} />
-      Разрешить агентам запускать этот профиль через MCP
-    </label>
-    <div className="flex justify-between gap-2">
-      {profile && <Button variant="ghost" className="text-danger" disabled={busy} onClick={() => ask(true)}>
-        <Trash2 />Удалить
-      </Button>}
-      <Button className="ml-auto" type="submit" disabled={busy || !name.trim() || !settingsOf(catalog, target).valid}>
-        <Save />Сохранить
+    <div className="pref-heading">
+      <h2>{profile?.name || 'Новый профиль'}</h2>
+      {profile && <IconButton title="Удалить профиль" aria-label="Удалить" className="hover:text-danger" disabled={busy} onClick={() => ask(true)}>
+        <Trash2 />
+      </IconButton>}
+      <Button type="submit" disabled={busy || !name.trim() || !settingsOf(catalog, target).valid}>
+        <Check />Сохранить
       </Button>
     </div>
+    <label>Название профиля<input required value={name} placeholder="Например, Ревьюер" onChange={e => rename(e.target.value)} /></label>
+    <label className="flex-row! items-start gap-2.5! font-normal!">
+      <input type="checkbox" className="mt-1" checked={mcpLaunch} onChange={e => allow(e.target.checked)}
+        aria-label="Разрешить агентам запускать этот профиль через MCP" />
+      <span>Разрешить агентам запускать этот профиль через MCP
+        <small>{mcpLaunch ? 'Доступен для делегирования и внешнего ассистента.' : 'Только ручной выбор.'}</small>
+      </span>
+    </label>
+    <div className="pref-target"><TargetFields catalog={catalog} value={target} change={change} /></div>
+    <label>Инструкции профиля<textarea rows={5} value={instructions} onChange={e => setInstructions(e.target.value)} /></label>
+    <SkillPicker ids={skillIds} change={selectSkills} />
+    {profile && JSON.stringify(profile.skillIds ?? []) !== JSON.stringify(skillIds) &&
+      <small>После смены навыков следующий запуск откроет новую сессию у провайдера с последним обменом сообщениями. История чата сохранится.</small>}
+    {confirm && profile && <Modal title="Удалить профиль?" close={() => ask(false)}>
+      <p className="wrap-anywhere">«{profile.name}» исчезнет из списка профилей и станет недоступен для новых запусков через MCP.</p>
+      <p className="mt-2 text-[13px] text-muted">Текущие чаты и сообщения в очереди сохранят свои параметры.</p>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="ghost" onClick={() => ask(false)}>Отмена</Button>
+        <Button variant="destructive" disabled={busy} onClick={() => run(async () => {
+          await api(path, 'DELETE')
+          ask(false)
+          toast.success('Профиль удалён')
+          done()
+        })}><Trash2 />Удалить</Button>
+      </div>
+    </Modal>}
   </form>
 }
 
 const pages = {
+  runs: { title: 'Запуски', Icon: Zap },
+  instructions: { title: 'Общие инструкции', Icon: FileText },
   skills: { title: 'Навыки', Icon: Blocks },
   prompts: { title: 'Промпты', Icon: BookOpen },
-  voice: { title: 'Голос', Icon: Mic },
-  mcp: { title: 'Инструменты MCP', Icon: Wrench },
+  voice: { title: 'Голос', Icon: Headphones },
+  mcp: { title: 'Инструменты MCP', Icon: SlidersHorizontal },
 }
+type Page = keyof typeof pages | 'profiles'
+const profileIcons = [CodeXml, Waypoints, ScanSearch]
 
-export function Preferences({ catalog, refresh, close }: { catalog: Catalog; refresh: () => void; close: () => void }) {
-  const [editing, edit] = useState<Profile | 'new' | null>(null)
-  const [page, open] = useState<keyof typeof pages | null>(null)
-  const settings = useData<Settings>('settings')
-  if (page) return <Modal title={pages[page].title} close={close}>
-    <Button size="sm" className="mb-3" variant="ghost" onClick={() => open(null)}><ChevronLeft />Настройки</Button>
-    {page === 'mcp' ? <McpSettings /> : page === 'skills' ? <SkillLibrary /> : <InputSettings section={page} />}
-  </Modal>
-  return <Modal title={editing ? 'Профиль агента' : 'Настройки'} close={close}>
-    {editing ? <EditProfile catalog={catalog} profile={editing === 'new' ? undefined : editing}
-      back={() => edit(null)} refresh={refresh} /> : <>
-      <div className="mb-4 border-b pb-4">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <h2 className="font-semibold">Профили агентов</h2>
-          <Button size="sm" variant="outline" onClick={() => edit('new')}><Plus />Создать</Button>
+export function Preferences({ catalog, refresh, close, section, running }: {
+  catalog: Catalog; refresh: () => void; close: () => void; section?: string; running?: number
+}) {
+  const [id, select] = useState<string>()
+  const initial = section === 'presets' ? 'prompts' : section
+  const [page, open] = useState<Page>(initial && Object.hasOwn(pages, initial) ? initial as Page : 'profiles')
+  const profile = id === 'new' ? undefined : catalog.profiles.find(p => p.id === id) ?? catalog.profiles[0]
+  return <section className="preferences min-h-0 flex-1 overflow-y-auto bg-panel" aria-label="Настройки"
+    onKeyDown={event => {
+      if (event.key === 'Escape' && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) close()
+    }}>
+    <div className="pref-grid">
+      <nav className="pref-list" aria-label="Разделы настроек">
+        <div className="flex items-center">
+          <h3 className="grow font-semibold">Профили агентов</h3>
+          <Button size="icon" variant="ghost" title="Новый профиль" onClick={() => { select('new'); open('profiles') }}>
+            <Plus /><span className="sr-only">Создать</span>
+          </Button>
         </div>
-        {!catalog.profiles.length && <p className="text-muted">Новые чаты открываются без профиля.</p>}
-        {catalog.profiles.map(p => <button key={p.id} onClick={() => edit(p)}
-          className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-soft">
-          <UserRound /><span className="min-w-0 flex-1 truncate">{p.name}
-            <small className="block truncate text-muted">{settingsOf(catalog, asSelection(p)).label}</small>
-          </span><ChevronRight />
-        </button>)}
-      </div>
-      <nav className="mb-4 grid grid-cols-2 gap-1 border-b pb-4 max-[390px]:grid-cols-1" aria-label="Разделы настроек">
+        {catalog.profiles.map((p, index) => {
+          const Icon = profileIcons[index] ?? CodeXml
+          const provider = settingsOf(catalog, asSelection(p)).connection?.provider
+          return <button key={p.id} onClick={() => { select(p.id); open('profiles') }}
+            aria-current={page === 'profiles' && profile?.id === p.id ? 'page' : undefined}>
+            <Icon /><span>{p.name}<small>{provider ?? 'Подключение недоступно'}</small></span>
+          </button>
+        })}
+        <hr />
         {(Object.keys(pages) as (keyof typeof pages)[]).map(key => {
           const { Icon, title } = pages[key]
-          return <Button key={key} variant="ghost" className="justify-start px-2 text-nav" onClick={() => open(key)}>
+          return <button key={key} aria-current={key === page ? 'page' : undefined} onClick={() => open(key)}>
             <Icon />{title}
-          </Button>
+          </button>
         })}
       </nav>
-      {settings.data ? <Global initial={settings.data} /> : settings.error
-        ? <Retry error={settings.error} refresh={settings.refresh} /> : <Loading />}
-    </>}
-  </Modal>
+      <div className="pref-card">
+        {page === 'profiles' ? <EditProfile key={profile?.id ?? 'new'} catalog={catalog} profile={profile}
+          done={next => { select(next); refresh() }} /> :
+          page === 'runs' || page === 'instructions' ? <Global runs={page === 'runs'} running={running} /> :
+          page === 'mcp' ? <McpSettings /> : page === 'skills' ? <SkillLibrary /> : <InputSettings section={page} />}
+      </div>
+    </div>
+  </section>
 }

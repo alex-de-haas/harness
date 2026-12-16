@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Bot, ChevronDown, Settings2, UserRound } from 'lucide-react'
+import { ChevronDown, Settings2 } from 'lucide-react'
 import { asSelection, manual, settingsOf } from './model'
 import type { Catalog, ContextMode, Selection } from './model'
-import { Button, Modal } from './ui'
+import { Button, Modal, ProviderIcon } from './ui'
 
 type Props = {
   catalog: Catalog
@@ -41,57 +41,84 @@ export function TargetFields({ catalog, value, change }: Props) {
     </label>
     {!!model?.efforts.length && <label>Уровень рассуждения
       <select value={value.effort ?? ''} onChange={event => change({ ...value, effort: event.target.value, profileId: null })}>
-        {model.efforts.map(e => <option key={e} value={e}>{e}</option>)}
+        {model.efforts.map(e => <option key={e} value={e}>{localized(e)}</option>)}
       </select>
     </label>}
   </>
 }
 
-export function Picker({ catalog, value, change, openSettings, disabled }: Props & { openSettings: () => void; disabled: boolean }) {
+const efforts = new Map([
+  ['minimal', 'Минимальное'], ['low', 'Низкое'], ['medium', 'Среднее'], ['high', 'Высокое'], ['xhigh', 'Очень высокое'],
+])
+
+function localized(value: string) { return efforts.get(value) ?? value }
+
+export function Picker({ catalog, value, change, openSettings, disabled, existing, waiting }: Props & {
+  openSettings: () => void; disabled: boolean; existing: boolean; waiting: boolean
+}) {
   const [dialog, setDialog] = useState<'profile' | 'model' | null>(null)
   const [manualChoice, edit] = useState<Selection>(value)
-  const { label, profile } = settingsOf(catalog, value)
+  const [profileId, choose] = useState<string | null>(null)
+  const { label, profile, connection, model } = settingsOf(catalog, value)
+  const chosen = catalog.profiles.find(p => p.id === profileId)
+  const target = chosen ? asSelection(chosen) : manualChoice
+  const preview = settingsOf(catalog, target)
+  const open = (kind: 'profile' | 'model') => {
+    edit({ ...value, profileId: null })
+    choose(kind === 'profile' ? profile?.id ?? null : null)
+    setDialog(kind)
+  }
   const close = () => setDialog(null)
-  const select = (selection: Selection) => { change(selection); close() }
   const profileName = profile?.name ?? (value.profileId ? 'Профиль недоступен' : 'Без профиля')
+  const display = [connection?.provider, model?.name || value.model].filter(Boolean).join(' · ')
   return <>
-    <Button className="profile-picker min-w-0 shrink text-ink" size="sm" variant="ghost" disabled={disabled}
-      title={profileName} onClick={() => setDialog('profile')}>
-      <UserRound /><span className="truncate">{profileName}</span><ChevronDown className="size-3" />
+    <Button className="profile-picker" size="sm" variant="ghost" disabled={disabled} aria-haspopup="dialog"
+      title={waiting ? 'Выбрать исполнителя для следующего сообщения' : 'Сменить исполнителя'} onClick={() => open('profile')}>
+      <ProviderIcon appId={connection?.appId} className="size-[17px]" />
+      <span className="truncate">{profileName}</span><ChevronDown />
     </Button>
-    <Button className="min-w-0 shrink" variant="ghost" size="sm" title={label || 'Выбрать модель'}
-      disabled={disabled} onClick={() => { edit({ ...value, profileId: null }); setDialog('model') }}>
-      <Bot /><span className="truncate">{label || 'Выбрать модель'}</span><ChevronDown className="size-3" />
+    <Button className="model-picker" variant="ghost" size="sm" title={label || 'Выбрать модель'}
+      aria-label={label || 'Выбрать модель'} aria-haspopup="dialog" disabled={disabled} onClick={() => open('model')}>
+      <span className="truncate">{display || 'Выбрать модель'}</span>
+      {value.effort && <span className="effort truncate">· {localized(value.effort)}</span>}
+      <ChevronDown />
     </Button>
-    {dialog === 'profile' && <Modal title="Профиль агента" close={close}>
-      <div className="flex flex-col gap-1">
-        <Button className="justify-start" variant="ghost" onClick={() => select({ ...value, profileId: null })}>
-          <UserRound />Без профиля
-        </Button>
-        {catalog.profiles.map(p => <button key={p.id} className="rounded-lg px-4 py-2 text-left hover:bg-soft"
-          onClick={() => select(asSelection(p))}>
-          <strong>{p.name}</strong><div className="text-sm text-muted">{settingsOf(catalog, asSelection(p)).label}</div>
-        </button>)}
-        <hr className="my-2" />
-        <Button variant="ghost" className="justify-start" onClick={() => { close(); openSettings() }}>
-          <Settings2 />Настроить профили
-        </Button>
-      </div>
-    </Modal>}
-    {dialog === 'model' && <Modal title="Выбор модели" close={close}>
-      <form className="fields" onSubmit={event => { event.preventDefault(); select(manualChoice) }}>
-        {profile && <p className="text-muted">После применения ручных настроек профиль отключится.</p>}
-        <TargetFields catalog={catalog} value={manualChoice} change={edit} />
-        <Button type="submit" className="self-end" disabled={!settingsOf(catalog, manualChoice).valid}>Применить</Button>
+    {dialog && <Modal title={dialog === 'model' ? 'Выбор модели' : existing ? 'Сменить исполнителя' : 'Исполнитель'} close={close}>
+      <form className="fields" onSubmit={event => { event.preventDefault(); if (preview.valid) { change(target); close() } }}>
+        {dialog === 'profile' ? <>
+          {existing && <p className="text-muted">{waiting
+            ? 'Смена исполнителя произойдёт, когда очередь дойдёт до следующего сообщения.'
+            : 'У нового исполнителя начнётся отдельная сессия. История чата сохранится.'}</p>}
+          <label>Профиль
+            <select value={profileId ?? ''} onChange={event => choose(event.target.value || null)}>
+              <option value="">Без профиля</option>
+              {catalog.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        </> : profile && <p className="text-muted">После применения ручных настроек профиль отключится.</p>}
+        {chosen ? <div className="flex items-center gap-2 rounded-lg border bg-panel p-3">
+          <ProviderIcon appId={preview.connection?.appId} className="size-7" />
+          <span className="min-w-0 wrap-anywhere">
+            {[preview.connection?.provider, preview.connection?.name, preview.model?.name || target.model,
+              target.effort && localized(target.effort)].filter(Boolean).join(' · ')}
+            {!preview.valid && <span className="block text-danger">{preview.connection?.reason || 'Подключение или модель недоступны.'}</span>}
+          </span>
+        </div> : <div className="target-fields"><TargetFields catalog={catalog} value={manualChoice} change={edit} /></div>}
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-4">
+          {dialog === 'profile' && <Button variant="ghost" size="sm" className="mr-auto" onClick={() => { close(); openSettings() }}>
+            <Settings2 />Настроить профили
+          </Button>}
+          <Button type="submit" disabled={!preview.valid}>Применить</Button>
+        </div>
       </form>
     </Modal>}
   </>
 }
 
 export function Transfer({ mode, change, fresh }: { mode: ContextMode; change: (mode: ContextMode) => void; fresh?: boolean }) {
-  return <label className="flex flex-wrap items-center gap-2 px-1 pb-2 text-xs text-muted">
+  return <label className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-1 text-xs font-medium">
     {fresh ? 'Новый контекст' : 'Новый исполнитель'}
-    <select className="w-auto py-1 text-xs" value={mode} onChange={e => change(e.target.value as ContextMode)}>
+    <select className="w-auto max-w-full py-1 text-xs" value={mode} onChange={e => change(e.target.value as ContextMode)}>
       <option value="none">Без контекста</option>
       <option value="last">Последний ответ</option>
       <option value="all">Вся история</option>

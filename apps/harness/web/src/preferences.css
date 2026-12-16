@@ -1,3 +1,136 @@
-.modal:has(.preferences-wide) {
-  width: min(94vw, 710px);
+.preferences { container: preferences / inline-size; }
+.pref-grid {
+  display: grid;
+  grid-template-columns: 215px minmax(0, 700px);
+  gap: 30px;
+  max-width: 1156px;
+  margin: 0 auto;
+  padding: 28px 28px 55px;
+}
+.pref-list { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.pref-list > div { padding-left: 12px; margin-bottom: 4px; }
+.pref-list hr { margin-block: 3px; }
+.pref-list > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--color-nav);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.pref-list > button:hover { background: var(--color-soft); color: var(--color-ink); }
+.pref-list > button[aria-current] { background: var(--color-selected); color: var(--color-ink); }
+.pref-list > button[aria-current] svg { color: var(--color-active); }
+.pref-list > button svg { width: 18px; height: 18px; }
+.pref-grid small { display: block; font-size: 13px; font-weight: 400; line-height: 19px; color: var(--color-muted); }
+.pref-card {
+  container: pref-card / inline-size;
+  background: var(--color-paper);
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  min-width: 0;
+  padding: 24px;
+}
+.pref-card h2 { font-size: 21px; line-height: 29px; letter-spacing: -.4px; font-weight: 600; overflow-wrap: anywhere; }
+.pref-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pref-heading > h2 { flex: 1 1 110px; }
+.pref-card .fields { gap: 21px; }
+.pref-card label { line-height: 21px; }
+.pref-card :is(input:not([type="checkbox"]), select, textarea) {
+  background-color: var(--color-panel);
+  border-color: color-mix(in srgb, var(--color-line) 75%, var(--color-muted));
+  line-height: 21px;
+}
+.pref-card :is(input:not([type="checkbox"]), select, textarea):focus-visible {
+  outline: 1px solid var(--color-active);
+  outline-offset: 0;
+}
+.pref-card select { text-overflow: ellipsis; }
+.pref-target { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
+.pref-target > p, .pref-target > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+.mcp-default label { display: grid; grid-template-columns: 1fr 165px; align-items: center; gap: 24px; font-weight: 500; }
+.mcp-editor select { background-color: var(--color-paper); }
+.mcp-status { display: flex; justify-content: space-between; gap: 4px; font-variant-numeric: tabular-nums; }
+.mcp-status button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  padding: 5px 10px;
+  min-height: 33px;
+  font-size: 13px;
+  color: var(--color-nav);
+}
+.mcp-status button:hover { background: var(--color-soft); }
+.mcp-status [aria-pressed=true] { background: var(--color-selected); color: var(--color-ink); font-weight: 500; }
+.mcp-tree > section { padding-block: 3px; }
+.mcp-folder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+  padding: 8px;
+  border-radius: 6px;
+  font-weight: 500;
+}
+.mcp-editor :is(button, input, select) { scroll-margin-top: 96px; }
+.mcp-tally { margin-left: auto; display: grid; grid-template-columns: repeat(3,44px); gap: 10px; font: 400 13px/19px var(--font-sans); font-variant-numeric: tabular-nums; }
+.mcp-tally > span { display: flex; align-items: center; gap: 5px; }
+.mcp-tally svg, .mcp-status svg { width: 15px; height: 15px; }
+.mcp-section { margin-left: 18px; }
+.mcp-section .mcp-folder { min-height: 37px; font-weight: 400; color: var(--color-nav); }
+.mcp-section .mcp-app { display: none; }
+.mcp-tool { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 5px 6px 5px 32px; font-size: 12px; }
+.mcp-tool select { width: 147px; padding: 4px 10px; font-size: 13px; min-height: 32px; }
+
+@container preferences (max-width: 940px) {
+  .pref-grid { padding: 22px; grid-template-columns: 180px minmax(0,1fr); gap: 18px; }
+}
+@container preferences (max-width: 720px) {
+  .pref-grid { padding: 16px; display: flex; flex-direction: column; }
+  .pref-list { flex-flow: row wrap; gap: 3px; align-items: center; }
+  .pref-list > div { margin: 0; padding: 0; }
+  .pref-list > button { padding: 9px; min-height: 36px; font-size: 13px; max-width: 100%; }
+  .pref-list > button svg, .pref-list h3, .pref-list hr, .pref-list small { display: none; }
+  .pref-card { padding: 16px; }
+}
+@container preferences (max-width: 400px) {
+  .pref-grid { padding: 12px; }
+}
+@container pref-card (max-width: 555px) {
+  .pref-card .fields { gap: 17px; }
+  .pref-heading { gap: 5px; }
+  .pref-heading h2 { font-size: 18px; line-height: 23px; }
+  .pref-heading > button:not([title]) { padding-inline: 10px; font-size: 13px; }
+  .mcp-status { display: grid; grid-template-columns: 1fr 1fr; }
+  .mcp-status button { padding: 5px 7px; }
+  .mcp-section { margin-left: 7px; }
+  .mcp-tally { grid-template-columns: repeat(3,38px); gap: 5px; }
+  .mcp-tally > span { gap: 3px; }
+  .mcp-folder { gap: 6px; padding-inline: 3px; }
+  .mcp-tool { padding: 7px 3px 7px 23px; }
+}
+@container pref-card (max-width: 455px) {
+  .pref-target, .mcp-default label, .mcp-tool { grid-template-columns: minmax(0, 1fr); }
+  .mcp-default label { gap: 8px; }
+  .mcp-tool select { width: 100%; min-height: 36px; }
+  .mcp-tool + .mcp-tool { border-top: 1px solid var(--color-line); }
+  .mcp-status button { font-size: 12px; min-height: 35px; gap: 4px; }
+  .mcp-folder { font-size: 13px; }
+  .mcp-editor .pref-heading > div { flex-basis: 110px; }
+}
+@container pref-card (max-width: 328px) {
+  .pref-heading h2 { font-size: 16px; }
+  .pref-heading > button:not([title]) { padding-inline: 7px; font-size: 12px; }
+  .pref-heading button[type="submit"] svg, .mcp-editor .pref-heading button:not([title]) svg, .mcp-app { display: none; }
+  .mcp-tally { grid-template-columns: repeat(3, 37px); gap: 3px; font-size: 12px; }
+  .mcp-tally svg, .mcp-status svg { width: 13px; height: 13px; }
+  .mcp-status button { padding-inline: 3px; }
+  .mcp-section { margin-left: 1px; }
 }

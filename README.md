@@ -11,6 +11,10 @@ This repository contains the new application. The Rust client for the platform i
 - Resume a native session for the same selection. Changing the selection schedules a new native session in the same chat with an explicit choice of how much prior text to carry over.
 - Keep a durable queue, cancel a waiting message, request a stop and wait for confirmation. A per-user limit and a separate provider capacity check govern admission.
 - Review chat history, tool summaries and in-run approval or question requests. The compact panel at `/assistant#draft=...` opens a draft for manual submission.
+- Open the attention inbox to answer active requests across chats. Draft answers follow the exact request and revision between the inbox and the chat until you reload or sign out.
+- Use Ctrl+K or Cmd+K to search chat and workspace titles and visible prompts and replies. Message search returns one match per chat, up to 50 chats. Opening an older result or pin reveals the earlier turns.
+- Drag either sidebar, use its keyboard arrows or double-click the divider to reset it. Workspace details and pinned messages share one inspector. Small windows use drawers.
+- Start an analysis from session diagnostics to prepare a separate, editable draft with the selected profile. The summary includes aggregate usage and tool counts. Arguments and results stay in diagnostics.
 - View native agent outputs in the chat. The Codex provider can return generated images when supported by the selected connection and model. This needs Core 0.195.0 or later and Codex Provider 0.16.0 or later.
 
 - Use the plus menu to attach files, include installed app metadata (`@`) and insert saved prompts (`!`). Paste screenshots directly into the composer. The app keeps files in its own SQLite database. Each file can be up to 25 MiB. A message accepts up to 20 files, subject to provider limits. Unsent uploads expire after 24 hours and have a combined 128 MiB limit per user. Deleting the chat removes its local attachments. Provider-owned history follows the provider's retention policy.

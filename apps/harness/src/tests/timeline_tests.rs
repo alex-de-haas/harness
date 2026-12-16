@@ -99,17 +99,25 @@ async fn keeps_first_event_order_across_snapshots_replay_and_reconnect() {
                 old["timeline"][format!("tool:\"{i}\"")] = json!(i + 1);
             }
         }
+        next["observedAt"] = json!("2026-03-20T09:00:00Z");
         recovery::restore(&agent, job, &old, &mut next)
             .await
             .unwrap();
+        if old.is_null() {
+            assert_eq!(next["firstObservedAt"], next["observedAt"]);
+        } else {
+            assert!(next["firstObservedAt"].is_null());
+        }
         let mut messages = vec![];
         api::transcript(&mut messages, job, &next);
         check(&messages);
         let mut again = blocks(job);
+        again["observedAt"] = json!("2026-03-20T11:15:00Z");
         recovery::restore(&agent, job, &next, &mut again)
             .await
             .unwrap();
         assert_eq!(again["timeline"], next["timeline"]);
+        assert_eq!(again["firstObservedAt"], next["firstObservedAt"]);
     }
     f.app.db.close().await;
 }

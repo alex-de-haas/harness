@@ -57,7 +57,9 @@ export function AreaMenu({ area, controls, panel = false }: { area: Workspace; c
       <IconButton title={'Действия · ' + area.title} size="xs"><Ellipsis /></IconButton>
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal>
-      <DropdownMenu.Content className="menu" align="end">{areaItems(DropdownMenu.Item, area, controls, panel)}</DropdownMenu.Content>
+      <DropdownMenu.Content className="menu" align="end" sideOffset={4} collisionPadding={8}>
+        {areaItems(DropdownMenu.Item, area, controls, panel)}
+      </DropdownMenu.Content>
     </DropdownMenu.Portal>
   </DropdownMenu.Root>
 }
@@ -114,18 +116,20 @@ function DeleteArea({ area, chats, close, done }: {
   return <Modal title="Удалить рабочую область?" close={() => { if (!busy) close() }}>
     {error ? <Retry error={error} refresh={refresh} /> : !plan ? <Loading /> : <div className="fields wrap-anywhere">
       <p>Область «{area.title}» и её данные будут удалены без возможности восстановления.</p>
-      {!!chats.length && <p><b>Чаты и вложения ({chats.length})</b><br />{chats.map(c => c.title).join(', ')}.
-        {!!running.length && ' Работа агентов будет остановлена.'}</p>}
-      {!!plan.resources?.length && <p><b>Окружения</b><br />{plan.resources.map(r => r.name).join(', ')}</p>}
-      {!!plan.trees?.length && <div><b>Рабочие деревья и локальные ветки</b>
-        {plan.trees.map(tree => <p key={tree.id}>{repositoryName(tree.repository)} · {tree.branch}
-          <span className="text-muted"> · Изменено файлов {tree.changedFiles.length + tree.untrackedFiles.length}
-            {' · '}Невлитых коммитов {tree.unmergedCommits}</span></p>)}
-      </div>}
-      {!!plan.returnTargets?.length && <div><b>Вернутся к другой версии</b>
-        {plan.returnTargets.map(target => typeof target === 'string' ? <p key={target}>{target}</p>
-          : <p key={target.key}>{target.name ? target.name + ' → ' + target.replacement : target.key}</p>)}
-      </div>}
+      <div className="workspace-delete">
+        {!!chats.length && <div><b>Чаты и вложения ({chats.length})</b><br />{chats.map(c => c.title).join(', ')}.
+          {!!running.length && ' Работа агентов будет остановлена.'}</div>}
+        {!!plan.resources?.length && <div><b>Окружения</b><br />{plan.resources.map(r => r.name).join(', ')}</div>}
+        {!!plan.trees?.length && <div><b>Рабочие деревья и локальные ветки</b>
+          {plan.trees.map(tree => <p key={tree.id}>{repositoryName(tree.repository)} · {tree.branch}
+            <span className="text-muted"> · Изменено файлов {tree.changedFiles.length + tree.untrackedFiles.length}
+              {' · '}Невлитых коммитов {tree.unmergedCommits}</span></p>)}
+        </div>}
+        {!!plan.returnTargets?.length && <div><b>Вернутся к другой версии</b>
+          {plan.returnTargets.map(target => typeof target === 'string' ? <p key={target}>{target}</p>
+            : <p key={target.key}>{target.name ? target.name + ' → ' + target.replacement : target.key}</p>)}
+        </div>}
+      </div>
       {[...(plan.warnings ?? []), ...(plan.blockers ?? [])].map(message =>
         <p key={message} className="text-caution">{message}</p>)}
       <p className="text-muted">Удалённые ветки на GitHub и pull requests сохранятся.</p>

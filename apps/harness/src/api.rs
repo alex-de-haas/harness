@@ -8,8 +8,11 @@ use axum::{
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
+mod navigation;
+
 pub fn routes(app: App) -> Router<App> {
     Router::new()
+        .merge(navigation::routes())
         .merge(areas::routes())
         .merge(pulls::routes())
         .merge(inputs::routes())
@@ -204,7 +207,7 @@ const SUMMARY:&str="SELECT c.*,
     (SELECT j.selection FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active_selection,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state='queued') AS queued,
-    (SELECT COALESCE(SUM(pending),0) FROM jobs j WHERE j.chat=c.id) AS attention
+    (SELECT COALESCE(SUM(pending),0) FROM jobs j WHERE j.chat=c.id AND j.state='running') AS attention
     FROM chats c WHERE owner=?";
 fn summary(row: &SqliteRow) -> Result<Value> {
     let mut chat = read_json(
@@ -264,7 +267,7 @@ pub(crate) fn message(job: &str, s: &Value, m: &Value) -> Option<Value> {
     let text = answer::message_text(s, m)?;
     Some(
         json!({"id":format!("{job}:message:{}",m["id"]),"role":m["role"],"text":text,
-        "streaming":m["state"]=="streaming" && s["stopConfirmed"]!=true,"failed":m["state"]=="interrupted"}),
+        "createdAt":m["createdAt"],"streaming":m["state"]=="streaming" && s["stopConfirmed"]!=true,"failed":m["state"]=="interrupted"}),
     )
 }
 pub(super) fn transcript(messages: &mut Vec<Value>, job: &str, s: &Value) {
@@ -314,9 +317,11 @@ async fn history(
     let mut recovery_info = Value::Null;
     let mut live = Value::Null;
     let mut backfill = None;
+    let mut authors = serde_json::Map::new();
     let mut files = outputs::history(&mut tx, &id).await?;
     let rows = sqlx::query(
-        "SELECT id,selection,text,state,reason,snapshot,binding IS NOT NULL AS bound FROM jobs WHERE chat=? ORDER BY seq",
+        "SELECT id,selection,text,state,reason,snapshot,binding IS NOT NULL AS bound,
+        json_extract(binding,'$.provider.appId') AS provider FROM jobs WHERE chat=? ORDER BY seq",
     )
     .bind(&id)
     .fetch_all(&mut *tx)
@@ -337,12 +342,23 @@ async fn history(
         if active && (!chat["error"].is_null() || state == "stopping") {
             recovery_info = json!({"job":job,"interrupted":false,"stopping":state=="stopping"});
         }
+        let selected = read_json(j.get("selection"))?;
+        authors.insert(
+            job.into(),
+            json!({
+                "connectionId": selected["connectionId"], "profileId":selected["profileId"],
+                "appId":j.get::<Option<&str>,_>("provider")
+            }),
+        );
         messages.push(json!({"id":job,"role":"user","text":text,"failed":state=="failed"}));
         if let Some(items) = files.remove(job) {
             messages.extend(items);
         }
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
+            if let Some(observed) = snapshot["firstObservedAt"].as_str() {
+                authors.get_mut(job).unwrap()["firstObservedAt"] = json!(observed);
+            }
             if state == "running"
                 && !recovery::uncertain(&snapshot)
                 && snapshot["lastSequence"].is_string()
@@ -359,18 +375,14 @@ async fn history(
             if active && recovery::uncertain(&snapshot) {
                 recovery_info = json!({"job":job,"interrupted":true,"stopping":state=="stopping"});
             } else if state == "running" {
-                for d in entries(&snapshot, "pending").filter(|d| d.is_object()) {
-                    let mut decision = d.clone();
-                    decision["runId"] = json!(job);
-                    decision["generation"] = snapshot["generation"].clone();
-                    pending.push(decision);
-                }
+                pending.extend(navigation::decisions(job, &snapshot));
             }
         }
     }
     inputs::append_files(&mut tx, &id, &mut messages).await?;
     let mut result = json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending});
     result["metrics"] = metrics;
+    result["authors"] = Value::Object(authors);
     result["recovery"] = recovery_info;
     result["live"] = live;
     links::history(&mut tx, &a.user, &id, &mut result).await?;
@@ -724,6 +736,9 @@ async fn respond(
     .fetch_one(&app.db)
     .await?;
     let snapshot = read_json(row.get("snapshot"))?;
+    if recovery::uncertain(&snapshot) {
+        return Err(conflict("Сначала проверьте состояние запуска."));
+    }
     if body["runId"] != row.get::<&str, _>("id")
         || !body["generation"].is_string()
         || body["generation"] != snapshot["generation"]

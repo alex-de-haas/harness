@@ -1,9 +1,9 @@
-import type { ComponentProps, ReactNode } from 'react'
+import { createContext, useContext, useState, type ComponentProps, type ReactNode } from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 import { Dialog } from 'radix-ui'
-import { LoaderCircle, PanelsTopLeft, RotateCw, X } from 'lucide-react'
+import { Bot, LoaderCircle, RotateCw, X } from 'lucide-react'
 
 export const cn = (...args: ClassValue[]) => twMerge(clsx(args))
 
@@ -12,7 +12,7 @@ const badgeVariants = cva(
   'relative inline-flex shrink-0 items-center justify-center w-fit border border-transparent font-medium whitespace-nowrap rounded-md px-1.5 text-xs h-5 min-w-5 gap-1',
   { variants: { variant: {
     secondary: 'bg-soft text-muted',
-    warning: 'text-caution bg-caution/10',
+    warning: 'text-caution bg-amber-400/15',
     success: 'text-active bg-active/10',
     destructive: 'text-danger bg-danger/10',
   } }, defaultVariants: { variant: 'secondary' } },
@@ -33,7 +33,7 @@ const buttonVariants = cva(
         ghost: 'text-muted hover:bg-soft hover:text-ink',
       },
       size: {
-        normal: 'h-9 px-4', sm: 'h-8 px-2 gap-1.5 text-[13px]', icon: 'size-8', xs: 'size-7',
+        normal: 'h-9 px-3', sm: 'min-h-[30px] px-[9px] gap-1.5 text-[13px]', icon: 'size-[30px]', xs: 'size-7',
       },
     },
     defaultVariants: { variant: 'primary', size: 'normal' },
@@ -50,9 +50,33 @@ export function IconButton({ title, ...props }: ButtonProps & { title: string })
   return <Button variant="ghost" size="icon" title={title} aria-label={title} {...props} />
 }
 
-export function Logo() {
-  return <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-slate-900 text-lime-400">
-    <PanelsTopLeft className="size-5" />
+export function Logo({ className }: { className?: string }) {
+  return <img alt="" className={cn('size-8 shrink-0 rounded-lg ring-1 ring-line', className)} src="/harness.svg" />
+}
+
+export type Appearance = { apps: Record<string, { name?: string; icon?: string }>; origin: string }
+export const Directory = createContext<Appearance | undefined>(undefined)
+
+// An installed application may declare an external icon. Only load versioned
+// Core-hosted assets, with no referrer and no Harness token.
+export function iconSource(directory?: Appearance, id?: string) {
+  if (!id || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id)) return
+  const path = directory?.apps?.[id]?.icon
+  if (!directory || !path?.startsWith('/api/apps/' + id + '/assets/')) return
+  try {
+    const url = new URL(path, directory.origin)
+    if (/^https?:$/.test(url.protocol) && url.origin === new URL(directory.origin).origin &&
+      url.pathname.startsWith('/api/apps/' + id + '/assets/')) return url.href
+  } catch { /* Missing or unusable assets use the built-in icon. */ }
+}
+
+export function ProviderIcon({ appId, className }: { appId?: string; className?: string }) {
+  const src = iconSource(useContext(Directory), appId)
+  const [failed, fail] = useState('')
+  return <span className={cn('grid size-[26px] shrink-0 place-items-center overflow-hidden rounded-[7px] ring-1 ring-line',
+    src && failed !== src ? 'bg-white' : 'bg-paper text-muted', className)}>
+    {src && failed !== src ? <img alt="" src={src} referrerPolicy="no-referrer" loading="lazy"
+      className="size-full object-contain" onError={() => fail(src)} /> : <Bot className="size-[64%]" />}
   </span>
 }
 

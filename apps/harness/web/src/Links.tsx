@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { ArrowLeft, Copy, CornerDownRight, MessagesSquare, Pin, PinOff, Reply, X } from 'lucide-react'
-import { Dialog } from 'radix-ui'
 import { toast } from 'sonner'
 import { api, requestId } from './api'
 import { useAction } from './data'
@@ -22,7 +21,7 @@ export function RelatedChats({ history, select }: { history: History; select: Na
     {link.parent ? <ArrowLeft /> : <CornerDownRight />}
     <span className="truncate">{link.kind === 'consult' ? 'Консультация' : 'Делегирование'} · {link.title}</span>
   </button>
-  return <div className="space-y-2 text-sm text-active">
+  return <div className="space-y-2 text-[13px] font-medium text-link">
     {parent && item(parent)}
     {children.length <= 2 ? children.map(item) : <details>
       <summary>Связанные чаты · {children.length}</summary>
@@ -44,50 +43,36 @@ function PinAction({ message, chat, refresh }: { message: Message; chat: Chat; r
     })}>{pin ? <Pin /> : <PinOff />}</IconButton>
 }
 
-export function Pins({ history, refresh }: { history?: History; refresh: () => void }) {
-  const [open, show] = useState(false)
-  if (!history) return null
-  const pins = history.messages.filter(message => message.pinned)
-  const title = 'Закреплённые сообщения · ' + pins.length
-  function jump(message: Message) {
-    show(false)
-    requestAnimationFrame(() => {
-      const row = document.getElementById(messageAnchor(message.id))
-      if (!row) return
-      row.scrollIntoView({ block: 'center' })
-      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        row.animate([{ backgroundColor: 'var(--color-selected)' }, { backgroundColor: 'transparent' }], 1500)
-      }
-    })
+export function revealMessage(id: string) {
+  const row = document.getElementById(messageAnchor(id))
+  if (!row) return
+  row.scrollIntoView({ block: 'center' })
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    row.animate([{ backgroundColor: 'var(--color-selected)' }, { backgroundColor: 'transparent' }], 1500)
   }
-  return <>
-    <Button title={title} aria-label={title} variant="ghost" size="sm" className="px-1" onClick={() => show(true)}>
-      <Pin />{pins.length || null}
-    </Button>
-    {open && <Dialog.Root open onOpenChange={show}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-slate-950/30" />
-        <Dialog.Content className="fixed inset-y-0 right-0 z-40 flex w-96 max-w-[96vw] flex-col border-l bg-panel shadow-xl"
-          aria-describedby={undefined}>
-          <header className="flex items-center justify-between border-b bg-paper px-4 py-2.5">
-            <Dialog.Title className="font-semibold">{title}</Dialog.Title>
-            <IconButton title="Закрыть" onClick={() => show(false)}><X /></IconButton>
-          </header>
-          <div className="divide-y overflow-y-auto px-4">
-            {!pins.length && <p className="my-4 text-muted">Закрепите сообщение значком булавки под ним.</p>}
-            {pins.map(message => <div key={message.id} className="flex items-start gap-2 py-3">
-              <button onClick={() => jump(message)} title="Перейти к сообщению"
-                className="min-w-0 flex-1 text-left hover:text-active">
-                <strong className="mb-1 block text-xs text-muted">{message.role === 'user' ? 'Вы' : 'Агент'}</strong>
-                <span className="line-clamp-5 whitespace-pre-wrap wrap-anywhere">{message.text}</span>
-              </button>
-              <PinAction {...{ message, chat: history.chat, refresh }} />
-            </div>)}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>}
-  </>
+}
+
+export function Pins({ history, refresh, overlay, close, jump }: {
+  history: History; refresh: () => void; overlay: boolean; close: () => void; jump: (id: string) => void
+}) {
+  const pins = history.messages.filter(message => message.pinned)
+  return <section className="flex h-full flex-col bg-panel">
+    <header className="flex min-h-[50px] items-center gap-2 border-b bg-paper px-5">
+      <strong className="flex-1 text-[15px]">Закреплено · {pins.length}</strong>
+      {overlay && <IconButton title="Закрыть" onClick={close}><X /></IconButton>}
+    </header>
+    <div className="divide-y overflow-y-auto px-5">
+      {!pins.length && <p className="my-4 text-muted">Закрепите сообщение значком булавки под ним.</p>}
+      {pins.map(message => <div key={message.id} className="flex items-start gap-2 py-4">
+        <button onClick={() => { if (overlay) close(); jump(message.id) }} title="Перейти к сообщению"
+          className="min-w-0 flex-1 text-left hover:text-active">
+          <strong className="mb-1 block text-xs text-muted">{message.role === 'user' ? 'Вы' : 'Агент'}</strong>
+          <span className="line-clamp-5 whitespace-pre-wrap wrap-anywhere">{message.text}</span>
+        </button>
+        <PinAction {...{ message, chat: history.chat, refresh }} />
+      </div>)}
+    </div>
+  </section>
 }
 
 type MessageProps = { message: Message; chat: Chat; catalog: Catalog; select: Navigate; refresh: () => void }
@@ -99,7 +84,7 @@ export function MessageActions(props: MessageProps) {
   const { run } = useAction()
   if (!mine && message.role !== 'assistant') return null
   const canQuote = !!message.text.trim() && message.text !== message.files?.map(f => '📎 ' + f.name).join('\n')
-  return <div className={cn('mt-1 flex flex-wrap items-center gap-1', mine && 'justify-end')}>
+  return <div className={cn('flex flex-wrap items-center gap-1', mine ? 'mine-actions shrink-0 justify-end' : 'mt-3')}>
     {!mine && <IconButton title="Копировать ответ" size="xs" onClick={() => run(async () => {
       await navigator.clipboard.writeText(message.text)
       toast.success('Ответ скопирован')

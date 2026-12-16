@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Check, Plus, Trash2 } from 'lucide-react'
+import { Check, Plus, RotateCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './api'
 import { useAction, useData } from './data'
@@ -31,7 +31,12 @@ function VoiceForm() {
       refresh()
     })
   }}>
-    <p className="text-sm text-muted">Выберите подключения, которым можно отправлять запись микрофона и текст ответа. Запись начинается только при нажатии на микрофон.</p>
+    <div className="pref-heading">
+      <h2>Голос</h2>
+      <IconButton title="Обновить список" onClick={refresh} disabled={busy}><RotateCw /></IconButton>
+      <Button type="submit" disabled={busy || !Object.keys(values).length}><Check />Сохранить</Button>
+    </div>
+    <p className="text-muted">Выбранные подключения для диктовки и озвучивания ответов используются во всех чатах. Запись начинается только при нажатии на микрофон.</p>
     {(Object.keys(voices) as VoiceKind[]).map(kind => {
       const row = data[kind]
       const value = kind in values ? values[kind] : row.chosen
@@ -46,10 +51,6 @@ function VoiceForm() {
         </span>}
       </label>
     })}
-    <div className="flex items-center justify-between gap-2">
-      <Button variant="ghost" onClick={refresh} disabled={busy}>Обновить список</Button>
-      <Button type="submit" disabled={busy || !Object.keys(values).length}><Check />Сохранить</Button>
-    </div>
   </form>
 }
 
@@ -73,7 +74,11 @@ function PromptForm() {
       refresh()
     })
   }}>
-    <p className="text-sm text-muted">Введите <kbd>!</kbd> в чате и выберите промпт. Перед отправкой его можно отредактировать.</p>
+    <div className="pref-heading">
+      <h2>Промпты</h2>
+      <Button type="submit" disabled={busy || !changes || duplicate || items.some(p => !p.name.trim() || !p.text.trim())}><Check />Сохранить</Button>
+    </div>
+    <p className="text-muted">Введите <kbd className="rounded border bg-panel px-1.5">!</kbd> в чате и выберите промпт. Перед отправкой его можно отредактировать.</p>
     {items.map((item, index) => <fieldset disabled={busy} key={index} className="min-w-0 space-y-2 border-b pb-3">
       <div className="flex items-center gap-2">
         <input aria-label="Название промпта" placeholder="Например, Ревью" value={item.name} required maxLength={80}
@@ -84,9 +89,7 @@ function PromptForm() {
         onChange={e => change(index, { text: e.target.value })} />
     </fieldset>)}
     {duplicate && <p className="text-sm text-danger">Названия промптов должны различаться.</p>}
-    <div className="flex flex-wrap items-center justify-between gap-1">
-      <Button variant="ghost" disabled={busy || items.length >= 100} onClick={() => edit([...items, { name: '', text: '' }])}><Plus />Добавить промпт</Button>
-      <Button type="submit" disabled={busy || !changes || duplicate || items.some(p => !p.name.trim() || !p.text.trim())}><Check />Сохранить</Button>
-    </div>
+    <Button variant="outline" className="self-start" disabled={busy || items.length >= 100}
+      onClick={() => edit([...items, { name: '', text: '' }])}><Plus />Добавить промпт</Button>
   </form>
 }

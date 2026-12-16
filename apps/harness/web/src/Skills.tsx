@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { BookOpen, ChevronDown, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './api'
 import { useAction, useData } from './data'
@@ -29,10 +29,10 @@ function filter(skills: Skill[], query: string) {
 function Check({ entry, value, checked, onChange }: {
   entry: Entry; value: string; checked: boolean; onChange: () => void
 }) {
-  return <label className="flex cursor-pointer flex-row! items-start gap-2 rounded-lg p-2 hover:bg-panel">
+  return <label className="flex cursor-pointer flex-row! items-start gap-2.5! rounded-md p-2 hover:bg-soft">
     <input type="checkbox" className="mt-1" checked={checked} value={value} onChange={onChange} />
-    <span className="min-w-0 wrap-anywhere"><strong>{entry.name}</strong>
-      <span className="block text-xs font-normal text-muted">{entry.description}</span>
+    <span className="min-w-0 wrap-anywhere"><strong className="font-medium">{entry.name}</strong>
+      <span className="block text-[13px] font-normal text-muted">{entry.description}</span>
     </span>
   </label>
 }
@@ -55,7 +55,7 @@ export function SkillPicker({ ids, change }: { ids: string[]; change: (ids: stri
       {data && <>
         <input type="search" value={query} aria-label="Найти навык" placeholder="Найти навык" onChange={e => search(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} />
-        <div className="max-h-56 divide-y overflow-auto rounded-lg border p-1">
+        <div className="max-h-51 overflow-auto rounded-lg border bg-panel p-1">
           {ids.filter(id => !data.skills.some(s => s.id === id)).map(id => <Check key={id}
             entry={{ name: 'Недоступный навык', path: '', description: id }} value={id} checked onChange={() => change(toggle(ids, id))} />)}
           {filter(data.skills, query).map(skill => <Check key={skill.id} entry={skill} value={skill.id}
@@ -88,7 +88,7 @@ function Install({ back, done }: { back: () => void; done: () => void }) {
       done()
     })
   }}>
-    <h3 className="font-semibold">Добавить из Git</h3>
+    <h2>Добавить из Git</h2>
     {discovery ? <>
       <p className="text-muted wrap-anywhere">{origin.repository} · {discovery.commit.slice(0, 10)}</p>
       <div className="max-h-[42dvh] divide-y overflow-auto rounded-lg border p-1">
@@ -99,7 +99,7 @@ function Install({ back, done }: { back: () => void; done: () => void }) {
     </> : <>
       <label>Репозиторий<input required value={source.repository} disabled={busy} placeholder="https://github.com/owner/repository"
         onChange={e => setSource({ ...source, repository: e.target.value })} /></label>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="pref-target">
         <label>Ветка или тег<input value={source.ref} placeholder="HEAD" disabled={busy} onChange={e => setSource({ ...source, ref: e.target.value })} /></label>
         <label>Папка<input value={source.path} placeholder="Корень репозитория" disabled={busy} onChange={e => setSource({ ...source, path: e.target.value })} /></label>
       </div>
@@ -130,8 +130,9 @@ function Details({ skill, close }: { skill: Skill; close: () => void }) {
       text = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(data.content), ch => ch.charCodeAt(0)))
     } catch { text = 'Не удалось прочитать SKILL.md' }
   }
-  return <div className="space-y-3">
-    <h3 className="font-semibold wrap-anywhere">{skill.name} / SKILL.md</h3>
+  return <div className="space-y-4">
+    <h2 className="wrap-anywhere">{skill.name} / SKILL.md</h2>
+    <p className="text-muted wrap-anywhere">{skill.description}</p>
     {error ? <Retry error={error} refresh={refresh} /> : !data ? <Loading /> :
       <pre className="max-h-[52dvh] overflow-auto rounded-xl border bg-panel p-4 text-xs whitespace-pre-wrap wrap-anywhere">{text}</pre>}
     <Button variant="outline" onClick={close}>К списку навыков</Button>
@@ -148,7 +149,7 @@ export function SkillLibrary() {
   const { busy, run } = useAction()
   const gitIds = data?.skills.filter(s => s.sourceKind === 'git').map(s => s.id) ?? []
   const visible = filter(data?.skills ?? [], query)
-  return <div className="preferences-wide space-y-3">
+  return <div className="space-y-4">
     {installing ? <Install back={() => install(false)} done={() => { install(false); refresh() }} /> :
       preview ? <Details skill={preview} close={() => show(undefined)} /> :
       remove ? <>
@@ -163,30 +164,38 @@ export function SkillLibrary() {
           })}>Удалить</Button>
         </div>
       </> : <>
+        <div className="pref-heading">
+          <h2>Навыки</h2>
+          <Button disabled={busy} onClick={() => install(true)}><Plus />Добавить</Button>
+        </div>
         <p className="text-muted">Общая библиотека Core. Выберите нужные навыки в каждом профиле.</p>
         <div className="flex flex-wrap items-center gap-2">
-          <input type="search" className="min-w-44! flex-1" aria-label="Поиск навыков" value={query}
+          <input type="search" className="flex-1 basis-48" aria-label="Поиск навыков" value={query}
             placeholder="Название или источник" onChange={e => search(e.target.value)} />
           {gitIds.length > 0 && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(async () => {
             const result = await api<{ skills: Update[] }>('skills/check-updates', 'POST', { skillIds: gitIds }, AbortSignal.timeout(90_000))
             setUpdates(result.skills)
           })}><RefreshCw />Проверить обновления</Button>}
-          <Button size="sm" disabled={busy} onClick={() => install(true)}><Plus />Добавить</Button>
         </div>
         {error && <Retry error={error} refresh={refresh} />}
         {!data && !error && <Loading />}
         {data && !visible.length && <p className="p-4 text-center text-muted">Навыков не найдено</p>}
-        <div className="divide-y">
+        <div className="divide-y border-y empty:hidden">
           {visible.map(skill => {
             const update = updates.find(u => u.id === skill.id)
-            return <article className="py-3 wrap-anywhere" key={skill.id}>
+            return <article className="py-3.5 wrap-anywhere" key={skill.id}>
               <div className="flex items-center gap-2">
-                <h3 className="mr-auto font-medium">{skill.name}</h3>
-                <IconButton title={'Читать ' + skill.name} onClick={() => show(skill)}><BookOpen /></IconButton>
-                {skill.sourceKind === 'git' && <IconButton title={'Удалить ' + skill.name} disabled={busy} onClick={() => confirm(skill)}><Trash2 /></IconButton>}
+                <button className="group flex min-w-0 flex-1 items-center gap-2 text-left" aria-label={'Читать ' + skill.name} onClick={() => show(skill)}>
+                  <span className="min-w-0 grow">
+                    <strong className="font-medium group-hover:text-active">{skill.name}</strong>
+                    <small className="line-clamp-2!" title={skill.description}>{skill.description}</small>
+                    <small>{origin(skill)}</small>
+                  </span>
+                  <ChevronRight className="text-muted group-hover:text-active" />
+                </button>
+                {skill.sourceKind === 'git' && <IconButton className="hover:text-danger" title={'Удалить ' + skill.name}
+                  disabled={busy} onClick={() => confirm(skill)}><Trash2 /></IconButton>}
               </div>
-              <p>{skill.description}</p>
-              <p className="mt-1 text-xs text-muted">{origin(skill)}</p>
               {update && <div className="mt-1 text-xs">
                 {update.error ? 'Не удалось проверить обновления' : update.removed ? 'Навык удалён в репозитории' :
                   update.availableCommit === skill.commit ? 'Последняя версия' :

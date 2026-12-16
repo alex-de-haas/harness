@@ -1,8 +1,8 @@
-import { useState } from 'react'
-import { AppWindow, ArrowRightLeft, Cpu } from 'lucide-react'
+import { useContext, useState } from 'react'
+import { AppWindow, ArrowRightLeft, Cpu, RotateCcw } from 'lucide-react'
 import { api, HttpError, requestId } from './api'
 import { useAction } from './data'
-import { Button, Modal, cn } from './ui'
+import { Button, Directory, Logo, Modal, ProviderIcon, cn, iconSource } from './ui'
 import { workspacePath, type Activation, type Inspection } from './workspaces'
 
 type Selection = { coreSelected: boolean; apps?: { appId: string; selected: boolean }[] }
@@ -24,6 +24,7 @@ type SwitchRequest =
   | { kind: 'return'; commands: { activationId: string; return: ReturnType<typeof targets> & { requestId: string } }[] }
 
 export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: () => void }) {
+  const directory = useContext(Directory)
   const { busy, run } = useAction()
   const [operation, setOperation] = useState<SwitchRequest>()
   const [accept, check] = useState(false)
@@ -96,15 +97,18 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
     } finally { refresh() }
   })
 
-  return <section className="space-y-3 pb-4">
-    <h3 className="flex items-center justify-between text-xs font-semibold tracking-widest text-muted uppercase">
+  return <section>
+    <h3 className="workspace-label">
       Приложения<span>{apps.size}</span>
     </h3>
     {[...apps.values()].map(app => {
       const current = active.has(app.appId)
       const Icon = app.appId === 'hosty:core' ? Cpu : AppWindow
-      return <div key={app.appId} className="flex items-center gap-2">
-        <span className="grid size-7 shrink-0 place-items-center rounded-lg border bg-paper text-nav"><Icon /></span>
+      return <div key={app.appId} className="workspace-app">
+        {app.appId === 'haas.harness' ? <Logo className="size-[23px] rounded-md" />
+          : iconSource(directory, app.appId) || app.appId.includes('provider')
+          ? <ProviderIcon appId={app.appId} className="size-[23px] rounded-md" />
+          : <span className="grid size-[23px] shrink-0 place-items-center rounded-md bg-paper text-nav ring-1 ring-line"><Icon /></span>}
         <div className="min-w-0">
           <div className="truncate font-medium" title={app.appId}>{app.name}</div>
           <div className={cn('text-xs text-muted', current && 'text-active')}>
@@ -114,13 +118,14 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
         </div>
       </div>
     })}
-    {!apps.size && <p className="text-sm text-muted">Добавьте репозиторий, чтобы подключить приложение.</p>}
+    {!apps.size && <p className="text-xs text-muted">Добавьте репозиторий, чтобы подключить приложение.</p>}
     {waiting && <p role="status" className={waiting.error ? 'text-danger' : 'text-muted'}>
       {waiting.error || 'Переключение приложений…'}
     </p>}
-    {(apps.size > 0 || live.length > 0) && <Button variant="outline" size="sm" className="w-full" onClick={prepare}
+    {(apps.size > 0 || live.length > 0) && <Button variant="outline" size="sm" className="workspace-switch" onClick={prepare}
       disabled={busy || !!data.workspace.deleteRequestId || !!data.workspace.pendingAppId || data.activationsUnavailable}>
-      <ArrowRightLeft />{waiting ? 'Продолжить переключение' : active.size ? 'Вернуть все обратно' : 'Переключить все на эту область'}
+      {active.size && !waiting ? <RotateCcw /> : <ArrowRightLeft />}
+      {waiting ? 'Продолжить переключение' : active.size ? 'Вернуть все обратно' : 'Переключить все на эту область'}
     </Button>}
     {data.activationsUnavailable && <p className="text-caution">Состояние переключения недоступно</p>}
     {operation && <Modal title={operation.kind === 'apply' ? 'Переключить приложения?' : 'Вернуть приложения?'}
