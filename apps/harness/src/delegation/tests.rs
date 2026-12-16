@@ -121,11 +121,12 @@ async fn workflow_bound_to_owner_admission_and_original_turn() {
         .await
         .unwrap();
     let mut command = json!({"configurationRevision":"1"});
-    prepare(&app, &owner, &parent, &job, &binding, &mut command)
+    let provider = app.core.agent(&owner.token, &reference()).unwrap();
+    let capabilities = provider.capabilities().await.unwrap();
+    prepare(&app, &owner, &parent, &job, &capabilities, &mut command)
         .await
         .ok()
         .unwrap();
-    let provider = app.core.agent(&owner.token, &reference()).unwrap();
     let reply = start_run(&app, &owner, &binding, &provider, &sid, &job, &command)
         .await
         .ok()
@@ -186,7 +187,7 @@ async fn workflow_bound_to_owner_admission_and_original_turn() {
         &owner,
         child,
         &assignment,
-        &binding,
+        &capabilities,
         &mut child_command,
     )
     .await

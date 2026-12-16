@@ -20,7 +20,8 @@ This repository contains the new application. The Rust client for the platform i
 
 - Use the plus menu to attach files, include installed app metadata (`@`) and insert saved prompts (`!`). Paste screenshots directly into the composer. The app keeps files in its own SQLite database. Each file can be up to 25 MiB. A message accepts up to 20 files, subject to provider limits. Unsent uploads expire after 24 hours and have a combined 128 MiB limit per user. Deleting the chat removes its local attachments. Provider-owned history follows the provider's retention policy.
 - In **Настройки → Голос**, select an installed speech provider. Dictation requires a secure browser context and microphone access. Stop recording to insert the transcript for editing. A recording can last up to ten minutes. Text-to-speech accepts up to 4,000 characters per reply.
-- Configure **Инструменты MCP** once per user. Review the installed targets and grant requests, filter tools and override the global policy. Core permissions and provider capabilities still apply. The next run uses the latest saved policy. The shared skill library lives in Core. Profiles select one or more skills. Changing the selection starts a fresh native session on the next turn with the last exchange. A package update takes effect in a new native session.
+- Configure **Инструменты MCP** once per user for all chats, profiles and agent providers. Choose whether to ask or run by default and set exceptions for individual tools.
+- The shared skill library lives in Core. Profiles select one or more skills. Changing the selection starts a fresh native session on the next turn with the last exchange. A package update takes effect in a new native session.
 - Group chats in a workspace, attach an application's repositories, review local changes and PRs, and manage test environments. The activation dialog shows the exact set of eligible apps and Core before switching. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. Hosted pull requests and remote branches remain on GitHub.
 - The pull request list reads current open PRs from Core in pages of 100. The history view adds PRs linked to retained workspaces. While visible, the page listens for Core changes and falls back to timed refreshes. The Core GitHub scheduler determines how fresh the observations are.
 
@@ -30,11 +31,19 @@ The open chat listens for live updates to the current run. Short bursts of text 
 
 Harness orders replies and tool groups by their first provider event. On opening a previously saved chat, Harness attempts to recover missing positions in the background using the original provider and the signed-in owner's access. If that journal has expired, the saved messages and calls remain available in snapshot order. A combined result from the provider does not add another copy of the displayed answers. A handoff of the last answer includes only the final reply.
 
+### MCP access
+
+The settings catalog works even when no agent provider is running. Sources approved for Harness in Core inherit the global default, initially **Спрашивать**. **Отключено** counts local restrictions. **Недоступно** includes missing Core grants, explicit Core denials and sources outside the run limits. Expand a source to see the reason. Approve access in Core and return to Harness to refresh the catalog. Harness keeps unsaved edits during the refresh.
+
+An explicit source opt-out saved in a previous version remains in effect. Use **Применить общие правила** once to re-enable that source. If an installation with saved rules changes, review it again. Prior per-tool denials remain in effect and automatic exceptions switch to asking for confirmation.
+
+Each new run, including a continuation, uses the latest saved rules and grants. An executor receives only the sources its protocol supports. Agent v2 accepts up to 16 sources, with Core first and apps ordered by ID. Harness skips a source if its rules exceed the request budget or the 512-rule limit. It never discards an exception to make a source fit. If access changes while a prepared request waits for a busy provider, Harness prevents retries with outdated rules.
+
 ### Collaboration
 
 - Pin individual prompts and replies. The pin button in the header jumps to any saved message. Pins stay local to the chat and are never added to an agent's prompt.
 - Start a consultation from a message. Review the quote, ask a question and choose a profile or connection. The linked chat shares the original workspace, including write access to its worktrees. Only the quotation and question are sent. Return an excerpt to the original draft and edit it before sending.
-- For agent-initiated delegation, enable **Harness · Делегирование** in **Настройки → Инструменты MCP** and allow MCP launch on each eligible profile. Providers with Agent v2 workflow support can list approved profiles, assign work and read the assigned turn's status and answer. A delegated chat cannot delegate recursively. The user and provider concurrency limits still apply.
+- For agent-initiated delegation, select **Разрешить делегирование** under **Harness · Делегирование** in **Настройки → Инструменты MCP** and allow MCP launch on each eligible profile. This built-in workflow requires separate consent in Harness. Providers with Agent v2 workflow support can list approved profiles, assign work and read the assigned turn's status and answer. A delegated chat cannot delegate recursively. The user and provider concurrency limits still apply.
 - Native subagents belong to the provider run. Expand their status in the timeline for the prompt, messages and tool summaries that the provider exposes. These observations are separate from linked Harness chats.
 
 ### Diagnostics and recovery

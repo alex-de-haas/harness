@@ -78,20 +78,81 @@ fn current_grants_capabilities_and_installation_bound_rules_drive_dispatch() {
             "target":{"kind":"app","appId":"notes","installationId":"v1","key":"default"},
             "policy":{"default":"ask","tools":{
                 "read":{"mode":"run","definition":"a".repeat(64)},
+                "revoked":{"mode":"disabled"},
                 "remove":{"mode":"disabled"},"edit":{"mode":"ask"}
             }}
         })]
     );
-    assert!(selection(&agents, &caps, &Policy::default()).is_empty());
+    let inherited = selection(&agents, &caps, &Policy::default());
+    assert_eq!(inherited.len(), 1);
+    assert_eq!(
+        inherited[0]["policy"],
+        json!({"default":"ask","tools":{"revoked":{"mode":"disabled"}}})
+    );
+    let mut disabled = policy();
+    disabled.targets.get_mut("notes").unwrap().enabled = false;
+    disabled.default = Mode::Run;
+    assert!(selection(&agents, &caps, &disabled).is_empty());
     assert!(selection(&agents, &json!({"capabilities":["mcp.core"]}), &config).is_empty());
     for (field, value) in [
         ("offered", json!(false)),
+        ("installationId", Value::Null),
         ("installationId", json!("v2")),
         ("interfaces", json!([])),
     ] {
         let mut changed = agents.clone();
         changed["targets"][0][field] = value;
         assert!(selection(&changed, &caps, &config).is_empty());
+    }
+}
+
+#[test]
+fn common_catalog_limits_sources_in_stable_order_with_core_first() {
+    let mut targets: Vec<_> = (0..=MAX_TARGETS)
+        .rev()
+        .map(|n| {
+            let mut t = target();
+            t["id"] = json!(format!("app-{n:02}"));
+            t
+        })
+        .collect();
+    let mut core = target();
+    core["id"] = json!(CORE);
+    core["installationId"] = Value::Null;
+    targets.push(core);
+    let agents = json!({"targets":targets});
+    let caps = json!({"capabilities":["mcp.apps","mcp.core"]});
+    let entries = selection(&agents, &caps, &Policy::default());
+    assert_eq!(entries.len(), MAX_TARGETS);
+    assert_eq!(entries[0]["target"]["kind"], "core");
+    assert_eq!(entries[1]["target"]["appId"], "app-00");
+    assert_eq!(entries[MAX_TARGETS - 1]["target"]["appId"], "app-14");
+    let limits = plan(&agents, &Policy::default()).skipped;
+    assert_eq!(
+        limits.keys().copied().collect::<Vec<_>>(),
+        ["app-15", "app-16"]
+    );
+}
+
+#[test]
+fn large_denial_lists_cannot_break_the_run_or_drop_restrictions() {
+    let mut big = target();
+    big["id"] = json!("big");
+    for (count, width) in [(MAX_RULES + 1, 4), (MAX_RULES, 128)] {
+        big["deniedTools"] = json!(
+            (0..count)
+                .map(|i| format!("tool_{i:0width$}"))
+                .collect::<Vec<_>>()
+        );
+        let agents = json!({"targets":[big, target()]});
+        let result = plan(&agents, &policy());
+        assert!(result.skipped.contains_key("big"));
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0]["target"]["appId"], "notes");
+        assert_eq!(
+            result.entries[0]["policy"]["tools"]["remove"]["mode"],
+            "disabled"
+        );
     }
 }
 

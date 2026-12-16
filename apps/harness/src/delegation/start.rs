@@ -37,7 +37,7 @@ pub(crate) async fn prepare(
     actor: &Actor,
     chat: &str,
     job: &str,
-    binding: &Value,
+    capabilities: &Value,
     command: &mut Value,
 ) -> Result<()> {
     // A restart before the immutable command is persisted may leave a
@@ -61,8 +61,7 @@ pub(crate) async fn prepare(
     if child {
         return Ok(());
     }
-    let agent = app.core.agent(&actor.token, &binding["provider"])?;
-    if !agent.capabilities().await?["capabilities"]
+    if !capabilities["capabilities"]
         .as_array()
         .is_some_and(|caps| caps.iter().any(|c| c == "workflow.subagents"))
     {

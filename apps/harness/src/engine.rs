@@ -225,10 +225,11 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
                     return Err(conflict("Навыки профиля изменились. Ответ не передан."));
                 }
             }
+            let capabilities = agent.capabilities().await?;
             let continuation = match session["nativeState"].as_str() {
                 Some("not_created") => "start",
                 Some("available") => {
-                    if !agent.capabilities().await?["capabilities"]
+                    if !capabilities["capabilities"]
                         .as_array()
                         .is_some_and(|c| c.iter().any(|v| v == "session.resume"))
                     {
@@ -268,13 +269,13 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             if !reply {
                 inputs::prepare(app, actor, job, &binding["provider"], &mut command).await?;
             }
-            tools::attach_mcp(app, actor, &binding, &mut command).await?;
+            tools::attach_mcp(app, actor, &capabilities, &mut command).await?;
             if reply {
                 decisions::prepare_area(app, actor, row, &mut command).await?;
             } else {
                 areas::prepare(app, actor, chat, &mut command).await?;
             }
-            delegation::prepare(app, actor, chat, job, &binding, &mut command).await?;
+            delegation::prepare(app, actor, chat, job, &capabilities, &mut command).await?;
             if sqlx::query("UPDATE jobs SET command=? WHERE id=? AND state='starting'")
                 .bind(command.to_string())
                 .bind(job)
@@ -285,16 +286,21 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             {
                 return Ok(());
             }
+        } else if !tools::replay_allowed(app, actor, &command)
+            .await
+            .map_err(|_| unconfirmed())?
+        {
+            if uncertain {
+                return fence_start(app, job).await;
+            }
+            return Err(conflict(
+                "Доступ к инструментам изменился до запуска. Отправьте сообщение ещё раз.",
+            ));
         }
         match delegation::start_run(app, actor, &binding, &agent, &sid, job, &command).await {
             Ok(data) => data,
             Err(e) if uncertain && e.code() == "assignment_revoked" => {
-                // A 404 cannot rule out an earlier PUT still in flight. Never
-                // resubmit after revocation. Let the normal stop path fence
-                // that exact command and retain the slot until confirmation.
-                sqlx::query("UPDATE jobs SET state='stopping',stop_id=?,retry_at=0 WHERE id=? AND state='starting'")
-                    .bind(id()).bind(job).execute(&app.db).await?;
-                return Ok(());
+                return fence_start(app, job).await;
             }
             Err(e)
                 if e.status() == Some(409)
@@ -320,6 +326,19 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     }
     recovery::restore(&agent, job, &saved(row, "snapshot")?, &mut snapshot).await?;
     save(app, job, chat, &sid, &binding, &selection, &snapshot).await
+}
+
+// A 404 cannot rule out an earlier PUT still in flight. Never resubmit after
+// revocation. Fence that exact command and retain the slot until confirmation.
+async fn fence_start(app: &App, job: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state='stopping',stop_id=?,retry_at=0 WHERE id=? AND state='starting'",
+    )
+    .bind(id())
+    .bind(job)
+    .execute(&app.db)
+    .await?;
+    Ok(())
 }
 
 fn unconfirmed() -> Problem {
