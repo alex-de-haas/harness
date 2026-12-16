@@ -148,24 +148,27 @@ impl Part {
         db: &mut SqliteConnection,
         seq: i64,
         side: &str,
+        terminal: bool,
     ) -> std::result::Result<(), sqlx::Error> {
         let m = self.metrics.as_ref();
-        // Missing data, summaries and older truncated snapshots cannot
-        // downgrade an earlier measurement. The fragment and its metrics
-        // always advance together in the caller's transaction.
+        // A terminal result supersedes a streaming draft, even if the draft
+        // fit in full and we keep only the ends of the result. Among results
+        // of the same kind prefer known originals and better measurements.
         let saved=sqlx::query("INSERT INTO diagnostic_parts AS p
-            (call,side,bytes,tokens,token_source,digest,stored,head_bytes,clipped,summary)
-            VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(call,side) DO UPDATE SET
+            (call,side,bytes,tokens,token_source,digest,stored,head_bytes,clipped,summary,terminal)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(call,side) DO UPDATE SET
             bytes=excluded.bytes,tokens=excluded.tokens,token_source=excluded.token_source,
             digest=excluded.digest,stored=excluded.stored,head_bytes=excluded.head_bytes,
-            clipped=excluded.clipped,summary=excluded.summary
-            WHERE (excluded.bytes IS NOT NULL, NOT excluded.summary, NOT excluded.clipped,
-                   CASE excluded.token_source WHEN 'reported' THEN 2 WHEN 'tokenizer' THEN 1 ELSE 0 END, excluded.stored)
-                > (p.bytes IS NOT NULL, NOT p.summary, NOT p.clipped,
-                   CASE p.token_source WHEN 'reported' THEN 2 WHEN 'tokenizer' THEN 1 ELSE 0 END, p.stored)")
+            clipped=excluded.clipped,summary=excluded.summary,terminal=excluded.terminal
+            WHERE (NOT excluded.summary, excluded.terminal, excluded.bytes IS NOT NULL,
+                   CASE excluded.token_source WHEN 'reported' THEN 2 WHEN 'tokenizer' THEN 1 ELSE 0 END,
+                   COALESCE(excluded.bytes,0), excluded.stored)
+                > (NOT p.summary, p.terminal, p.bytes IS NOT NULL,
+                   CASE p.token_source WHEN 'reported' THEN 2 WHEN 'tokenizer' THEN 1 ELSE 0 END,
+                   COALESCE(p.bytes,0), p.stored)")
             .bind(seq).bind(side).bind(m.map(|v|v.bytes)).bind(m.map(|v|v.tokens))
             .bind(m.map(|v|&v.token_source)).bind(m.map(|v|&v.sha256)).bind(self.text.len() as i64)
-            .bind(self.head.map(|v|v as i64)).bind(self.clipped).bind(self.summary)
+            .bind(self.head.map(|v|v as i64)).bind(self.clipped).bind(self.summary).bind(terminal)
             .execute(&mut *db).await?;
         if saved.rows_affected() > 0 {
             sqlx::query(

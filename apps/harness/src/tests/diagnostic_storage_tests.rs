@@ -138,6 +138,43 @@ async fn workspace_prefers_reported_usage_and_accepts_shorter_provider_fragments
 }
 
 #[tokio::test]
+async fn terminal_results_replace_streaming_drafts_even_when_clipped() {
+    let f = Fixture::new().await;
+    let draft = json!({"tools":[
+        {"id":"a","name":"read","state":"running","output":"short"},
+        {"id":"b","name":"read","state":"running","output":"line"}
+    ]});
+    insert(&f, "job", "alice", "running", &draft).await;
+    let completed = json!({"tools":[
+        {"id":"a","name":"read","state":"completed","output":"startend","truncated":true,
+         "outputMetrics":{"bytes":9206,"tokens":4700,"tokenSource":"reported","headBytes":5,
+                          "sha256":"a".repeat(64)}},
+        {"id":"b","name":"read","state":"failed","output":format!("{}error","x".repeat(9000))}
+    ]});
+    let mut tx = f.app.db.begin().await.unwrap();
+    diagnostics::observe(&mut tx, "job", &completed)
+        .await
+        .unwrap();
+    diagnostics::observe(&mut tx, "job", &draft).await.unwrap();
+    tx.commit().await.unwrap();
+    let route = "/api/chats/job/diagnostics";
+    let calls = &f.get(route, "owner", StatusCode::OK).await["turns"][0]["calls"];
+    assert_eq!(calls[0]["state"], "completed");
+    assert_eq!(calls[0]["output"], 9206);
+    assert_eq!(calls[0]["outputTokens"], 4700);
+    assert_eq!(calls[0]["outputSource"], "reported");
+    let detail = f.get(&format!("{route}/1"), "owner", StatusCode::OK).await;
+    assert_eq!(detail["output"], "startend");
+    assert_eq!(detail["outputHeadBytes"], 5);
+    assert_eq!(calls[1]["state"], "failed");
+    assert_eq!(calls[1]["output"], 9005);
+    assert_eq!(calls[1]["outputStored"], 8192);
+    assert_eq!(calls[1]["outputTokens"], 2252);
+    let detail = f.get(&format!("{route}/2"), "owner", StatusCode::OK).await;
+    assert!(detail["output"].as_str().unwrap().ends_with("error"));
+}
+
+#[tokio::test]
 async fn utf8_fallback_does_not_replace_complete_evidence_with_clipped_snapshots() {
     let f = Fixture::new().await;
     let head = "x".repeat(6143);

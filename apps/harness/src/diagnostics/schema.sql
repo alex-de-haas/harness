@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS diagnostic_parts (
     side TEXT NOT NULL CHECK(side IN ('input','output')),
     bytes INTEGER, tokens INTEGER, token_source TEXT, digest TEXT,
     stored INTEGER NOT NULL, head_bytes INTEGER,
-    clipped INTEGER NOT NULL, summary INTEGER NOT NULL,
+    clipped INTEGER NOT NULL, summary INTEGER NOT NULL, terminal INTEGER NOT NULL,
     PRIMARY KEY (call,side)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS diagnostic_fragments (

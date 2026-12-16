@@ -34,7 +34,7 @@ pub async fn initialize(pool: &SqlitePool) -> std::result::Result<(), sqlx::Erro
         let mut last = 0i64;
         loop {
             let batch = sqlx::query(
-                "SELECT seq,arguments,output,truncated,summary,signature FROM diagnostic_legacy
+                "SELECT seq,arguments,output,truncated,summary,signature,state FROM diagnostic_legacy
                     WHERE seq>? ORDER BY seq LIMIT 64",
             )
             .bind(last)
@@ -49,12 +49,12 @@ pub async fn initialize(pool: &SqlitePool) -> std::result::Result<(), sqlx::Erro
                 if let Some(raw) = row.get::<Option<&str>, _>("arguments") {
                     let unknown = partial && row.get::<Option<&str>, _>("signature").is_none();
                     Part::legacy(raw, unknown, false)
-                        .save(&mut tx, last, "input")
+                        .save(&mut tx, last, "input", true)
                         .await?;
                 }
                 if let Some(raw) = row.get::<Option<&str>, _>("output") {
                     Part::legacy(raw, partial, row.get("summary"))
-                        .save(&mut tx, last, "output")
+                        .save(&mut tx, last, "output", terminal(row.get("state")))
                         .await?;
                 }
             }

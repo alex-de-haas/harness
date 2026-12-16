@@ -40,6 +40,10 @@ pub fn metrics(snapshot: &Value) -> Value {
     })
 }
 
+fn terminal(state: &str) -> bool {
+    matches!(state, "completed" | "failed" | "cancelled")
+}
+
 pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> Result<()> {
     let Some(tools) = snapshot["tools"].as_array().filter(|v| !v.is_empty()) else {
         return Ok(());
@@ -71,6 +75,7 @@ pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> 
         };
         let agent = tool["source"]["agentId"].as_str().unwrap_or("root");
         let command = &tool["command"];
+        let state = tool["state"].as_str().unwrap_or("unknown");
         let input = Part::input(tool);
         let signature = input
             .as_ref()
@@ -84,7 +89,8 @@ pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> 
             "INSERT INTO diagnostic_calls
             (job,tool,agent,name,state,duration,exit_code,signature,descriptor_tokens)
             VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job,agent,tool) DO UPDATE SET
-            state=excluded.state, duration=COALESCE(excluded.duration,duration),
+            state=CASE WHEN state IN ('completed','failed','cancelled') AND excluded.state IN ('running','unknown')
+                THEN state ELSE excluded.state END, duration=COALESCE(excluded.duration,duration),
             exit_code=COALESCE(excluded.exit_code,exit_code),
             signature=COALESCE(signature,excluded.signature),
             descriptor_tokens=COALESCE(excluded.descriptor_tokens,descriptor_tokens)
@@ -94,7 +100,7 @@ pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> 
         .bind(key)
         .bind(agent)
         .bind(name)
-        .bind(tool["state"].as_str().unwrap_or("unknown"))
+        .bind(state)
         .bind(
             command["durationMs"]
                 .as_i64()
@@ -107,10 +113,10 @@ pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> 
         .fetch_one(&mut *db)
         .await?;
         if let Some(part) = input {
-            part.save(db, seq, "input").await?;
+            part.save(db, seq, "input", true).await?;
         }
         if let Some(part) = Part::output(tool) {
-            part.save(db, seq, "output").await?;
+            part.save(db, seq, "output", terminal(state)).await?;
         }
     }
     Ok(())
