@@ -24,6 +24,39 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS history ON jobs(chat, seq);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(chat)
   WHERE state IN ('starting','running','stopping');
+-- Queue replies locally. Only the head of the queue may reserve a native
+-- continuation, since starting any other turn supersedes that reservation.
+CREATE TABLE IF NOT EXISTS decision_replies (
+    job TEXT PRIMARY KEY REFERENCES jobs(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    source TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    decision TEXT NOT NULL, revision TEXT NOT NULL, generation TEXT NOT NULL,
+    request TEXT UNIQUE NOT NULL, response TEXT NOT NULL, control TEXT,
+    reserved INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(source,generation,decision,revision)
+);
+-- Older builds zeroed the count on completion, even for unanswered questions.
+UPDATE jobs SET pending=(SELECT count(*) FROM json_each(snapshot,'$.pending') q
+    WHERE q.value->>'delivery'='next_turn')
+WHERE state='succeeded' AND pending=0 AND snapshot IS NOT NULL AND
+    EXISTS(SELECT 1 FROM json_each(snapshot,'$.pending') q WHERE q.value->>'delivery'='next_turn');
+-- One source of truth for the badge, chat and inbox. An interrupted run
+-- exposes one recovery action in place of its potentially stale questions.
+CREATE VIEW IF NOT EXISTS open_decisions AS
+WITH candidates AS (
+    SELECT j.id,j.chat,j.seq,j.snapshot,j.state,
+        (j.snapshot->>'state' IS 'unknown' OR j.snapshot->>'phase' IS 'interrupted'
+        OR coalesce(j.snapshot->>'freshness','') IN ('last_known','unavailable')) AS interrupted
+    FROM jobs j JOIN chats c ON c.id=j.chat
+    WHERE j.pending>0 AND (j.state='running' OR
+        (j.state='succeeded' AND j.session_id=c.session_id AND j.binding=c.binding))
+)
+SELECT j.id,j.chat,j.seq,j.interrupted,j.snapshot->>'generation' AS generation,q.value AS item
+FROM candidates j LEFT JOIN json_each(j.snapshot,'$.pending') q ON NOT j.interrupted
+WHERE (j.interrupted AND j.state='running') OR
+    (q.type='object' AND (j.state='running' OR q.value->>'delivery'='next_turn') AND NOT EXISTS (
+        SELECT 1 FROM decision_replies a WHERE a.source=j.id AND a.generation=j.snapshot->>'generation'
+          AND a.decision=q.value->>'id' AND a.revision=q.value->>'revision'
+    ));
 CREATE TABLE IF NOT EXISTS requests (
     owner TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, chat TEXT NOT NULL,
     PRIMARY KEY (owner, request_id)

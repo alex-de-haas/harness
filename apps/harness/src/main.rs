@@ -4,6 +4,7 @@ mod areas;
 mod assistant;
 mod auth;
 mod bridge;
+mod decisions;
 mod delegation;
 mod diagnostics;
 mod engine;

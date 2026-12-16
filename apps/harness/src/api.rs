@@ -207,7 +207,7 @@ const SUMMARY:&str="SELECT c.*,
     (SELECT j.selection FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active_selection,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state IN ('starting','running','stopping')) AS active,
     (SELECT COUNT(*) FROM jobs j WHERE j.chat=c.id AND j.state='queued') AS queued,
-    (SELECT COALESCE(SUM(pending),0) FROM jobs j WHERE j.chat=c.id AND j.state='running') AS attention
+    (SELECT COUNT(*) FROM open_decisions d WHERE d.chat=c.id) AS attention
     FROM chats c WHERE owner=?";
 fn summary(row: &SqliteRow) -> Result<Value> {
     let mut chat = read_json(
@@ -374,12 +374,18 @@ async fn history(
             transcript(&mut messages, job, &snapshot);
             if active && recovery::uncertain(&snapshot) {
                 recovery_info = json!({"job":job,"interrupted":true,"stopping":state=="stopping"});
-            } else if state == "running" {
-                pending.extend(navigation::decisions(job, &snapshot));
             }
         }
     }
     inputs::append_files(&mut tx, &id, &mut messages).await?;
+    for row in
+        sqlx::query("SELECT * FROM open_decisions WHERE chat=? AND NOT interrupted ORDER BY seq")
+            .bind(&id)
+            .fetch_all(&mut *tx)
+            .await?
+    {
+        pending.push(navigation::decision(&row)?);
+    }
     let mut result = json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending});
     result["metrics"] = metrics;
     result["authors"] = Value::Object(authors);
@@ -725,17 +731,25 @@ async fn respond(
     Param(chat): Param<String>,
     Json(mut body): Json<Value>,
 ) -> Reply {
-    request_id(&body)?;
+    let request = request_id(&body)?;
     let decision = field(&body, "decisionId", 256)?;
+    let run = field(&body, "runId", 36)?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let row = sqlx::query(
-        "SELECT j.id,j.binding,j.snapshot FROM jobs j JOIN chats c ON c.id=j.chat
-        WHERE j.chat=? AND c.owner=? AND j.pending>0 AND j.state='running'",
+        "SELECT j.* FROM jobs j JOIN chats c ON c.id=j.chat
+        WHERE j.chat=? AND c.owner=? AND j.id=? AND (j.state='running' OR
+          (j.state='succeeded' AND j.session_id=c.session_id AND j.binding=c.binding))",
     )
-    .bind(chat)
-    .bind(a.user)
-    .fetch_one(&app.db)
-    .await?;
-    let snapshot = read_json(row.get("snapshot"))?;
+    .bind(&chat)
+    .bind(&a.user)
+    .bind(run)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| conflict("Запуск сменился. Откройте актуальный запрос."))?;
+    let snapshot = read_json(
+        row.try_get::<Option<&str>, _>("snapshot")?
+            .ok_or_else(bad)?,
+    )?;
     if recovery::uncertain(&snapshot) {
         return Err(conflict("Сначала проверьте состояние запуска."));
     }
@@ -748,12 +762,19 @@ async fn respond(
     let question = entries(&snapshot, "pending")
         .find(|d| d["id"] == decision && d["revision"] == body["decisionRevision"])
         .ok_or_else(|| conflict("Вопрос изменился или уже закрыт"))?;
-    if question["delivery"] != "continue_run" {
-        return Err(conflict("Ответ требует отдельного запуска"));
-    }
     if question["kind"] != body["response"]["kind"] {
         return Err(bad());
     }
+    if question["delivery"] == "next_turn" {
+        decisions::enqueue(&mut tx, &a, &row, question, &request, &body).await?;
+        tx.commit().await?;
+        app.wake.notify_one();
+        return Ok(Json(json!({"state":"queued"})));
+    }
+    if question["delivery"] != "continue_run" || row.get::<&str, _>("state") != "running" {
+        return Err(conflict("Запрос больше не активен"));
+    }
+    tx.commit().await?;
     body.as_object_mut().unwrap().remove("runId");
     body.as_object_mut().unwrap().remove("generation");
     body["expectedGeneration"] = snapshot["generation"].clone();

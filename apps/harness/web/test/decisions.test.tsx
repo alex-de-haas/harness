@@ -18,10 +18,58 @@ const question: Decision = {
   ],
 }
 
-it('does not attempt unsupported next-turn responses', () => {
-  render(<Respond decision={{ ...question, delivery: 'next_turn' }} path="chats/c" refresh={() => {}} />)
-  expect(screen.getByRole('alert').textContent).toContain('следующем запуске')
+it('answers a next-turn question after the run finished and retries only on request with the same id', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ state: 'pending' }))
+    .mockResolvedValueOnce(Response.json({ state: 'queued' }))
+  vi.stubGlobal('fetch', fetcher)
+  const refresh = vi.fn()
+  const chat: Chat = {
+    id: 'c', title: 'Chat', status: 'idle', updatedAt: '', connectionId: 'conn', profileId: null, model: 'm', effort: null,
+  }
+  render(<Timeline path="chats/c" refresh={refresh} select={() => {}} inspect={() => {}}
+    history={{ chat, messages: [], queue: [], pending: [{ ...question, delivery: 'next_turn' }] }}
+    catalog={{ profiles: [], connections: [] }} />)
+  expect(screen.queryByText(/ждёт/)).toBeNull()
+  expect(screen.getByText(/может продолжать работу/).textContent).toContain('следующем ходу')
+  fireEvent.click(screen.getByText('Ответить'))
+  expect(fetcher).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('Вариант'))
+  fireEvent.change(screen.getByLabelText('Ответ · Подробности'), { target: { value: 'С пояснениями' } })
+  fireEvent.click(screen.getByText('Ответить'))
+  await screen.findByText(/пока не подтверждена/)
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+  expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('С пояснениями')
+  const [url, init] = fetcher.mock.calls[0]
+  expect(url).toBe('/api/chats/c/respond')
+  expect(JSON.parse(String(init?.body))).toEqual({
+    runId: 'r1', generation: 'g1', decisionId: 'a', decisionRevision: '2', requestId: expect.any(String),
+    response: { kind: 'question', answers: { pick: ['x'], detail: 'С пояснениями' } },
+  })
+  fireEvent.click(screen.getByText('Ответить'))
+  await screen.findByText(/Ответ принят для следующего хода/)
   expect(screen.queryByText('Ответить')).toBeNull()
+  expect(fetcher.mock.calls[1][1]?.body).toBe(init?.body)
+  expect(refresh).toHaveBeenCalledTimes(2)
+})
+
+it('keeps the form after an unexpected receipt and changes the request id when the answer changes', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ state: 'unknown' }))
+    .mockResolvedValueOnce(Response.json({ state: 'applied' }))
+  vi.stubGlobal('fetch', fetcher)
+  const refresh = vi.fn()
+  render(<Respond decision={{ ...question, delivery: 'next_turn' }} path="chats/c" refresh={refresh} />)
+  fireEvent.click(screen.getByText('Вариант'))
+  fireEvent.click(screen.getByText('Ответить'))
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
+  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+  fireEvent.change(screen.getByLabelText('Ответ · Подробности'), { target: { value: 'Другой ответ' } })
+  fireEvent.click(screen.getByText('Ответить'))
+  await screen.findByText(/Ответ принят для следующего хода/)
+  const [original, edited] = fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+  expect(edited.requestId).not.toBe(original.requestId)
 })
 
 it('preserves array answers for multiple-choice questions and omits optional empty answers', async () => {

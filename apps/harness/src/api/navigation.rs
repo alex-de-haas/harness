@@ -25,35 +25,27 @@ async fn appearance(State(app): State<App>) -> Reply {
     Ok(Json(json!({"apps":apps,"origin":app.public})))
 }
 
-pub(super) fn decisions<'a>(job: &'a str, snapshot: &'a Value) -> impl Iterator<Item = Value> + 'a {
-    entries(snapshot, "pending")
-        .filter(|d| d.is_object())
-        .map(move |d| {
-            let mut decision = d.clone();
-            decision["runId"] = json!(job);
-            decision["generation"] = snapshot["generation"].clone();
-            decision
-        })
+pub(super) fn decision(row: &sqlx::sqlite::SqliteRow) -> Result<Value> {
+    let mut d = read_json(row.get("item"))?;
+    d["runId"] = json!(row.get::<&str, _>("id"));
+    d["generation"] = json!(row.get::<Option<&str>, _>("generation"));
+    Ok(d)
 }
 
-// The inbox does not need to load every chat (transcripts, files, usage and links).
 async fn attention(State(app): State<App>, Extension(actor): Extension<Actor>) -> Reply {
     let mut rows = sqlx::query(
-        "SELECT j.id,j.chat,j.snapshot FROM jobs j JOIN chats c ON c.id=j.chat
-        WHERE c.owner=? AND j.pending>0 AND j.state='running' ORDER BY c.updated DESC",
+        "SELECT d.* FROM open_decisions d JOIN chats c ON c.id=d.chat
+        WHERE c.owner=? ORDER BY c.updated DESC,d.seq",
     )
     .bind(actor.user)
     .fetch(&app.db);
     let mut items = vec![];
     while let Some(row) = rows.try_next().await? {
-        let snapshot = read_json(row.get("snapshot"))?;
         let chat = row.get::<&str, _>("chat");
-        if recovery::uncertain(&snapshot) {
+        if row.get::<bool, _>("interrupted") {
             items.push(json!({"chatId":chat,"interrupted":true}));
-            continue;
-        }
-        for item in decisions(row.get("id"), &snapshot) {
-            items.push(json!({"chatId":chat,"decision":item}));
+        } else {
+            items.push(json!({"chatId":chat,"decision":decision(&row)?}));
         }
     }
     Ok(Json(json!({"items":items})))

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true })
-async function fixture(page) {
+async function fixture(page, nextTurn = false) {
   const calls = []
   const chat = { id: 'm', status: 'running', title: 'Восстановление сессии', pendingCount: 1,
     connectionId: 'other', model: 'one', effort: null, profileId: null }
@@ -18,6 +18,16 @@ async function fixture(page) {
     history.messages.push({ id: job + ':msg:1', role: 'assistant', text: 'Ответ ' + turn, pinned: turn === 1 })
   }
   const inbox = { items: [{ chatId: chat.id, decision }] }
+  if (nextTurn) {
+    // An older run's question is still open while a newer run is active.
+    decision.runId = 'j2'
+    decision.delivery = 'next_turn'
+    const approval = { id: 'd', runId: 'j15', generation: '7', revision: decision.revision,
+      kind: 'approval', title: 'Проверить сборку?', delivery: 'continue_run' }
+    chat.pendingCount = 2
+    history.pending.push(approval)
+    inbox.items.push({ chatId: chat.id, decision: approval })
+  }
   const data = {
     'auth/me': { active: true, userId: 'u1', appId: 'haas.harness', hostRole: 'host.admin' },
     chats: { chats: [chat] }, 'chats/m': history, attention: inbox, profiles: { profiles: [] },
@@ -32,8 +42,22 @@ async function fixture(page) {
     const path = new URL(req.url()).pathname.slice(5)
     if (path === 'apps/a/assets/test.svg') return route.fulfill({ contentType: 'image/svg+xml',
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle r="8"/></svg>' })
+    if (path === 'chats/m/queue/answer' && req.method() === 'DELETE') {
+      history.queue = []
+      history.pending.unshift(decision)
+      inbox.items.unshift({ chatId: chat.id, decision })
+      chat.pendingCount = 2
+      return route.fulfill({ json: { ok: true } })
+    }
     if (path === 'chats/m/respond') {
       calls.push(req.postDataJSON())
+      if (nextTurn) {
+        chat.pendingCount = 1
+        history.pending = history.pending.slice(1)
+        inbox.items = inbox.items.slice(1)
+        history.queue.push({ ...chat, id: 'answer', text: 'Текст ответа', reason: 'Ответ на вопрос агента' })
+        return route.fulfill({ json: { state: 'queued' } })
+      }
       inbox.items = []
       history.pending = []
       chat.pendingCount = 0
@@ -60,6 +84,85 @@ test('the inbox shares an unsent answer with the conversation, including after a
   await expect(page.getByText('Все запросы обработаны')).toBeVisible()
   expect(calls).toEqual([expect.objectContaining({ runId: 'j15', decisionId: 'd',
     decisionRevision: '9007199254740993', response: { kind: 'question', answers: { q: 'plan' } } })])
+})
+
+test('a late answer survives an error and stays bound to its original run across inbox and chat', async ({ page }) => {
+  const calls = await fixture(page, true)
+  let first
+  await page.route('**/api/chats/m/respond', route => {
+    first = route.request().postDataJSON()
+    return route.fulfill({ status: 503, json: { error: 'Ошибка отправки ответа' } })
+  }, { times: 1 })
+  await page.goto('/?chat=m')
+  await expect(page.getByText('Агент работает')).toBeVisible()
+  await expect(page.getByText(/может продолжать работу/)).toBeVisible()
+  await page.getByLabel('Только план').check()
+  await page.getByLabel('Ответ · Режим').fill('Текст ответа')
+  await expect(page.getByLabel('Только план')).not.toBeChecked()
+  await button(page, 'Ответить').click()
+  await expect(page.getByText('Ошибка отправки ответа')).toBeVisible()
+  await page.getByRole('navigation').getByText('Требует внимания').click()
+  await expect(page.getByLabel('Ответ · Режим')).toHaveValue('Текст ответа')
+  await expect(page.getByText(/может продолжать работу/)).toBeVisible()
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  await page.route('**/api/chats/m/respond', async route => {
+    await gate
+    return route.fallback()
+  })
+  await button(page, 'Ответить').click()
+  await button(page, 'Вернуться в чат').click()
+  await expect(button(page, 'Ответить')).toBeDisabled()
+  await expect(page.getByLabel('Ответ · Режим')).toBeDisabled()
+  release()
+  await expect(page.getByText('Ответ на вопрос агента')).toBeVisible()
+  await expect(button(page, 'Ответить')).toHaveCount(0)
+  await expect(button(page, 'Разрешить')).toBeEnabled()
+  expect(calls).toEqual([first])
+  expect(first).toMatchObject({ runId: 'j2', generation: '7', decisionId: 'd', requestId: expect.any(String),
+    response: { kind: 'question', answers: { q: 'Текст ответа' } } })
+  await button(page, 'Отменить сообщение 1').click()
+  await expect(button(page, 'Ответить')).toBeEnabled()
+  await page.getByLabel('Только план').check()
+  await button(page, 'Ответить').click()
+  await expect(page.getByText('Ответ на вопрос агента')).toBeVisible()
+  expect(calls).toHaveLength(2)
+  expect(calls[1].requestId).not.toBe(first.requestId)
+  expect(calls[1].response.answers.q).toBe('plan')
+})
+
+test('a rejected queued answer reopens without any poll seeing the question disappear', async ({ page }) => {
+  const calls = await fixture(page, true)
+  await page.route('**/api/chats/other', route => route.fulfill({ json: {
+    chat: { id: 'other', title: 'Другой чат', status: 'idle' }, messages: [], queue: [],
+  } }))
+  await page.goto('/?chat=other')
+  await expect(page.getByRole('heading', { name: 'Другой чат' })).toBeVisible()
+  await page.getByRole('navigation').getByText('Требует внимания').click()
+  await page.getByLabel('Только план').check()
+  // The backend accepts the answer and then reopens the question immediately.
+  // Hold the first fresh GET so the stale form must not allow a second POST.
+  let release, first
+  const gate = new Promise(resolve => { release = resolve })
+  await page.route('**/api/attention', async route => { await gate; return route.fallback() })
+  await page.route('**/api/chats/m/respond', route => {
+    first = route.request().postDataJSON()
+    return route.fulfill({ json: { state: 'queued' } })
+  }, { times: 1 })
+  await button(page, 'Ответить').click()
+  await expect(page.getByText(/Ответ принят для следующего хода/)).toBeVisible()
+  await expect(button(page, 'Ответить')).toHaveCount(0)
+  release()
+  await expect(button(page, 'Ответить')).toBeEnabled()
+  await page.getByRole('article').filter({ hasText: 'Проверяем оба варианта?' })
+    .getByRole('button', { name: 'Восстановление сессии' }).click()
+  await expect(button(page, 'Ответить')).toBeEnabled()
+  await page.getByLabel('Только план').check()
+  await button(page, 'Ответить').click()
+  await expect(page.getByText('Ответ на вопрос агента')).toBeVisible()
+  expect(calls).toHaveLength(1)
+  expect(calls[0].requestId).not.toBe(first.requestId)
+  expect(calls[0]).toEqual({ ...first, requestId: calls[0].requestId })
 })
 
 test('old pins reveal earlier turns with the original provider and keep the desktop panel docked', async ({ page }) => {

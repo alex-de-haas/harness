@@ -321,7 +321,8 @@ async fn status(app: &App, owner: &str, parent: &str, input: &Value) -> Result<V
         .map(|_| api::field(input, "childSessionId", 36))
         .transpose()?;
     let rows = sqlx::query(
-        "SELECT d.child,COALESCE(j.state,'cancelled') state,j.snapshot,j.pending,j.reason
+        "SELECT d.child,COALESCE(j.state,'cancelled') state,j.snapshot,
+        EXISTS(SELECT 1 FROM open_decisions o WHERE o.id=j.id) AS pending,j.reason
         FROM chat_links l JOIN delegated_chats d ON d.child=l.child JOIN chats c ON c.id=d.child
         LEFT JOIN jobs j ON j.id=d.job AND j.chat=d.child
         WHERE l.parent=? AND l.kind='delegate' AND c.owner=? AND (? IS NULL OR d.child=?)
