@@ -1,14 +1,16 @@
-import { ArrowUpRight, CircleAlert, CircleCheck, MessageCircleQuestion, ShieldCheck } from 'lucide-react'
+import { ArrowUpRight, CircleAlert, CircleCheck, MessageCircleQuestion, ShieldCheck, X } from 'lucide-react'
 import { createContext, useContext, useEffect, useState } from 'react'
 import { api, requestId } from './api'
 import { requestMark, useAction, useData } from './data'
 import type { Chat, Decision, History, Question } from './model'
 import type { Workspace } from './workspaces'
-import { Badge, Button, Loading, Retry, cn } from './ui'
+import { Badge, Button, IconButton, Loading, Retry, cn } from './ui'
 
 // The inbox and chat can show the same request before, during and after a
 // POST. Keep the form and idempotency key scoped to this signed-in user.
-type Attempt = { state: 'submitted'; confirmed: number } | { state: 'sending' | 'pending' | 'failed'; id: string; payload: string }
+type Attempt = { state: 'submitted' | 'dismissed'; confirmed: number }
+  | { state: 'dismissing' }
+  | { state: 'sending' | 'pending' | 'failed'; id: string; payload: string }
 
 export function useAnswers(history?: History, started = 0) {
   const [drafts] = useState(() => new Map<string, FormData>())
@@ -20,7 +22,7 @@ export function useAnswers(history?: History, started = 0) {
     const open = new Set(history.pending?.map(item => prefix + decisionKey(item)))
     const closed = Object.keys(attempts).filter(key => {
       const item = attempts[key]
-      return key.startsWith(prefix) && item.state === 'submitted' && started > item.confirmed && !open.has(key)
+      return key.startsWith(prefix) && 'confirmed' in item && started > item.confirmed && !open.has(key)
     })
     if (!closed.length) return
     setAttempts(previous => {
@@ -59,20 +61,44 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
   const attempt = next && prior?.state === 'submitted' && snapshot > prior.confirmed ? undefined : prior
   const [warning, setWarning] = useState('')
   const action = useAction()
-  const busy = action.busy || attempt?.state === 'sending'
+  const busy = action.busy || attempt?.state === 'sending' || attempt?.state === 'dismissing'
+  if (attempt?.state === 'dismissed') return inbox ? <p role="status">Вопрос закрыт без ответа</p> : null
   if (!decision.runId || !decision.generation) {
     return <p role="alert" className="text-sm text-caution">Не удалось определить запуск для ответа. Обновите чат.</p>
   }
-  const record = (value: Attempt) => setAttempts(previous => ({ ...previous, [key]: value }))
+  const reference = {
+    runId: decision.runId, generation: decision.generation,
+    decisionId: decision.id, decisionRevision: decision.revision,
+  }
+  const record = (value?: Attempt) => setAttempts(previous => {
+    const updated = { ...previous }
+    if (value) updated[key] = value
+    else delete updated[key]
+    return updated
+  })
+  const canDismiss = next && decision.kind === 'question' && attempt?.state !== 'submitted'
+  const dismiss = () => action.run(async () => {
+    if (busy || !canDismiss) return
+    record({ state: 'dismissing' })
+    try {
+      const result = await api<{ ok: boolean }>(path + '/dismiss', 'POST', reference)
+      if (result?.ok !== true) throw new Error('Harness не подтвердил закрытие вопроса.')
+      drafts.delete(key)
+      record({ state: 'dismissed', confirmed: requestMark() })
+    } catch (error) {
+      // A failed dismissal must preserve the draft and any previous answer's retry key.
+      record(attempt)
+      throw error
+    } finally { refresh() }
+  })
   const send = (response: unknown) => action.run(async () => {
     if (busy || attempt?.state === 'submitted') return
     const payload = JSON.stringify(response)
-    const id = attempt?.payload === payload ? attempt.id : requestId()
+    const id = attempt && 'payload' in attempt && attempt.payload === payload ? attempt.id : requestId()
     record({ state: 'sending', id, payload })
     try {
       const result = await api<{ state?: string }>(path + '/respond', 'POST', {
-        runId: decision.runId, generation: decision.generation,
-        decisionId: decision.id, decisionRevision: decision.revision, requestId: id, response,
+        ...reference, requestId: id, response,
       })
       if (result?.state === 'pending') {
         record({ state: 'pending', id, payload })
@@ -88,9 +114,13 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
     } finally { refresh() }
   })
   return <section className={cn('space-y-3 text-sm', !inbox && 'rounded-xl border border-caution/30 bg-caution/5 p-4')}>
-    <h3 className="flex items-center gap-2 font-semibold">
-      {!inbox && <CircleAlert className="text-caution" />}{decision.title || decision.toolName || (next ? 'Вопрос агента' : 'Агент ждёт ответа')}
-    </h3>
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="flex items-center gap-2 font-semibold">
+        {!inbox && <CircleAlert className="text-caution" />}{decision.title || decision.toolName || (next ? 'Вопрос агента' : 'Агент ждёт ответа')}
+      </h3>
+      {canDismiss && <IconButton title="Закрыть вопрос без ответа" size="xs" className="-my-1 -mr-1"
+        disabled={busy} onClick={dismiss}><X /></IconButton>}
+    </div>
     {next && attempt?.state !== 'submitted' && <p className="text-muted">
       Агент может продолжать работу. Он получит ответ на следующем ходу в этом же чате.
     </p>}

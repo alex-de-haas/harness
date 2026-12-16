@@ -137,9 +137,12 @@ async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
                 .journal_mode(SqliteJournalMode::Wal),
         )
         .await?;
+    // Replace the decision view atomically, including on existing installations.
+    let mut schema = db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&db)
+        .execute(&mut *schema)
         .await?;
+    schema.commit().await?;
     sqlx::raw_sql(include_str!("assistant.sql"))
         .execute(&db)
         .await?;

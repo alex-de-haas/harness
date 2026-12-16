@@ -39,6 +39,7 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/chats/{id}/stop", post(stop))
         .route("/api/chats/{id}/resume", post(resume))
         .route("/api/chats/{id}/respond", post(respond))
+        .route("/api/chats/{id}/dismiss", post(dismiss))
         .route_layer(middleware::from_fn_with_state(app, auth::protect))
 }
 
@@ -726,6 +727,16 @@ async fn resume(
     app.wake.notify_one();
     ok()
 }
+async fn dismiss(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Param(chat): Param<String>,
+    Json(body): Json<Value>,
+) -> Reply {
+    decisions::dismiss(&app.db, &actor, &chat, &body).await?;
+    ok()
+}
+
 async fn respond(
     State(app): State<App>,
     Extension(a): Extension<Actor>,

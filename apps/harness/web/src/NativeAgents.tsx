@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Bot, ChevronRight, RefreshCw, WifiOff } from 'lucide-react'
 import { api } from './api'
+import { AssistantText } from './AssistantText'
 import { useAction, useData } from './data'
 import type { History, Message } from './model'
 import { Button, Loading, Retry, cn } from './ui'
@@ -28,7 +29,7 @@ function AgentDetails({ path, active }: { path: string; active: boolean }) {
       <span>{labels[tool.state] ?? 'Неизвестно'}</span>
       {tool.durationMs != null && <span>{tool.durationMs} мс</span>}
     </div>)}
-    {messages.map((text, i) => <p key={i} className="whitespace-pre-wrap">{text}</p>)}
+    {messages.map((text, i) => <AssistantText key={i} text={text} streaming={false} />)}
     {data.truncated && <p className="text-xs text-caution">Провайдер передал только часть данных.</p>}
     {!data.prompt && !messages.length && !data.tools.length &&
       <p className="text-muted">Провайдер передал только статус.</p>}
