@@ -263,6 +263,20 @@ async fn refresh_pending(app: &App, row: &SqliteRow, questions: &[Value]) -> Res
     Ok(())
 }
 
+async fn remove_superseded(app: &App, row: &SqliteRow, control: &Value) -> Result<()> {
+    let saved: String =
+        sqlx::query_scalar("SELECT json_extract(snapshot,'$.pending') FROM jobs WHERE id=?")
+            .bind(row.get::<&str, _>("source"))
+            .fetch_one(&app.db)
+            .await?;
+    let mut items = read_json(&saved)?;
+    let questions = items.as_array_mut().ok_or_else(bad)?;
+    questions.retain(|q| {
+        q["id"] != control["decisionId"] || q["revision"] != control["decisionRevision"]
+    });
+    refresh_pending(app, row, questions).await
+}
+
 pub async fn reserve(app: &App, agent: &hosty_app::Agent, row: &SqliteRow) -> Result<()> {
     let job = row.get::<&str, _>("id");
     let source = row.get::<&str, _>("source");
@@ -326,23 +340,7 @@ pub async fn reserve(app: &App, agent: &hosty_app::Agent, row: &SqliteRow) -> Re
                 "decision_response_exists" | "stale_decision" | "run_fenced"
             ) =>
         {
-            let current = agent.run(source).await?;
-            if !recovery::uncertain(&current)
-                && current["ref"]["id"] == source
-                && current["generation"] == generation
-                && current["sessionId"] == row.get::<&str, _>("session_id")
-                && let Some(items) = current["pending"].as_array()
-            {
-                let keep: Vec<_> = items
-                    .iter()
-                    .filter(|q| {
-                        q["id"] != control["decisionId"]
-                            || q["revision"] != control["decisionRevision"]
-                    })
-                    .cloned()
-                    .collect();
-                refresh_pending(app, row, &keep).await?;
-            }
+            remove_superseded(app, row, &control).await?;
             return Err(stale());
         }
         // A subsequent denial by Core cannot prove that the first POST
@@ -353,17 +351,24 @@ pub async fn reserve(app: &App, agent: &hosty_app::Agent, row: &SqliteRow) -> Re
         Err(e) => return Err(e.into()),
     };
     let next = &receipt["continuation"];
-    if matches!(receipt["state"].as_str(), Some("rejected" | "superseded"))
-        || next["state"] == "superseded"
-    {
-        return Err(stale());
-    }
-    let binding = read_json(row.get("binding"))?;
-    let provider = &binding["provider"];
     if receipt["requestId"] != request
         || receipt["generation"] != generation
         || receipt["run"]["id"] != source
-        || receipt["state"] != "applied"
+    {
+        return Err(providers::unavailable());
+    }
+    if receipt["state"] == "superseded" || next["state"] == "superseded" {
+        remove_superseded(app, row, &control).await?;
+        return Err(stale());
+    }
+    if receipt["state"] == "rejected" {
+        return Err(conflict(
+            "Провайдер отклонил ответ. Проверьте выбранные варианты.",
+        ));
+    }
+    let binding = read_json(row.get("binding"))?;
+    let provider = &binding["provider"];
+    if receipt["state"] != "applied"
         || next["state"] != "awaiting_authorization"
         || ["appId", "installationId", "key", "implementationId"]
             .iter()

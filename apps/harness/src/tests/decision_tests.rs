@@ -79,6 +79,11 @@ pub(super) async fn respond(
     if q.lose_receipt && q.posts.len() == 1 {
         return StatusCode::BAD_GATEWAY.into_response();
     }
+    if matches!(q.phase, "superseded" | "reservation-superseded") {
+        return Json(json!({"requestId":body["requestId"],"run":{"id":run,"provider":provider_ref()},"generation":run,
+        "revision":"10","state":if q.phase=="superseded" {"superseded"}else{"applied"},
+        "continuation":if q.phase=="superseded" {Value::Null}else{json!({"state":"superseded","run":{"provider":provider_ref(),"id":q.reserved}})}})).into_response();
+    }
     Json(json!({"requestId":body["requestId"],"run":{"id":run,"provider":provider_ref()},"generation":run,
         "revision":"10","state":"applied","continuation":{"state":"awaiting_authorization",
             "run":{"provider":provider_ref(),"id":q.reserved}}})).into_response()
@@ -237,39 +242,39 @@ async fn async_decision_after_completion_or_parking_survives_lost_receipt() {
 }
 
 #[tokio::test]
-async fn async_decision_withdrawn_while_idle_does_not_resurface_or_start_a_run() {
-    let f = Fixture::new().await;
-    let path = f.new_chat("Plan").await;
-    f.log.lock().await.decision = Some(Question::new("terminal"));
-    let worker = tokio::spawn(engine::serve(f.app.clone()));
-    let initial = f
-        .wait_for(&path, |v| {
-            v["chat"]["status"] == "idle" && v["chat"]["pendingCount"] == 1
-        })
+async fn async_decision_withdrawn_or_superseded_does_not_resurface_or_start_a_run() {
+    for phase in ["withdrawn", "superseded", "reservation-superseded"] {
+        let f = Fixture::new().await;
+        let path = f.new_chat("Plan").await;
+        f.log.lock().await.decision = Some(Question::new("terminal"));
+        let worker = tokio::spawn(engine::serve(f.app.clone()));
+        let initial = f
+            .wait_for(&path, |v| {
+                v["chat"]["status"] == "idle" && v["chat"]["pendingCount"] == 1
+            })
+            .await;
+        f.log.lock().await.decision.as_mut().unwrap().phase = phase;
+        f.post(
+            &format!("{path}/respond"),
+            "owner",
+            &reply(&initial["pending"][0]),
+            StatusCode::OK,
+        )
         .await;
-    f.log.lock().await.decision.as_mut().unwrap().phase = "withdrawn";
-    f.post(
-        &format!("{path}/respond"),
-        "owner",
-        &reply(&initial["pending"][0]),
-        StatusCode::OK,
-    )
-    .await;
-    let failed = f.wait_for(&path, |v| v["chat"]["status"] == "error").await;
-    assert_eq!(failed["pending"], json!([]));
-    assert_eq!(failed["chat"]["pendingCount"], 0);
-    assert_eq!(f.log.lock().await.turns.len(), 1);
-    assert!(
-        f.log
-            .lock()
-            .await
-            .decision
-            .as_ref()
-            .unwrap()
-            .posts
-            .is_empty()
-    );
-    f.shutdown(worker).await;
+        let failed = f.wait_for(&path, |v| v["chat"]["status"] == "error").await;
+        assert_eq!(failed["pending"], json!([]));
+        assert_eq!(failed["chat"]["pendingCount"], 0);
+        assert_eq!(f.log.lock().await.turns.len(), 1);
+        assert_eq!(
+            f.get("/api/attention", "owner", StatusCode::OK).await["items"],
+            json!([])
+        );
+        assert_eq!(
+            f.log.lock().await.decision.as_ref().unwrap().posts.len(),
+            usize::from(phase != "withdrawn")
+        );
+        f.shutdown(worker).await;
+    }
 }
 
 #[tokio::test]
