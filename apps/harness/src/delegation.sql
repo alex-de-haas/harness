@@ -15,3 +15,14 @@ CREATE TABLE IF NOT EXISTS delegated_chats (
     revision INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS delegation_parent ON delegated_chats(parent_job);
+
+-- A response can resume the assigned turn several times. Only traverse
+-- explicit decision edges. Ordinary messages in that chat stay private.
+CREATE VIEW IF NOT EXISTS assignment_turns AS
+WITH RECURSIVE chain(child,job) AS (
+    SELECT child,job FROM delegated_chats WHERE job IS NOT NULL
+    UNION
+    SELECT chain.child,r.job FROM chain JOIN decision_replies r ON r.source=chain.job
+        JOIN jobs j ON j.id=r.job AND j.chat=chain.child
+)
+SELECT child,job FROM chain;

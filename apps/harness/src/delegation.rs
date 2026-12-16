@@ -101,7 +101,7 @@ pub(crate) async fn validate(db: &mut SqliteConnection, parent: &str, v: &Value)
     )
     .await?;
     let full:bool=sqlx::query_scalar("SELECT (SELECT count(*) FROM delegated_chats WHERE parent_job=?)>=8
-        OR (SELECT count(*) FROM delegated_chats d JOIN jobs j ON j.id=d.job JOIN chats c ON c.id=d.child
+        OR (SELECT count(DISTINCT d.child) FROM assignment_turns d JOIN jobs j ON j.id=d.job JOIN chats c ON c.id=d.child
           WHERE c.owner=(SELECT owner FROM chats WHERE id=?) AND j.state IN ('queued','starting','running','stopping'))>=16")
         .bind(parent_job).bind(parent).fetch_one(db).await?;
     if full {
@@ -133,7 +133,7 @@ pub(crate) async fn check_assignment(db: &SqlitePool, job: &str) -> Result<()> {
     let result: Option<(i64, Option<String>)> = sqlx::query_as(
         "SELECT d.revision,p.data FROM delegated_chats d JOIN chats c ON c.id=d.child
          LEFT JOIN profiles p ON p.id=d.profile AND p.owner=c.owner
-         WHERE d.job=?",
+         JOIN assignment_turns a ON a.child=d.child WHERE a.job=?",
     )
     .bind(job)
     .fetch_optional(db)
@@ -321,9 +321,12 @@ async fn status(app: &App, owner: &str, parent: &str, input: &Value) -> Result<V
         .map(|_| api::field(input, "childSessionId", 36))
         .transpose()?;
     let rows = sqlx::query(
-        "SELECT d.child,COALESCE(j.state,'cancelled') state,j.snapshot,j.pending,j.reason
+        "SELECT d.child,COALESCE(j.state,'cancelled') state,j.snapshot,
+        EXISTS(SELECT 1 FROM assignment_turns a JOIN open_decisions o ON o.id=a.job
+          WHERE a.child=d.child) AS pending,j.reason
         FROM chat_links l JOIN delegated_chats d ON d.child=l.child JOIN chats c ON c.id=d.child
-        LEFT JOIN jobs j ON j.id=d.job AND j.chat=d.child
+        LEFT JOIN jobs j ON j.chat=d.child AND j.seq=(
+            SELECT max(t.seq) FROM assignment_turns a JOIN jobs t ON t.id=a.job WHERE a.child=d.child)
         WHERE l.parent=? AND l.kind='delegate' AND c.owner=? AND (? IS NULL OR d.child=?)
         ORDER BY d.rowid DESC LIMIT 33",
     )

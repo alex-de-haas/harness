@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChartNoAxesColumn, ChevronRight, FolderGit2, Maximize2, Menu, MessageSquare, PanelLeft, PanelRight, Pin, Trash2 } from 'lucide-react'
-import { Attention, DraftAnswers } from './Decisions'
+import { Attention, DraftAnswers, useAnswers } from './Decisions'
 import { Pins } from './Links'
 import { api, forget, HttpError, login, read, save } from './api'
 import { useAction, useData } from './data'
@@ -92,7 +92,6 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   const [collapsed, collapse] = useState(false)
   const [drawer, showDrawer] = useState(false)
   const [anchor, jump] = useState('')
-  const [answers] = useState(() => new Map<string, FormData>())
   const { screen, panel } = view
   const [action, manage] = useState<ChatAction | null>(null)
   const [areaAction, manageArea] = useState<AreaAction | null>(null)
@@ -105,6 +104,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   const path = view.chat ? 'chats/' + encodeURIComponent(view.chat) : ''
   const active = list?.find(c => c.id === view.chat)
   const history = useData<History>(path || null, active && ['running', 'queued'].includes(active.status) ? 1400 : 5500)
+  const answers = useAnswers(history.data, history.started)
   const areaId = active?.workspaceId || history.data?.chat.workspaceId || view.area
   const area = areas.find(item => item.id === areaId)
   const connections = useData<{ connections: Connection[] }>('connections')
@@ -225,7 +225,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
         <Preferences catalog={catalog} refresh={profiles.refresh} close={() => visit('')} section={view.section}
           running={list?.filter(chat => chat.status === 'running').length} />
       </Suspense> : screen === 'attention' ?
-        <Attention chats={list} areas={areas} select={followLink} refresh={refresh} /> :
+        <Attention chats={list} areas={areas} select={followLink} refresh={() => { chats.refresh(); history.refresh() }} /> :
       screen === 'diagnostics' ? <Suspense fallback={<Loading />}>
         <Diagnostics key={view.chat || areaId} chatId={view.chat || undefined} workspaceId={areaId || undefined}
           onChat={followLink} catalog={catalog} onAnalyze={(profileId, draft) => {

@@ -16,10 +16,14 @@ export function useAction() {
   return { run, busy }
 }
 
+// Order reads relative to completed writes, including reads still in flight.
+let sequence = 0
+export function requestMark() { return ++sequence }
+
 // Schedule the next poll only after the previous one resolves. Keep the last
 // snapshot on transient errors but never display it under a different URL.
 export function useData<T>(path: string | null, interval = 0) {
-  const [snapshot, setSnapshot] = useState<{ path: string; value?: T; error?: Error }>()
+  const [snapshot, setSnapshot] = useState<{ path: string; started?: number; value?: T; error?: Error }>()
   const [revision, bump] = useState(0)
   const refresh = useCallback(() => bump(n => n + 1), [])
   useEffect(() => {
@@ -30,10 +34,11 @@ export function useData<T>(path: string | null, interval = 0) {
     async function update() {
       if (!path) return
       try {
+        const started = requestMark()
         const value = await api<T>(path, 'GET', undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
-        if (!aborted) setSnapshot({ path, value })
+        if (!aborted) setSnapshot({ path, value, started })
       } catch (error) {
-        if (!aborted) setSnapshot(prev => ({ path, value: prev?.path === path ? prev.value : undefined, error: error as Error }))
+        if (!aborted) setSnapshot(prev => ({ ...(prev?.path === path ? prev : {}), path, error: error as Error }))
       }
       if (!aborted && interval) timer = window.setTimeout(update, document.hidden ? 20_000 : interval)
     }
@@ -50,5 +55,5 @@ export function useData<T>(path: string | null, interval = 0) {
     }
   }, [path, interval, revision, refresh])
   const active = snapshot?.path === path ? snapshot : null
-  return { data: active?.value, error: active?.error, refresh }
+  return { data: active?.value, started: active?.started, error: active?.error, refresh }
 }

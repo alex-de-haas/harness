@@ -8,6 +8,7 @@ use axum::{
 };
 use tower::ServiceExt;
 mod area_tests;
+mod decision_tests;
 mod diagnostics_tests;
 mod input_tests;
 mod link_tests;
@@ -132,6 +133,7 @@ struct AgentLog {
     stop_polls: usize,
     downloads: usize,
     receipts: usize,
+    decision: Option<decision_tests::Question>,
 }
 type SharedLog = Arc<Mutex<AgentLog>>;
 
@@ -225,6 +227,9 @@ async fn stop_run(
 
 async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Response {
     let mut log = log.lock().await;
+    if let Some(data) = decision_tests::observe(&mut log, &run) {
+        return data.into_response();
+    }
     assert_eq!(log.turns.last().unwrap().0, run);
     let phase = match log.scenario {
         Scenario::KeepRunning => "running",
@@ -283,6 +288,7 @@ fn agent_routes(log: SharedLog) -> Router {
         }))
         .route("/sessions/{id}/runs/{run}", put(start_run))
         .route("/runs/{id}", get(read_run))
+        .route("/runs/{id}/responses", post(decision_tests::respond))
         .route("/runs/{id}/events", get(recovery_tests::events))
         .route("/runs/{id}/outputs/{key}", get(output_tests::download))
         .route("/runs/{id}/outputs/{key}/ack", put(output_tests::receipt))

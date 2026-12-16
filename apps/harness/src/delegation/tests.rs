@@ -209,6 +209,63 @@ async fn workflow_bound_to_owner_admission_and_original_turn() {
         call(&inspect).await.ok().unwrap()["children"][0]["result"],
         "Review complete"
     );
+    let mut source: String = sqlx::query_scalar("SELECT job FROM delegated_chats WHERE child=?")
+        .bind(result_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    for text in ["Continued review", "Final review"] {
+        let next = id();
+        sqlx::query(
+            "INSERT INTO jobs(id,chat,text,selection,state,context,reason)
+            VALUES(?,?,'reply','{}','queued','none','answer')",
+        )
+        .bind(&next)
+        .bind(result_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO decision_replies(job,source,decision,revision,generation,request,response)
+            VALUES(?,?,'q','1','g',?,'{}')",
+        )
+        .bind(&next)
+        .bind(&source)
+        .bind(id())
+        .execute(&db)
+        .await
+        .unwrap();
+        let queued = call(&inspect).await.ok().unwrap();
+        assert_eq!(queued["children"][0]["state"], "queued");
+        assert!(queued["children"][0]["result"].is_null());
+        sqlx::query("UPDATE jobs SET state='running',pending=1,snapshot=? WHERE id=?")
+            .bind(json!({"generation":"g","pending":[{"id":"q","revision":"1","delivery":"continue_run"}]}).to_string())
+            .bind(&next).execute(&db).await.unwrap();
+        let running = call(&inspect).await.ok().unwrap();
+        assert_eq!(running["children"][0]["state"], "running");
+        assert_eq!(running["children"][0]["needsAttention"], true);
+        sqlx::query("UPDATE jobs SET state='succeeded',pending=0,snapshot=? WHERE id=?")
+            .bind(json!({"result":{"text":text}}).to_string())
+            .bind(&next)
+            .execute(&db)
+            .await
+            .unwrap();
+        source = next;
+    }
+    sqlx::query(
+        "INSERT INTO jobs(id,chat,text,selection,state,context,reason,snapshot)
+        VALUES(?,?,'unrelated','{}','succeeded','none','',?)",
+    )
+    .bind(id())
+    .bind(result_id)
+    .bind(json!({"result":{"text":"Private message"}}).to_string())
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&inspect).await.ok().unwrap()["children"][0]["result"],
+        "Final review"
+    );
     // A settings change before enqueue (e.g. while the user's grant was
     // revalidated) must take effect even if the earlier callback check passed.
     let mut args = request["input"].clone();
@@ -227,6 +284,7 @@ async fn workflow_bound_to_owner_admission_and_original_turn() {
         .await
         .unwrap();
     assert!(check_assignment(&db, &assignment).await.is_err());
+    assert!(check_assignment(&db, &source).await.is_err());
     sqlx::query("DELETE FROM jobs WHERE id=?")
         .bind(&assignment)
         .execute(&db)

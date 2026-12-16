@@ -1,14 +1,38 @@
 import { ArrowUpRight, CircleAlert, CircleCheck, MessageCircleQuestion, ShieldCheck } from 'lucide-react'
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { api, requestId } from './api'
-import { useAction, useData } from './data'
-import type { Chat, Decision, Question } from './model'
+import { requestMark, useAction, useData } from './data'
+import type { Chat, Decision, History, Question } from './model'
 import type { Workspace } from './workspaces'
 import { Badge, Button, Loading, Retry, cn } from './ui'
 
-// A reply draft belongs to this user and exact provider request. Keep it
-// in memory when switching between the inbox and the chat.
-export const DraftAnswers = createContext<Map<string, FormData> | null>(null)
+// The inbox and chat can show the same request before, during and after a
+// POST. Keep the form and idempotency key scoped to this signed-in user.
+type Attempt = { state: 'submitted'; confirmed: number } | { state: 'sending' | 'pending' | 'failed'; id: string; payload: string }
+
+export function useAnswers(history?: History, started = 0) {
+  const [drafts] = useState(() => new Map<string, FormData>())
+  const [attempts, setAttempts] = useState<Record<string, Attempt>>({})
+  // Discard confirmations for requests no longer present in this chat.
+  useEffect(() => {
+    if (!history || !Object.keys(attempts).length) return
+    const prefix = 'chats/' + encodeURIComponent(history.chat.id) + ':'
+    const open = new Set(history.pending?.map(item => prefix + decisionKey(item)))
+    const closed = Object.keys(attempts).filter(key => {
+      const item = attempts[key]
+      return key.startsWith(prefix) && item.state === 'submitted' && started > item.confirmed && !open.has(key)
+    })
+    if (!closed.length) return
+    setAttempts(previous => {
+      const kept = { ...previous }
+      for (const key of closed) delete kept[key]
+      return kept
+    })
+  }, [history, started, attempts])
+  return { drafts, attempts, setAttempts, started }
+}
+
+export const DraftAnswers = createContext<ReturnType<typeof useAnswers> | null>(null)
 export const decisionKey = (d: Decision) => JSON.stringify([d.runId, d.generation, d.id, d.revision])
 
 function answer(question: Question, data: FormData) {
@@ -20,45 +44,72 @@ function answer(question: Question, data: FormData) {
   return question.multiple ? values : values[0]
 }
 
-export function Respond({ path, decision, refresh, inbox = false }: {
-  path: string; decision: Decision; refresh: () => void; inbox?: boolean
+export function Respond({ path, decision, refresh, inbox = false, inboxStarted }: {
+  path: string; decision: Decision; refresh: () => void; inbox?: boolean; inboxStarted?: number
 }) {
-  const drafts = useContext(DraftAnswers)
-  const key = decisionKey(decision)
-  const draft = drafts?.get(key)
-  const [submitted, confirm] = useState(false)
+  const local = useAnswers()
+  const { drafts, attempts, setAttempts, started } = useContext(DraftAnswers) ?? local
+  const key = path + ':' + decisionKey(decision)
+  const draft = drafts.get(key)
+  const next = decision.delivery === 'next_turn'
+  // A queued answer can fail or be cancelled before the very next poll.
+  // Only a GET started after confirmation can reopen the same revision.
+  const prior = attempts[key]
+  const snapshot = inbox ? inboxStarted ?? 0 : started
+  const attempt = next && prior?.state === 'submitted' && snapshot > prior.confirmed ? undefined : prior
   const [warning, setWarning] = useState('')
-  const { busy, run } = useAction()
+  const action = useAction()
+  const busy = action.busy || attempt?.state === 'sending'
   if (!decision.runId || !decision.generation) {
     return <p role="alert" className="text-sm text-caution">Не удалось определить запуск для ответа. Обновите чат.</p>
   }
-  const send = (response: unknown) => run(async () => {
-    await api(path + '/respond', 'POST', {
-      runId: decision.runId, generation: decision.generation,
-      decisionId: decision.id, decisionRevision: decision.revision, requestId: requestId(), response,
-    })
-    drafts?.delete(key)
-    confirm(true)
-    refresh()
+  const record = (value: Attempt) => setAttempts(previous => ({ ...previous, [key]: value }))
+  const send = (response: unknown) => action.run(async () => {
+    if (busy || attempt?.state === 'submitted') return
+    const payload = JSON.stringify(response)
+    const id = attempt?.payload === payload ? attempt.id : requestId()
+    record({ state: 'sending', id, payload })
+    try {
+      const result = await api<{ state?: string }>(path + '/respond', 'POST', {
+        runId: decision.runId, generation: decision.generation,
+        decisionId: decision.id, decisionRevision: decision.revision, requestId: id, response,
+      })
+      if (result?.state === 'pending') {
+        record({ state: 'pending', id, payload })
+        return
+      }
+      if (next && result?.state !== 'queued' && result?.state !== 'applied')
+        throw new Error('Harness не подтвердил приём ответа.')
+      drafts.delete(key)
+      record({ state: 'submitted', confirmed: requestMark() })
+    } catch (error) {
+      record({ state: 'failed', id, payload })
+      throw error
+    } finally { refresh() }
   })
   return <section className={cn('space-y-3 text-sm', !inbox && 'rounded-xl border border-caution/30 bg-caution/5 p-4')}>
     <h3 className="flex items-center gap-2 font-semibold">
-      {!inbox && <CircleAlert className="text-caution" />}{decision.title || decision.toolName || 'Агент ждёт ответа'}
+      {!inbox && <CircleAlert className="text-caution" />}{decision.title || decision.toolName || (next ? 'Вопрос агента' : 'Агент ждёт ответа')}
     </h3>
+    {next && attempt?.state !== 'submitted' && <p className="text-muted">
+      Агент может продолжать работу. Он получит ответ на следующем ходу в этом же чате.
+    </p>}
     {decision.kind === 'approval' && decision.input != null && <details>
       <summary>Параметры запроса {decision.toolName}</summary>
       <pre className="mt-2 max-h-60 overflow-auto rounded-lg border bg-paper p-3 text-xs whitespace-pre-wrap">
         {JSON.stringify(decision.input, null, 2)}
       </pre>
     </details>}
-    {submitted ? <p role="status" className="flex items-center gap-2 text-active"><CircleCheck />Ответ передан провайдеру</p> :
-    decision.delivery === 'next_turn' ? <p role="alert" className="text-caution">
-      Провайдер ждёт ответ в следующем запуске. Эта версия Harness поддерживает ответы только в текущем запуске.
+    {attempt?.state === 'pending' && <p role="status" className="text-caution">
+      Передача ответа пока не подтверждена. Можно повторить отправку.
+    </p>}
+    {attempt?.state === 'submitted' ? <p role="status" className="flex items-center gap-2 text-active">
+      <CircleCheck />{next ? 'Ответ принят для следующего хода в этом чате' : 'Ответ передан провайдеру'}
     </p> : decision.kind === 'approval' ? <div className="flex gap-2">
       <Button size="sm" disabled={busy} onClick={() => send({ kind: 'approval', decision: 'allow' })}>Разрешить</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => send({ kind: 'approval', decision: 'deny' })}>Отклонить</Button>
     </div> : <form className="space-y-3" onChange={event => {
-      drafts?.set(key, new FormData(event.currentTarget))
+      drafts.set(key, new FormData(event.currentTarget))
     }} onSubmit={event => {
       event.preventDefault()
       const data = new FormData(event.currentTarget)
@@ -70,7 +121,7 @@ export function Respond({ path, decision, refresh, inbox = false }: {
       setWarning('')
       void send({ kind: 'question', answers: Object.fromEntries(entries) })
     }}>
-      {decision.questions?.map(question => <fieldset key={question.id} className="space-y-2">
+      {decision.questions?.map(question => <fieldset key={question.id} disabled={busy} className="space-y-2">
         <legend className="mb-1 font-medium">{question.text}</legend>
         {question.options?.map(option => <label key={option.id} className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 hover:bg-soft has-checked:border-active has-checked:bg-selected">
           <input defaultChecked={draft?.getAll('option:' + question.id).includes(option.id)} type={question.multiple ? 'checkbox' : 'radio'} value={option.id} name={'option:' + question.id}
@@ -110,14 +161,14 @@ export function Attention({ chats, areas, select, refresh }: {
         <CircleCheck className="size-[18px] text-active" />Все запросы обработаны
       </div>}
       {!!items?.length && <h2 className="flex items-center gap-2 text-base font-semibold">
-        Ожидают действий <Badge className="border-line">{items.length}</Badge>
+        Открытые запросы <Badge className="border-line">{items.length}</Badge>
       </h2>}
       {items?.map(({ chatId, decision, interrupted }) => {
         const chat = chats?.find(c => c.id === chatId)
         const area = areas.find(a => a.id === chat?.workspaceId)
         const approval = decision?.kind === 'approval'
         const Icon = interrupted ? CircleAlert : approval ? ShieldCheck : MessageCircleQuestion
-        return <article key={decision ? decisionKey(decision) : chatId}
+        return <article key={decision ? chatId + ':' + decisionKey(decision) : chatId}
           className="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
             <span className={cn('flex items-center gap-2 font-medium', approval || interrupted ? 'text-caution' : 'text-link')}>
@@ -128,7 +179,7 @@ export function Attention({ chats, areas, select, refresh }: {
               <span className="truncate">{area && area.title + ' / '}{chat?.title || 'Открыть чат'}</span><ArrowUpRight />
             </button>
           </div>
-          {decision && <Respond decision={decision} inbox path={'chats/' + encodeURIComponent(chatId)}
+          {decision && <Respond decision={decision} inbox inboxStarted={inbox.started} path={'chats/' + encodeURIComponent(chatId)}
             refresh={() => { inbox.refresh(); refresh() }} />}
           {interrupted && <p>Связь прервалась. Проверьте состояние запуска в чате перед ответом.</p>}
         </article>
