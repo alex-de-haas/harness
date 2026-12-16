@@ -14,21 +14,24 @@ async function fixture(page) {
     'chats/chat/usage': { rows:[{label:'Daily',remaining:47,unit:'%'}] },
     connections: { connections:[{id:'conn',provider:'Agent',name:'Local',ready:true,models:[{id:'one',name:'Model',efforts:[]}]}] },
     profiles: { profiles:[] },
-    'chats/chat/diagnostics': {title:'Проверка', turns:[turn,{...turn,id:'second',calls:[{...base,id:32,state:'failed',truncated:true}]}]},
+    'chats/chat/diagnostics': {title:'Проверка', turns:[turn,{...turn,id:'second',calls:[{
+      ...base, id:32, state:'failed', truncated:true, outputTruncated:true,
+      output:1048576, outputStored:720, outputTokens:207986, outputSource:'tokenizer', inputTokens:5, inputSource:'reported',
+    }]}]},
     'workspaces/w/diagnostics': {title:'Новая область',chats:[{id:'chat',title:'Проверка',turns:2,errors:1,calls:2,tokens:164,estimated:true}]},
   }
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname.slice(5)
     if (/diagnostics\/\d+$/.test(path)) {
       calls.push(path)
-      return route.fulfill({ json:{arguments:'{"path":"cache.rs"}',output:'fn main() {}'.repeat(60)} })
+      return route.fulfill({ json:{arguments:'{"path":"cache.rs"}',output:'fn main() {}'.repeat(60),outputHeadBytes:360} })
     }
     return route.fulfill({json:responses[path] ?? {}})
   })
   return calls
 }
 
-for (const width of [390,1280]) {
+for (const width of [320,390,1280]) {
   test('diagnostics load tool details vertically and navigate repeats at ' + width, async ({page}) => {
     await page.setViewportSize({width,height:820})
     const calls = await fixture(page)
@@ -36,6 +39,14 @@ for (const width of [390,1280]) {
     await expect(page.getByText('Осталось 47%')).toBeVisible()
     await btn(page,'Диагностика').click()
     await btn(page,'Ошибки 1').click()
+    await expect(page.getByLabel('Ошибка', {exact:true})).toBeVisible()
+    await expect(page.getByLabel('Усечён результат')).toBeVisible()
+    await expect(page.locator('.dg-row .dg-tokens')).toHaveText(/207\s991/)
+    if (width > 1000) {
+      await expect(page.locator('.dg-row .dg-output')).toHaveText('1 МБ')
+      await page.getByLabel('Усечён результат').hover()
+      await expect(page.getByRole('tooltip')).toContainText('Усечён результат в диагностике')
+    }
     expect(calls).toEqual([])
     await btn(page,'read_file · вызов №2').click()
     const details = page.locator('.dg-detail pre')
@@ -44,6 +55,9 @@ for (const width of [390,1280]) {
     expect(input.bottom).toBeLessThan(output.top)
     expect(input.width).toBeCloseTo(output.width)
     expect(output.right).toBeLessThanOrEqual(width)
+    await expect(page.getByText('Фрагмент · 720 Б')).toBeVisible()
+    await expect(page.getByText(/Пропущено/)).toBeVisible()
+    expect(await page.locator('.dg-data').evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1)
     expect(calls).toEqual(['chats/chat/diagnostics/32'])
     await btn(page,'Повтор вызова №1').click()
     await expect(btn(page,'read_file · вызов №1')).toHaveAttribute('aria-expanded','true')
@@ -53,3 +67,62 @@ for (const width of [390,1280]) {
     await expect(page.getByText('Осталось 47%')).toBeVisible()
   })
 }
+
+test('diagnostic retention changes only the threshold and clears only after explicit confirmation', async ({page}) => {
+  await fixture(page)
+  let state = { days:30, bytes:10240, calls:9, eligibleBytes:4096, eligibleCalls:4 }
+  const mutations = []
+  await page.route('**/api/settings/diagnostics**', route => {
+    const request = route.request()
+    if (request.method() !== 'GET') {
+      mutations.push([request.method(),new URL(request.url()).pathname,request.postDataJSON()])
+      if (request.method() === 'PUT') state = { ...state, days:60, eligibleBytes:2048, eligibleCalls:2 }
+      if (request.method() === 'POST') state = { ...state, bytes:8192, calls:7, eligibleBytes:0, eligibleCalls:0 }
+    }
+    return route.fulfill({ json:state })
+  })
+  await page.goto('/?screen=profiles')
+  await btn(page,'Диагностика').click()
+  await expect(page.getByText(/Автоматического удаления нет/)).toBeVisible()
+  const days = page.getByRole('spinbutton')
+  await expect(days).toHaveValue('30')
+  await expect(page.getByText('4 КБ')).toBeVisible()
+  await days.fill('0')
+  await expect(btn(page,'Сохранить')).toBeDisabled()
+  await days.fill('3651')
+  await expect(btn(page,'Сохранить')).toBeDisabled()
+  await days.fill('60')
+  await expect(btn(page,'Очистить данные')).toBeDisabled()
+  await btn(page,'Сохранить').click()
+  await expect(page.getByText('2 КБ')).toBeVisible()
+  await btn(page,'Очистить данные').click()
+  await expect(page.getByRole('dialog')).toContainText('старше 60 дней')
+  await btn(page,'Отмена').click()
+  expect(mutations).toEqual([['PUT','/api/settings/diagnostics',{days:60}]])
+  await btn(page,'Очистить данные').click()
+  await btn(page,'Очистить').click()
+  await expect(page.getByText('8 КБ')).toBeVisible()
+  await expect(btn(page,'Очистить данные')).toBeDisabled()
+  expect(mutations).toEqual([
+    ['PUT','/api/settings/diagnostics',{days:60}],
+    ['POST','/api/settings/diagnostics/clear',{days:60,confirm:true}],
+  ])
+})
+
+test('analysis drafts include only the selected turn’s aggregate tool metrics, even after viewing raw data', async ({page}) => {
+  const calls = await fixture(page)
+  await page.route('**/api/profiles', route => route.fulfill({ json:{ profiles:[
+    { id:'review', name:'Аналитик', model:'one', connectionId:'conn', effort:null, instructions:'', mcpLaunch:false },
+  ] } }))
+  await page.goto('/?chat=chat&screen=diagnostics')
+  await page.getByRole('button', { name:/^Ход 2 ·/ }).click()
+  await btn(page,'read_file · вызов №2').click()
+  await expect(page.getByText(/cache\.rs/)).toBeVisible()
+  await btn(page,'Анализ профилем').click()
+  await page.getByRole('dialog').getByRole('combobox').selectOption('review')
+  await btn(page,'Открыть черновик').click()
+  const draft = page.getByRole('textbox', { name:'Сообщение' })
+  await expect(draft).toHaveValue(/"read_file" — 1 \/ 1 \/ 1 \/ 1 \/ 207\s991/)
+  expect(await draft.inputValue()).not.toMatch(/cache\.rs|fn main/)
+  expect(calls).toEqual(['chats/chat/diagnostics/32'])
+})

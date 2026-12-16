@@ -148,10 +148,10 @@ async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
         include_str!("areas.sql"),
         include_str!("links.sql"),
         include_str!("delegation.sql"),
-        include_str!("diagnostics/schema.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&db).await?;
     }
+    diagnostics::initialize(&db).await?;
     Ok(db)
 }
 fn router(app: App, dist: PathBuf) -> Router {

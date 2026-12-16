@@ -99,12 +99,13 @@
 .dg-row:hover, .dg-row[data-open=true], .dg-detail { background: var(--dg-hover); }
 .dg-calls .dg-detail { border-top: 0; padding: 4px 16px 16px 38px; overflow-wrap: anywhere; }
 .dg-detail pre { max-height: clamp(9rem,27vh,20rem); tab-size: 2; }
-.dg-turn { width: 9%; text-align: right; color: var(--color-muted); }
-.dg-state { width: 19%; }
-.dg-duration, .dg-output, .dg-tokens { width: 14%; text-align: right; overflow-wrap: anywhere; }
+.dg-turn { width: 8%; text-align: right; color: var(--color-muted); }
+.dg-state { width: 17%; }
+.dg-duration, .dg-input, .dg-output, .dg-tokens { width: 11.5%; text-align: right; overflow-wrap: anywhere; }
+.dg-tokens { width: 13%; }
 .dg-row .dg-tokens { font-weight: 500; }
 
-@container diagnostics (max-width: 805px) {
+@container diagnostics (max-width: 930px) {
   .dg-columns { padding-inline: 12px; gap: 6px; }
   .dg-calls th, .dg-calls td { padding-inline: 9px; }
   .dg-chart { padding-inline: 16px; }
@@ -112,10 +113,12 @@
   .dg-chart-foot span:first-child { display: none; }
   .dg-chart-foot > span { width: 100%; }
   .dg-chart-foot b { margin-left: auto; }
+  .dg-label { display: none; }
+  .dg-state { width: 68px; text-align: center; }
+  .dg-duration, .dg-input, .dg-output { width: 12.5%; }
 }
-@container diagnostics (max-width: 685px) {
-  /* The expanded payload still spans six columns. Let the hidden columns
-     collapse instead of reserving two empty cells on narrow screens. */
+@container diagnostics (max-width: 730px) {
+  /* The expanded payload still spans all columns. Let hidden fields collapse. */
   .dg-calls { table-layout: auto; }
   .dg-calls .dg-detail > div, .dg-row button { contain: inline-size; }
   .dg-bar { min-width: 22px; }
@@ -134,7 +137,7 @@
   .dg-value span, .dg-total strong span { position: static; clip-path: none; width: auto; height: auto; color: var(--color-muted); font-weight: 400; }
   .dg-value span { display: block; font-size: 12px; }
   .dg-filters { margin: 0; width: 100%; }
-  .dg-output, .dg-label { display: none; }
+  .dg-input, .dg-output { display: none; }
   .dg-state { width: 62px; text-align: center; }
   .dg-calls th.dg-state { font-size: 12px; }
   .dg-turn { width: 64px; }
@@ -167,7 +170,7 @@
   .dg-bar { min-width: 19px; }
   .dg-analyze svg, .dg-period svg:first-child, .dg-chart-foot .dg-meter { display: none; }
   .dg-calls th.dg-state { font-size: 0; }
-  .dg-state { width: 24px; }
+  .dg-state { width: 46px; }
   .dg-calls th, .dg-calls td { padding-inline: 4px; }
   .dg-filters button { padding-inline: 2px; }
 }

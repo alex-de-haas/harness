@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Blocks, BookOpen, Check, CodeXml, FileText, Headphones, Plus, ScanSearch, SlidersHorizontal, Trash2, Waypoints, Zap } from 'lucide-react'
+import { Blocks, BookOpen, ChartNoAxesColumn, Check, CodeXml, FileText, Headphones, Plus, ScanSearch, SlidersHorizontal, Trash2, Waypoints, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from './api'
 import { useAction, useData } from './data'
@@ -10,6 +10,7 @@ import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { InputSettings } from './InputSettings'
 import { SkillLibrary, SkillPicker } from './Skills'
 import { McpSettings } from './McpSettings'
+import { DiagnosticSettings } from './DiagnosticSettings'
 import './preferences.css'
 
 function Global({ runs, running }: { runs: boolean; running?: number }) {
@@ -129,6 +130,7 @@ const pages = {
   prompts: { title: 'Промпты', Icon: BookOpen },
   voice: { title: 'Голос', Icon: Headphones },
   mcp: { title: 'Инструменты MCP', Icon: SlidersHorizontal },
+  diagnostics: { title: 'Диагностика', Icon: ChartNoAxesColumn },
 }
 type Page = keyof typeof pages | 'profiles'
 const profileIcons = [CodeXml, Waypoints, ScanSearch]
@@ -172,7 +174,8 @@ export function Preferences({ catalog, refresh, close, section, running }: {
         {page === 'profiles' ? <EditProfile key={profile?.id ?? 'new'} catalog={catalog} profile={profile}
           done={next => { select(next); refresh() }} /> :
           page === 'runs' || page === 'instructions' ? <Global runs={page === 'runs'} running={running} /> :
-          page === 'mcp' ? <McpSettings /> : page === 'skills' ? <SkillLibrary /> : <InputSettings section={page} />}
+          page === 'mcp' ? <McpSettings /> : page === 'skills' ? <SkillLibrary /> :
+          page === 'diagnostics' ? <DiagnosticSettings /> : <InputSettings section={page} />}
       </div>
     </div>
   </section>

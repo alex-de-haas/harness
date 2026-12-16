@@ -288,7 +288,28 @@ impl Blocks {
             }
         } else {
             item["retainedSummary"] = json!(false);
-            for key in ["name", "state", "input", "output", "truncated", "command"] {
+            // A tool.output frame can be just the last delta. Only a
+            // completed payload can establish a size or replace a preview.
+            if kind == "tool.output" {
+                if item["output"].is_null() && data["output"].is_string() {
+                    item["output"] = data["output"].clone();
+                    item["truncated"] = json!(true);
+                }
+                return;
+            }
+            if data["output"].is_string() {
+                item["truncated"] = json!(data["truncated"] == true);
+                item["outputMetrics"] = data["outputMetrics"].clone();
+            }
+            for key in [
+                "name",
+                "state",
+                "input",
+                "inputPreview",
+                "inputMetrics",
+                "output",
+                "command",
+            ] {
                 if let Some(v) = data.get(key) {
                     item[key] = v.clone();
                 }
@@ -305,9 +326,30 @@ impl Blocks {
                 previous["retainedSummary"] = json!(false);
             }
             if let (Some(a), Some(b)) = (previous.as_object_mut(), current.as_object()) {
+                // Older providers could deliver the complete result in the
+                // journal and only a prefix in the snapshot. Keep the matching
+                // text and metadata together, including the truncation flag.
+                let keep_result = key == "tools"
+                    && a.contains_key("output")
+                    && !b.contains_key("outputMetrics")
+                    && (a.get("outputMetrics").is_some_and(Value::is_object)
+                        || (a.get("truncated") != Some(&Value::Bool(true))
+                            && a.get("output")
+                                .and_then(Value::as_str)
+                                .zip(b.get("output").and_then(Value::as_str))
+                                .is_some_and(|(result, prefix)| {
+                                    result.len() > prefix.len() && result.starts_with(prefix)
+                                })));
+                if key == "tools" && !keep_result && b.contains_key("output") {
+                    a.remove("truncated");
+                    a.remove("outputMetrics");
+                }
                 for (field, new) in b {
+                    if keep_result && matches!(field.as_str(), "output" | "truncated") {
+                        continue;
+                    }
                     // Streaming snapshots can contain just a clipped prefix.
-                    if matches!(field.as_str(), "text" | "output")
+                    if field == "text"
                         && a.get(field).and_then(Value::as_str).is_some_and(|s| {
                             new.as_str()
                                 .is_some_and(|t| s.len() > t.len() && s.starts_with(t))
@@ -332,5 +374,47 @@ impl Blocks {
         self.items.drain(..cut);
         next[key] = Value::Array(self.items);
         cut > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replay(data: Value, snapshot: Value) -> Value {
+        let mut blocks = Blocks::default();
+        let mut next = json!({"tools":[snapshot]});
+        for (kind, body) in [
+            (
+                "tool.started",
+                json!({"toolCallId":"a","inputPreview":"headtail","inputMetrics":{"headBytes":4}}),
+            ),
+            ("tool.output", json!({"toolCallId":"a","output":"delta"})),
+            ("tool.completed", data),
+        ] {
+            blocks.event(&json!({"data":body}), "toolCallId", kind);
+        }
+        blocks.finish(&mut next, "tools");
+        next["tools"][0].take()
+    }
+
+    #[test]
+    fn tool_previews_and_their_measurements_stay_together() {
+        let prefix = json!({"id":"a","output":"abc","truncated":true});
+        let result = replay(json!({"toolCallId":"a"}), prefix.clone());
+        assert_eq!(result["output"], "abc");
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["inputMetrics"]["headBytes"], 4);
+        assert_eq!(result["inputPreview"], "headtail");
+        let result = replay(json!({"toolCallId":"a","output":"abcdef"}), prefix.clone());
+        assert_eq!(result["output"], "abcdef");
+        assert_ne!(result["truncated"], true);
+        let result = replay(
+            json!({"toolCallId":"a","output":"abcf","outputMetrics":{"headBytes":3},"truncated":true}),
+            prefix,
+        );
+        assert_eq!(result["output"], "abcf");
+        assert_eq!(result["outputMetrics"]["headBytes"], 3);
+        assert_eq!(result["truncated"], true);
     }
 }
