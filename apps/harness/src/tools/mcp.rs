@@ -1,8 +1,6 @@
 use super::*;
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -60,21 +58,26 @@ async fn read(app: &App, owner: &str) -> Result<(String, Policy)> {
             .fetch_optional(&app.db)
             .await?;
     if let Some((revision, data)) = saved {
-        return Ok((revision, serde_json::from_str(&data).map_err(|_| bad())?));
+        let mut policy: Policy = serde_json::from_str(&data).map_err(|_| bad())?;
+        // Imported settings can retain legacy target rules. Only the local
+        // delegation workflow still has Harness-owned preferences.
+        policy.targets.retain(|name, _| name == WORKFLOW);
+        return Ok((revision, policy));
     }
     Ok(Default::default())
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.trim().is_empty() && name.len() <= 200 && !name.chars().any(char::is_control)
+    !name.trim().is_empty()
+        && name.encode_utf16().count() <= 256
+        && !name.chars().any(char::is_control)
 }
 
 async fn write(db: &SqlitePool, owner: &str, edit: Edit) -> Result<String> {
     let policy = edit.policy;
     if policy.default == Mode::Disabled
-        || policy.targets.len() > 200
         || policy.targets.iter().any(|(name, target)| {
-            !valid_name(name)
+            name != WORKFLOW
                 || !digest(&target.identity)
                 || target.rules.len() > MAX_RULES
                 || target
@@ -115,35 +118,81 @@ pub(super) async fn save(
     Ok(Json(json!({"revision":revision})))
 }
 
-async fn directory(app: &App) -> Result<Value> {
-    let snapshot = app
-        .bridge
-        .service(Method::GET, "/app-directory", None)
-        .await?;
-    let agents = snapshot["agents"].clone();
-    if !agents["revision"].is_string() || !agents["targets"].is_array() {
-        return Err(providers::unavailable());
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Source {
+    target_id: String,
+    installation_id: Option<String>,
+    key: String,
+    display_name: String,
+    ready: bool,
+    enabled: bool,
+    revision: String,
+    enabled_tools: Vec<String>,
+}
+
+fn valid_target(id: &str) -> bool {
+    id == CORE
+        || (valid_name(id)
+            && id != "."
+            && id != ".."
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+}
+
+impl Source {
+    fn identity(&self) -> String {
+        providers::fingerprint(&json!([self.target_id, self.installation_id, self.key]))
     }
-    Ok(agents)
+
+    fn reference(&self) -> Value {
+        if self.target_id == CORE {
+            json!({"kind":"core"})
+        } else {
+            json!({"kind":"app", "appId":self.target_id,
+                "installationId":self.installation_id, "key":self.key})
+        }
+    }
 }
 
-fn ready(target: &Value) -> Option<&Value> {
-    target["interfaces"]
-        .as_array()?
-        .iter()
-        .filter(|item| {
-            item["key"].is_string() && item["readiness"] == "ready" && item["url"].is_string()
-        })
-        .min_by_key(|item| item["key"] != "default")
-}
-
-fn identity(target: &Value) -> String {
-    providers::fingerprint(&json!([
-        target["id"],
-        target["installationId"],
-        target["installedAt"],
-        ready(target).map(|i| &i["key"])
-    ]))
+// Reading this small snapshot never probes MCP endpoints or provider catalogs.
+async fn directory(app: &App, actor: &Actor) -> Result<Vec<Source>> {
+    let path = format!("/api/internal/apps/{APP_ID}/mcp/sources");
+    let mut snapshot = app
+        .bridge
+        .identity(&actor.token, Method::GET, &path, None)
+        .await?;
+    let data = snapshot
+        .get_mut("sources")
+        .map(Value::take)
+        .ok_or_else(providers::unavailable)?;
+    let mut sources: Vec<Source> =
+        serde_json::from_value(data).map_err(|_| providers::unavailable())?;
+    let mut seen = HashSet::new();
+    for source in &mut sources {
+        if !valid_target(&source.target_id)
+            || !valid_name(&source.key)
+            || !seen.insert((source.target_id.clone(), source.key.clone()))
+            || source.revision.trim().is_empty()
+            || source.target_id == CORE && source.key != "default"
+            || source.target_id != CORE
+                && !source.installation_id.as_deref().is_some_and(valid_name)
+            || source.enabled_tools.iter().any(|name| !valid_name(name))
+        {
+            return Err(providers::unavailable());
+        }
+        source.enabled_tools.sort_unstable();
+        source.enabled_tools.dedup();
+    }
+    sources.sort_by(|a, b| {
+        (a.target_id != CORE, &a.target_id, &a.key).cmp(&(
+            b.target_id != CORE,
+            &b.target_id,
+            &b.key,
+        ))
+    });
+    Ok(sources)
 }
 
 fn supports(capabilities: &Value, needs: &str) -> bool {
@@ -181,7 +230,7 @@ fn workflow_catalog(installation: &str) -> Value {
         json!({"name":name,"description":description,"definition":definition,"group":"Делегирование"})
     }).collect();
     json!({"id":WORKFLOW,"name":"Harness · Делегирование","identity":workflow_identity(installation),
-        "ready":true,"offered":true,"denied":[],"tools":tools})
+        "ready":true,"key":"default","tools":tools})
 }
 
 fn workflow_selection(policy: &Policy, installation: &str) -> Option<Value> {
@@ -228,91 +277,44 @@ pub(crate) async fn delegation_policy<'a>(
 }
 
 #[derive(Default)]
-struct Plan<'a> {
-    entries: Vec<Value>,
-    skipped: BTreeMap<&'a str, &'static str>,
+struct Plan {
+    entries: Vec<(Value, String)>,
+    skipped: BTreeMap<String, &'static str>,
 }
 
-// Core grants opt external sources in. Existing local opt-outs and exceptions
-// bound to a different installation must never turn into implicit grants.
-// Use the same stable set for the catalog and every executor.
-fn plan<'a>(agents: &'a Value, policy: &Policy) -> Plan<'a> {
-    let mut targets = BTreeMap::new();
-    for target in agents["targets"].as_array().into_iter().flatten() {
-        let (Some(id), Some(interface)) = (target["id"].as_str(), ready(target)) else {
-            continue;
-        };
-        if id == WORKFLOW
-            || target["offered"] != true
-            || (id != CORE && !target["installationId"].is_string())
-            || policy
-                .targets
-                .get(id)
-                .is_some_and(|access| !access.enabled || access.identity != identity(target))
-        {
-            continue;
-        }
-        targets.insert((id != CORE, id), (target, interface));
-    }
+// Core is authoritative for modes and definition bindings. Pin the exact
+// reviewed names as an upper bound and never copy automatic defaults into
+// a provider command. New grants can take effect on the next turn.
+fn plan(sources: &[Source]) -> Plan {
     let mut result = Plan::default();
     let mut bytes = br#"{"targets":[]}"#.len();
-    for ((_, id), (target, interface)) in targets {
-        if result.entries.len() >= MAX_TARGETS {
-            result
-                .skipped
-                .insert(id, "Достигнут лимит в 16 источников на запуск.");
+    for source in sources {
+        if !source.ready || !source.enabled || source.enabled_tools.is_empty() {
             continue;
         }
-        let reference = if id == CORE {
-            json!({"kind":"core"})
-        } else {
-            json!({"kind":"app","appId":id,"installationId":target["installationId"],"key":interface["key"]})
-        };
-        let mut rules = serde_json::Map::new();
-        for (name, rule) in policy.targets.get(id).into_iter().flat_map(|a| &a.rules) {
-            let mut item = json!({"mode":rule.mode});
-            if rule.mode == Mode::Run {
-                item["definition"] = json!(rule.definition);
-            }
-            rules.insert(name.clone(), item);
-        }
-        // Keep the provider's list consistent with Core's own enforcement.
-        // Skip a whole source rather than dropping exceptions to fit the limit.
-        for name in target["deniedTools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if valid_name(name) {
-                rules.insert(name.to_owned(), json!({"mode":"disabled"}));
-            }
-        }
-        if rules.len() > MAX_RULES {
-            result
-                .skipped
-                .insert(id, "Превышен лимит в 512 правил на источник.");
-            continue;
-        }
-        let entry = json!({"target":reference,"policy":{"default":policy.default,"tools":rules}});
+        let entry = json!({"target":source.reference(), "tools":source.enabled_tools});
         let size = entry.to_string().len() + 1;
-        if bytes + size > MCP_BUDGET {
-            result
-                .skipped
-                .insert(id, "Правила не помещаются в запрос к Core.");
+        let limit = if result.entries.len() >= MAX_TARGETS {
+            Some("Достигнут лимит в 16 источников на запуск.")
+        } else if source.enabled_tools.len() > 1000 || bytes + size > MCP_BUDGET {
+            Some("Список инструментов не помещается в запрос к Core.")
+        } else {
+            None
+        };
+        if let Some(reason) = limit {
+            result.skipped.insert(source.identity(), reason);
             continue;
         }
         bytes += size;
-        result.entries.push(entry);
+        result.entries.push((entry, source.revision.clone()));
     }
     result
 }
 
-fn selection(agents: &Value, capabilities: &Value, policy: &Policy) -> Vec<Value> {
-    plan(agents, policy)
-        .entries
+fn selection(plan: Plan, capabilities: &Value) -> (Vec<Value>, Vec<String>) {
+    plan.entries
         .into_iter()
-        .filter(|entry| {
+        .filter(|(entry, _)| {
             supports(
                 capabilities,
                 if entry["target"]["kind"] == "core" {
@@ -322,7 +324,7 @@ fn selection(agents: &Value, capabilities: &Value, policy: &Policy) -> Vec<Value
                 },
             )
         })
-        .collect()
+        .unzip()
 }
 
 pub async fn attach_mcp(
@@ -330,146 +332,121 @@ pub async fn attach_mcp(
     actor: &Actor,
     capabilities: &Value,
     command: &mut Value,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if !supports(capabilities, "mcp.core") && !supports(capabilities, "mcp.apps") {
-        return Ok(());
+        return Ok(None);
     }
-    // Read current grants and rules even on resume. The full tool catalogs
-    // are only needed by the settings editor.
-    let (agents, (_, policy)) = tokio::try_join!(directory(app), read(app, &actor.user))?;
-    let targets = selection(&agents, capabilities, &policy);
-    if !targets.is_empty() {
-        command["mcp"] = json!({"targets":targets});
-    }
-    Ok(())
-}
-
-// A prepared PUT has an immutable digest, even after a busy response. New
-// sources can wait for the next turn. Never retry with superseded rules.
-pub(crate) async fn replay_allowed(app: &App, actor: &Actor, command: &Value) -> Result<bool> {
-    let Some(entries) = command["mcp"]["targets"].as_array() else {
-        return Ok(true);
+    let sources = match directory(app, actor).await {
+        // Keep plain chat usable on older Core and after permission revocation.
+        // Never translate old target-wide grants into reviewed per-tool access.
+        Err(Problem(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN, _)) => return Ok(None),
+        other => other?,
     };
-    let (agents, (_, policy)) = tokio::try_join!(directory(app), read(app, &actor.user))?;
-    let current = plan(&agents, &policy);
-    Ok(entries.iter().all(|entry| current.entries.contains(entry)))
-}
-
-#[derive(Deserialize)]
-struct WireCatalog {
-    tools: Vec<Box<RawValue>>,
-}
-
-// Core can escape non-ASCII characters, the agent hashes JSON.stringify(tool).
-// Preserve key order and normalize the string escapes and insignificant spaces.
-fn definition(raw: &str) -> Result<String> {
-    let mut hash = Sha256::new();
-    let mut bytes = raw.bytes().enumerate();
-    while let Some((start, byte)) = bytes.next() {
-        if byte == b'"' {
-            loop {
-                let (end, current) = bytes.next().ok_or_else(bad)?;
-                match current {
-                    b'\\' => {
-                        bytes.next();
-                    }
-                    b'"' => {
-                        let s: String =
-                            serde_json::from_str(&raw[start..=end]).map_err(|_| bad())?;
-                        hash.update(json!(s).to_string().as_bytes());
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        } else if !byte.is_ascii_whitespace() {
-            hash.update([byte]);
-        }
+    let (targets, revisions) = selection(plan(&sources), capabilities);
+    if targets.is_empty() {
+        return Ok(None);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    command["mcp"] = json!({"targets":targets});
+    Ok(Some(providers::fingerprint(&json!(revisions))))
 }
 
-fn parse_catalog(data: &str) -> Result<Vec<Value>> {
-    let catalog: WireCatalog = serde_json::from_str(data).map_err(|_| providers::unavailable())?;
+pub(crate) async fn replay_allowed(
+    app: &App,
+    actor: &Actor,
+    job: &str,
+    command: &Value,
+) -> Result<bool> {
+    let Some(entries) = command["mcp"]["targets"].as_array() else {
+        return Ok(command.get("mcp").is_none());
+    };
+    let saved: Option<String> = sqlx::query_scalar("SELECT digest FROM mcp_admissions WHERE job=?")
+        .bind(job)
+        .fetch_optional(&app.db)
+        .await?;
+    let Some(saved) = saved else {
+        return Ok(false);
+    };
+    let sources = match directory(app, actor).await {
+        Err(Problem(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN, _)) => return Ok(false),
+        other => other?,
+    };
+    let current = plan(&sources);
+    let mut revisions = Vec::new();
+    for entry in entries {
+        let Some((_, revision)) = current
+            .entries
+            .iter()
+            .find(|(candidate, _)| candidate == entry)
+        else {
+            return Ok(false);
+        };
+        revisions.push(revision);
+    }
+    // A changed mode (ask/run) can leave the list of enabled names identical.
+    Ok(saved == providers::fingerprint(&json!(revisions)))
+}
+
+// The editor echoes Core's installation-bound marker. It is not the local
+// workflow's full SHA-256 tool definition (Core may send a shorter digest).
+fn review_digest(value: &str) -> bool {
+    matches!(value.len(), 32 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn parse_catalog(data: &Value) -> Result<Vec<Value>> {
     let mut seen = HashSet::new();
     let mut tools = Vec::new();
-    for raw in catalog.tools {
-        let tool = read_json(raw.get())?;
-        let name = tool["name"]
+    for item in data["tools"]
+        .as_array()
+        .ok_or_else(providers::unavailable)?
+    {
+        let name = item["name"]
             .as_str()
             .filter(|s| valid_name(s))
             .ok_or_else(bad)?;
-        if !seen.insert(name.to_owned()) {
+        let tool = &item["definition"];
+        if !seen.insert(name)
+            || tool["name"] != name
+            || !item["digest"].as_str().is_some_and(review_digest)
+            || !matches!(item["mode"].as_str(), Some("run" | "ask" | "disabled"))
+            || !item["isNew"].is_boolean()
+            || item["isNew"] == true && item["mode"] != "disabled"
+        {
             return Err(bad());
         }
-        let definition = definition(raw.get())?;
-        let metadata = &tool["_meta"]["io.hosty/core-tool"];
-        let feature = &metadata["feature"];
+        let feature = &tool["_meta"]["io.hosty/core-tool"]["feature"];
         let group = feature["title"]
             .as_str()
             .or(feature["id"].as_str())
             .or_else(|| name.split_once('_').map(|pair| pair.0))
             .unwrap_or("Другие");
         tools.push(
-            json!({"name":name,"description":tool["description"].as_str(),"group":group,
-            "definition":definition,"permission":metadata["authority"]["appPermission"].as_str()}),
+            json!({"name":name, "description":tool["description"].as_str(), "group":group,
+            "definition":item["digest"], "mode":item["mode"], "isNew":item["isNew"]}),
         );
     }
     Ok(tools)
 }
 
-fn apply_permissions(view: &mut Value, permissions: &Value) {
-    // Core's tools/list includes operations that an assistant cannot call. Core checks
-    // these grants on tools/call, independently of target approval and agent settings.
-    let granted = permissions["granted"].as_array();
-    if granted.is_none() {
-        view["permissionsUnknown"] = json!(true);
-    }
-    if let Some(tools) = view["tools"].as_array_mut() {
-        for tool in tools {
-            if !tool["permission"].is_string() {
-                tool["blocked"] = json!("Недоступно приложениям");
-            } else if let Some(list) = granted {
-                if !list.contains(&tool["permission"]) {
-                    tool["blocked"] = json!(format!(
-                        "В Core требуется {}",
-                        tool["permission"].as_str().unwrap_or_default()
-                    ));
-                }
-            } else {
-                tool["blocked"] = json!("Права Harness в Core неизвестны");
-            }
-        }
-    }
-}
-
 async fn inspect(
     app: &App,
     actor: &Actor,
-    target: &Value,
+    source: &Source,
     deadline: tokio::time::Instant,
 ) -> Value {
-    let id = target["id"].as_str().unwrap_or("");
-    let available = ready(target).is_some() && (id == CORE || target["installationId"].is_string());
     let mut view = json!({
-        "id":id, "name":target["displayName"].as_str().unwrap_or(id),
-        "identity":identity(target), "ready":available, "offered":target["offered"] == true,
-        "denied":target["deniedTools"].as_array().cloned().unwrap_or_default()
+        "id":source.target_id, "name":source.display_name, "key":source.key,
+        "identity":source.identity(), "ready":false, "tools":[]
     });
-    if available
-        && (id == CORE
-            || !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                && id != "."
-                && id != "..")
-    {
-        let path = format!("/mcp/catalog/{}", id.replace(':', "%3A"));
-        if let Ok(Ok(data)) =
-            tokio::time::timeout_at(deadline, app.bridge.catalog(&actor.token, &path)).await
+    if source.ready {
+        let path = format!("/mcp/tools/{}", source.target_id.replace(':', "%3A"));
+        if let Ok(Ok(data)) = tokio::time::timeout_at(
+            deadline,
+            app.bridge.catalog(&actor.token, &path, &source.key),
+        )
+        .await
             && let Ok(tools) = parse_catalog(&data)
         {
+            view["ready"] = json!(true);
             view["tools"] = json!(tools);
         }
     }
@@ -478,87 +455,82 @@ async fn inspect(
 
 pub(super) async fn catalog(State(app): State<App>, Extension(actor): Extension<Actor>) -> Reply {
     let (revision, policy) = read(&app, &actor.user).await?;
-    let agents = directory(&app).await?;
-    let targets = agents["targets"]
-        .as_array()
-        .ok_or_else(providers::unavailable)?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(19);
-    let requests: Vec<_> = targets
+    let sources = directory(&app, &actor).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(22);
+    let requests: Vec<_> = sources
         .iter()
         .map(|t| inspect(&app, &actor, t, deadline))
         .collect();
-    let (mut catalog, permissions) = tokio::join!(
-        stream::iter(requests).buffered(6).collect::<Vec<_>>(),
-        tokio::time::timeout_at(
-            deadline,
-            app.bridge.service(Method::GET, "/permissions", None)
-        ),
-    );
-    if let Some(core) = catalog.iter_mut().find(|t| t["id"] == CORE) {
-        apply_permissions(
-            core,
-            &permissions.ok().and_then(Result::ok).unwrap_or_default(),
-        );
-    }
-    let limits = plan(&agents, &policy).skipped;
+    let mut catalog = stream::iter(requests).buffered(6).collect::<Vec<_>>().await;
+    let limits = plan(&sources).skipped;
     for view in &mut catalog {
-        if let Some(reason) = view["id"].as_str().and_then(|id| limits.get(id)) {
+        if let Some(reason) = view["identity"].as_str().and_then(|id| limits.get(id)) {
             view["limit"] = json!(reason);
         }
     }
     if let Some(installation) = delegation::installation() {
         catalog.push(workflow_catalog(&installation));
     }
-    Ok(Json(json!({
-        "targets":catalog, "directory":agents["revision"],
-        "revision":revision, "policy":policy
-    })))
+    Ok(Json(
+        json!({"targets":catalog, "revision":revision, "policy":policy}),
+    ))
 }
 
-// Access can only be granted by an operator on Core's approval page. Preserve existing
-// tool denials unless the operator explicitly requests review of one denied tool.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ToolChange {
+    target_id: String,
+    key: String,
+    name: String,
+    digest: String,
+    mode: Mode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Review {
+    request_id: Uuid,
+    changes: Vec<ToolChange>,
+}
+
+fn valid_request(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+
 pub(super) async fn request_access(
     State(app): State<App>,
     Extension(actor): Extension<Actor>,
     Json(data): Json<Value>,
 ) -> Reply {
-    let agents = directory(&app).await?;
-    if data["directory"] != agents["revision"] {
-        return Err(conflict(REFRESH));
-    }
-    let target = agents["targets"]
-        .as_array()
-        .and_then(|list| list.iter().find(|t| t["id"] == data["id"]))
-        .ok_or_else(bad)?;
-    let mut denied = target["deniedTools"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    if let Some(name) = data["tool"].as_str() {
-        if target["offered"] != true || !denied.iter().any(|item| item == name) {
-            return Err(bad());
-        }
-        denied.retain(|item| item != name);
-    } else if target["offered"] == true {
+    let review: Review = serde_json::from_value(data).map_err(|_| bad())?;
+    if review.changes.is_empty()
+        || review.changes.len() > 5000
+        || review.changes.iter().any(|change| {
+            !valid_target(&change.target_id)
+                || !valid_name(&change.key)
+                || !valid_name(&change.name)
+                || !review_digest(&change.digest)
+        })
+    {
         return Err(bad());
     }
-    let body = json!({"assistantAccess":{"assistantId":APP_ID,"revision":agents["revision"],"requestId":id(),
-        "targets":[{"targetId":target["id"],"enabled":true,"deniedTools":denied}]}});
+    let body =
+        json!({"mcpTools":{"requestId":review.request_id.to_string(), "changes":review.changes}});
     let path = format!("/api/internal/apps/{APP_ID}/installations");
     let mut request = app
         .bridge
         .identity(&actor.token, Method::POST, &path, Some(&body))
         .await?;
+    let key = request["id"]
+        .as_str()
+        .filter(|id| valid_request(id))
+        .ok_or_else(bad)?
+        .to_owned();
     if request["status"] == "draft" {
-        let key = request["id"]
-            .as_str()
-            .filter(|id| {
-                !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-            })
-            .ok_or_else(bad)?;
         request = app
             .bridge
             .identity(
@@ -573,5 +545,24 @@ pub(super) async fn request_access(
         .as_str()
         .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
         .ok_or_else(providers::unavailable)?;
-    Ok(Json(json!({"approvalUrl":url})))
+    Ok(Json(json!({"approvalUrl":url, "id":key})))
+}
+
+pub(super) async fn access_status(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    Param(key): Param<String>,
+) -> Reply {
+    if !valid_request(&key) {
+        return Err(bad());
+    }
+    let path = format!("/api/internal/apps/{APP_ID}/installations/{key}");
+    let request = app
+        .bridge
+        .identity(&actor.token, Method::GET, &path, None)
+        .await?;
+    let status = request["status"]
+        .as_str()
+        .ok_or_else(providers::unavailable)?;
+    Ok(Json(json!({"status":status})))
 }

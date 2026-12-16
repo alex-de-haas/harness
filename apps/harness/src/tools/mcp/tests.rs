@@ -48,134 +48,103 @@ fn delegation_is_opt_in_and_materializes_inherited_ask_on_every_tool() {
     );
 }
 
-fn target() -> Value {
-    json!({"id":"notes","installationId":"v1","offered":true,"deniedTools":["revoked"],
-        "interfaces":[{"key":"default","readiness":"ready","url":"https://notes.invalid"}]})
-}
-
-fn policy() -> Policy {
-    let digest = "a".repeat(64);
-    serde_json::from_value(json!({"default":"ask","targets":{"notes":{
-        "enabled":true,"identity":identity(&target()),"rules":{
-            "read":{"mode":"run","definition":digest},
-            "revoked":{"mode":"run","definition":digest},
-            "remove":{"mode":"disabled","definition":digest},
-            "edit":{"mode":"ask","definition":digest}
-        }
-    }}}))
-    .unwrap()
+fn target() -> Source {
+    Source {
+        target_id: "notes".into(),
+        installation_id: Some("v1".into()),
+        display_name: "Notes".into(),
+        key: "default".into(),
+        ready: true,
+        enabled: true,
+        enabled_tools: vec!["read".into(), "write".into()],
+        revision: "review-a".into(),
+    }
 }
 
 #[test]
 fn current_grants_capabilities_and_installation_bound_rules_drive_dispatch() {
     let caps = json!({"capabilities":["mcp.apps"]});
-    let agents = json!({"targets":[target()]});
-    let config = policy();
-    let entries = selection(&agents, &caps, &config);
+    let (entries, revisions) = selection(plan(&[target()]), &caps);
     assert_eq!(
         entries,
         vec![json!({
             "target":{"kind":"app","appId":"notes","installationId":"v1","key":"default"},
-            "policy":{"default":"ask","tools":{
-                "read":{"mode":"run","definition":"a".repeat(64)},
-                "revoked":{"mode":"disabled"},
-                "remove":{"mode":"disabled"},"edit":{"mode":"ask"}
-            }}
+            "tools":["read","write"]
         })]
     );
-    let inherited = selection(&agents, &caps, &Policy::default());
-    assert_eq!(inherited.len(), 1);
-    assert_eq!(
-        inherited[0]["policy"],
-        json!({"default":"ask","tools":{"revoked":{"mode":"disabled"}}})
+    assert_eq!(revisions, vec!["review-a"]);
+    assert!(
+        selection(plan(&[target()]), &json!({"capabilities":["mcp.core"]}))
+            .0
+            .is_empty()
     );
-    let mut disabled = policy();
-    disabled.targets.get_mut("notes").unwrap().enabled = false;
-    disabled.default = Mode::Run;
-    assert!(selection(&agents, &caps, &disabled).is_empty());
-    assert!(selection(&agents, &json!({"capabilities":["mcp.core"]}), &config).is_empty());
-    for (field, value) in [
-        ("offered", json!(false)),
-        ("installationId", Value::Null),
-        ("installationId", json!("v2")),
-        ("interfaces", json!([])),
-    ] {
-        let mut changed = agents.clone();
-        changed["targets"][0][field] = value;
-        assert!(selection(&changed, &caps, &config).is_empty());
+    assert!(
+        plan(&[
+            Source {
+                ready: false,
+                ..target()
+            },
+            Source {
+                enabled: false,
+                ..target()
+            },
+            Source {
+                enabled_tools: vec![],
+                ..target()
+            }
+        ])
+        .entries
+        .is_empty()
+    );
+}
+
+#[test]
+fn limits_do_not_leak_extra_tools_or_overwrite_interfaces_on_the_same_app() {
+    let mut sources = vec![
+        Source {
+            key: "first".into(),
+            ..target()
+        },
+        target(),
+    ];
+    for n in 0..MAX_TARGETS {
+        sources.push(Source {
+            target_id: format!("app-{n:02}"),
+            ..target()
+        });
     }
+    let limited = plan(&sources);
+    assert_eq!(limited.entries.len(), MAX_TARGETS);
+    assert_eq!(limited.skipped.len(), 2);
+    assert_eq!(limited.entries[0].0["target"]["key"], "first");
+    assert_eq!(limited.entries[1].0["target"]["key"], "default");
+    let big = Source {
+        target_id: "big".into(),
+        enabled_tools: (0..800).map(|i| format!("tool_{i:0100}")).collect(),
+        ..target()
+    };
+    let result = plan(&[big, target()]);
+    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(result.entries.len(), 1);
+    assert_eq!(result.entries[0].0["target"]["appId"], "notes");
 }
 
 #[test]
-fn common_catalog_limits_sources_in_stable_order_with_core_first() {
-    let mut targets: Vec<_> = (0..=MAX_TARGETS)
-        .rev()
-        .map(|n| {
-            let mut t = target();
-            t["id"] = json!(format!("app-{n:02}"));
-            t
-        })
-        .collect();
-    let mut core = target();
-    core["id"] = json!(CORE);
-    core["installationId"] = Value::Null;
-    targets.push(core);
-    let agents = json!({"targets":targets});
-    let caps = json!({"capabilities":["mcp.apps","mcp.core"]});
-    let entries = selection(&agents, &caps, &Policy::default());
-    assert_eq!(entries.len(), MAX_TARGETS);
-    assert_eq!(entries[0]["target"]["kind"], "core");
-    assert_eq!(entries[1]["target"]["appId"], "app-00");
-    assert_eq!(entries[MAX_TARGETS - 1]["target"]["appId"], "app-14");
-    let limits = plan(&agents, &Policy::default()).skipped;
+fn only_canonical_status_and_the_core_supplied_digest_reach_the_editor() {
+    let tool = json!({"name":"get_app","digest":"a".repeat(64),"mode":"disabled","isNew":true,
+    "definition":{"name":"get_app","description":"Описание","_meta":{"io.hosty/core-tool":{
+        "feature":{"title":"Apps"},"authority":{"appPermission":"unrelated.api"}
+    }}}});
+    let view = parse_catalog(&json!({"tools":[tool]})).ok().unwrap();
     assert_eq!(
-        limits.keys().copied().collect::<Vec<_>>(),
-        ["app-15", "app-16"]
+        view[0],
+        json!({"name":"get_app","definition":"a".repeat(64),"group":"Apps",
+        "mode":"disabled","isNew":true,"description":"Описание"})
     );
-}
-
-#[test]
-fn large_denial_lists_cannot_break_the_run_or_drop_restrictions() {
-    let mut big = target();
-    big["id"] = json!("big");
-    for (count, width) in [(MAX_RULES + 1, 4), (MAX_RULES, 128)] {
-        big["deniedTools"] = json!(
-            (0..count)
-                .map(|i| format!("tool_{i:0width$}"))
-                .collect::<Vec<_>>()
-        );
-        let agents = json!({"targets":[big, target()]});
-        let result = plan(&agents, &policy());
-        assert!(result.skipped.contains_key("big"));
-        assert_eq!(result.entries.len(), 1);
-        assert_eq!(result.entries[0]["target"]["appId"], "notes");
-        assert_eq!(
-            result.entries[0]["policy"]["tools"]["remove"]["mode"],
-            "disabled"
-        );
-    }
-}
-
-#[test]
-fn effective_core_permissions_match_tool_metadata() {
-    let mut group = json!({"tools":[{"permission":"core.logs"},{"permission":"apps.read"},{"permission":null}]});
-    apply_permissions(&mut group, &json!({"granted":["apps.read"]}));
-    assert!(group["tools"][0]["blocked"].is_string());
-    assert!(group["tools"][1]["blocked"].is_null());
-    assert!(group["tools"][2]["blocked"].is_string());
-}
-
-#[test]
-fn tool_digest_preserves_wire_order_and_normalizes_escaped_characters() {
-    let catalog = r#"{"tools":[{"name": "read", "description": "Gr\u00fc\u00dfe \"42\"", "inputSchema": {"type":"object"}}]}"#;
-    let expected =
-        r#"{"name":"read","description":"Grüße \"42\"","inputSchema":{"type":"object"}}"#;
-    let parsed = parse_catalog(catalog).ok().unwrap();
-    assert_eq!(
-        parsed[0]["definition"],
-        format!("{:x}", Sha256::digest(expected.as_bytes()))
-    );
-    assert!(parse_catalog(r#"{"tools":[{"name":"a"},{"name":"a"}]}"#).is_err());
+    assert!(parse_catalog(&json!({"tools":[tool,tool]})).is_err());
+    let mut malformed = tool.clone();
+    malformed["name"] = json!("renamed");
+    assert!(parse_catalog(&json!({"tools":[malformed]})).is_err());
 }
 
 #[tokio::test]
@@ -187,7 +156,7 @@ async fn saving_settings_checks_revision_and_owner() {
         .unwrap();
     let edit = |revision| Edit {
         revision,
-        policy: policy(),
+        policy: Policy::default(),
     };
     let revision = write(&db, "owner", edit(String::new())).await.ok().unwrap();
     assert!(write(&db, "owner", edit(String::new())).await.is_err());

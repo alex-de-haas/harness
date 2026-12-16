@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { McpCatalog, McpBadge, type Target, type Tool } from '../src/McpCatalog'
 import { McpSettings } from '../src/McpSettings'
 import { SkillLibrary } from '../src/Skills'
 import { Preferences } from '../src/Settings'
@@ -20,113 +21,112 @@ function mock(data: Record<string, unknown>) {
   return calls
 }
 
-const mcp = {
-  directory: 'directory-1', revision: 'r1',
-  policy: { default: 'ask', targets: {
-    notes: { enabled: true, identity: 'notes-1', rules: {
-      edit: { mode: 'run', definition: 'old' }, delete: { mode: 'disabled', definition: 'v1' },
-    } },
-  } },
-  targets: [{ id: 'notes', name: 'Notes', identity: 'notes-1', ready: true, offered: true, denied: ['search'],
-    tools: ['read', 'edit', 'delete', 'search'].map(name => ({ name, description: name + ' notes', group: 'Notes API', definition: 'v1' })) }],
+const notes: Target & { tools: Tool[] } = {
+  id: 'notes', key: 'main', name: 'Заметки', identity: 'notes-1', ready: true, tools: [
+    { name: 'read', mode: 'run', definition: 'aa', group: 'Каталог', description: 'Загрузить документ' },
+    { name: 'edit', mode: 'ask', definition: 'bb', group: 'Каталог' },
+    { name: 'add', mode: 'disabled', definition: 'cc', group: 'Каталог', isNew: true },
+    { name: 'delete', mode: 'disabled', definition: 'dd', group: 'Каталог' },
+  ],
+}
+const mcp = { targets: [notes], revision: 'r1', policy: { default: 'ask', targets: {} } }
+const review = { id: 'approval-1', approvalUrl: 'https://core.invalid/install/confirm/approval-1' }
+
+function mount() {
+  vi.stubGlobal('open', () => null)
+  render(<McpCatalog user="user" open={() => {}}><McpBadge /><McpSettings /></McpCatalog>)
 }
 
-it('counts effective MCP permissions, rechecks changed definitions and keeps explicit exceptions', async () => {
-  const calls = mock({ mcp })
-  render(<McpSettings />)
-  await screen.findByText('Включено 2 из 4')
-  expect(screen.getByRole('button', { name: 'Спрашивать 2' })).toBeTruthy()
-  fireEvent.change(screen.getByLabelText('По умолчанию'), { target: { value: 'run' } })
-  expect(screen.getByRole('button', { name: 'Разрешено 1' })).toBeTruthy()
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'edit' } })
-  expect(screen.queryByText('delete')).toBeNull()
-  expect(screen.getByText(/Нужна повторная проверка/)).toBeTruthy()
-  fireEvent.change(screen.getByLabelText('Доступ · edit'), { target: { value: 'run' } })
-  expect(screen.queryByText(/Нужна повторная проверка/)).toBeNull()
-  fireEvent.click(screen.getByText('Сохранить'))
-  await waitFor(() => expect(calls).toHaveLength(1))
-  expect(calls[0]).toMatchObject({ method: 'PUT', path: 'mcp', body: { revision: 'r1', policy: {
-    default: 'run', targets: { notes: { rules: {
-      edit: { mode: 'run', definition: 'v1' }, delete: { mode: 'disabled', definition: 'v1' },
-    } } },
-  } } })
-})
-
-it('distinguishes a Core denial from a local exception and keeps edits across approval', async () => {
-  const data = { mcp, 'mcp/access': { approvalUrl: 'https://shell.invalid/review' } }
-  const calls = mock(data)
-  render(<McpSettings />)
-  await screen.findByText('Включено 2 из 4')
-  fireEvent.change(screen.getByLabelText('По умолчанию'), { target: { value: 'run' } })
-  expect(screen.getByText('Отключено 1')).toBeTruthy()
-  fireEvent.click(screen.getByText('Недоступно 1'))
-  expect(screen.queryByLabelText('Доступ · search')).toBeNull()
-  fireEvent.click(screen.getByText('Запросить доступ'))
-  await screen.findByText('Подтвердить в Core')
-  expect(calls[0].body).toEqual({ directory: 'directory-1', id: 'notes', tool: 'search' })
+it('counts live grants while staging only actual changes, including explicit disabled for new tools', async () => {
+  const calls = mock({ mcp, 'mcp/access': review })
+  mount()
+  expect(await screen.findByText('Включено 2 из 4')).toBeTruthy()
+  expect(screen.getByTitle('Новые инструменты MCP · 1')).toBeTruthy()
+  expect(screen.queryByLabelText('По умолчанию')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Отключено 2' }))
+  expect(screen.getByText('Новый')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Доступ для найденных инструментов'), { target: { value: 'disabled' } })
+  fireEvent.change(screen.getByLabelText('Доступ · delete'), { target: { value: 'ask' } })
+  fireEvent.click(screen.getByText('Сохранить · 2'))
+  const link = await screen.findByText('Открыть Core')
+  expect(link.getAttribute('href')).toEqual(review.approvalUrl)
+  expect(calls).toEqual([{ method: 'POST', path: 'mcp/access', body: { requestId: expect.any(String), changes: [
+    { targetId: 'notes', key: 'main', name: 'add', digest: 'cc', mode: 'disabled' },
+    { targetId: 'notes', key: 'main', name: 'delete', digest: 'dd', mode: 'ask' },
+  ] } }])
   expect(screen.getByText('Включено 2 из 4')).toBeTruthy()
-  data.mcp = { ...mcp, directory: 'd2', targets: [{ ...mcp.targets[0], denied: [] }] }
+  expect((screen.getByLabelText('Доступ · delete') as HTMLSelectElement).disabled).toBe(true)
+})
+
+it.each(['succeeded', 'denied', 'failed'])('refetches Core state after approval result %s', async status => {
+  const data = { mcp, 'mcp/access': review, 'mcp/access/approval-1': { status } }
+  mock(data)
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Новые 1' }))
+  fireEvent.change(screen.getByLabelText('Доступ · add'), { target: { value: 'run' } })
+  fireEvent.click(screen.getByText('Сохранить · 1'))
+  await screen.findByText('Открыть Core')
+  if (status === 'succeeded') data.mcp = { ...mcp, targets: [{ ...notes,
+    tools: notes.tools.map(t => t.name === 'add' ? { ...t, mode: 'run', isNew: false } : t),
+  }] }
   fireEvent.focus(window)
-  await screen.findByText('Включено 3 из 4')
-  expect(screen.getByText('Разрешено 2')).toBeTruthy()
-  expect(screen.getByText('Недоступно 0')).toBeTruthy()
+  await waitFor(() => expect(screen.queryByText('Открыть Core')).toBeNull())
+  if (status === 'succeeded') {
+    expect(await screen.findByText('Включено 3 из 4')).toBeTruthy()
+    expect(screen.queryByTitle('Новые инструменты MCP · 1')).toBeNull()
+  } else {
+    expect(screen.getByText('Включено 2 из 4')).toBeTruthy()
+    expect(screen.getByText('Новый')).toBeTruthy()
+  }
 })
 
-it('inherits the global policy when a source is approved in Core without a second opt-in', async () => {
-  const source = { ...mcp.targets[0], offered: false }
-  const data = { mcp: { ...mcp, targets: [source], policy: { default: 'run', targets: {} } },
-    'mcp/access': { approvalUrl: 'https://shell.invalid/review' } }
-  const calls = mock(data)
-  render(<McpSettings />)
-  fireEvent.click(await screen.findByText('Недоступно 4'))
-  fireEvent.click(screen.getByText('Запросить доступ'))
-  await screen.findByText('Подтвердить в Core')
-  expect(calls[0].body).toEqual({ directory: 'directory-1', id: 'notes' })
-  data.mcp.targets = [{ ...source, offered: true }]
-  fireEvent.focus(window)
-  await screen.findByText('Разрешено 3')
-  expect(screen.getByText('Недоступно 1')).toBeTruthy()
-  expect(calls).toHaveLength(1)
+it('searches descriptions and blocks a draft if a definition changes before submission', async () => {
+  const data = { mcp }
+  mock(data)
+  mount()
+  fireEvent.change(await screen.findByLabelText('Поиск инструментов'), { target: { value: 'документ' } })
+  expect(screen.queryByText('edit')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Доступ · read'), { target: { value: 'ask' } })
+  data.mcp = { ...mcp, targets: [{ ...notes, tools: notes.tools.map(t => ({ ...t, definition: t.definition + '2' })) }] }
+  fireEvent.click(screen.getByLabelText('Обновить каталог'))
+  expect(await screen.findByText(/Каталог изменился/)).toBeTruthy()
+  expect((screen.getByText('Сохранить · 1') as HTMLButtonElement).disabled).toBe(true)
 })
 
-it('explains skipped sources and lets the owner reduce their rules', async () => {
-  const limit = 'Правила не помещаются в запрос к Core.'
-  mock({ mcp: { ...mcp, targets: [{ ...mcp.targets[0], limit }] } })
-  render(<McpSettings />)
-  fireEvent.click(await screen.findByText('Недоступно 4'))
-  expect(screen.getByText(limit)).toBeTruthy()
-  fireEvent.change(screen.getByLabelText('Доступ · edit'), { target: { value: 'inherit' } })
-  expect(screen.getByText('Включено 0 из 4')).toBeTruthy()
+it('keeps unavailable MCP sources out of bulk changes and saves only delegation locally', async () => {
+  const local = { ...notes, id: 'harness:delegation', identity: 'local', tools: [
+    { name: 'subagent_spawn', group: 'Делегирование', definition: 'abc' },
+  ] }
+  const calls = mock({ mcp: { ...mcp, targets: [notes, local, { ...notes, id: 'offline', ready: false }] } })
+  mount()
+  expect(await screen.findByText('Включено 2 из 4')).toBeTruthy()
+  expect(screen.getByText('Нет данных')).toBeTruthy()
+  fireEvent.click(screen.getByText('Разрешить делегирование'))
+  fireEvent.change(screen.getByLabelText('Доступ · subagent_spawn'), { target: { value: 'run' } })
+  fireEvent.click(screen.getByText('Сохранить в Harness'))
+  await waitFor(() => expect(calls).toEqual([{ method: 'PUT', path: 'mcp', body: { revision: 'r1', policy: {
+    default: 'ask', targets: { 'harness:delegation': { enabled: true, identity: 'local',
+      rules: { subagent_spawn: { definition: 'abc', mode: 'run' } } } },
+  } } }]))
 })
 
-it('preserves a previous opt-out, and requires separate explicit consent to delegate', async () => {
-  const notes = mcp.targets[0]
-  const access = { ...mcp.policy.targets.notes, enabled: false }
-  const delegation = { ...notes, id: 'harness:delegation', name: 'Harness', denied: [], tools: [notes.tools[0]] }
-  const calls = mock({ mcp: { ...mcp, targets: [notes, delegation], policy: { default: 'run', targets: { notes: access } } } })
-  render(<McpSettings />)
-  await screen.findByText('Включено 0 из 5')
-  fireEvent.click(screen.getByText('Отключено 4'))
-  fireEvent.click(screen.getByText('Применить общие правила'))
-  expect(screen.getByText('Включено 2 из 5')).toBeTruthy()
-  fireEvent.click(screen.getByLabelText('Разрешить делегирование'))
-  expect(screen.getByText('Включено 3 из 5')).toBeTruthy()
-  fireEvent.click(screen.getByText('Сохранить'))
-  await waitFor(() => expect(calls[0].body).toMatchObject({ policy: { targets: {
-    notes: { ...access, enabled: true }, 'harness:delegation': { enabled: true },
-  } } }))
-})
-
-it('requires explicit reactivation after a reinstall and downgrades old automatic rules', async () => {
-  const calls = mock({ mcp: { ...mcp, targets: [{ ...mcp.targets[0], identity: 'notes-2' }] } })
-  render(<McpSettings />)
-  fireEvent.click(await screen.findByText('Отключено 3'))
-  expect(screen.getByText(/Установка изменилась/)).toBeTruthy()
-  fireEvent.click(screen.getByText('Применить общие правила'))
-  fireEvent.click(screen.getByText('Сохранить'))
-  await waitFor(() => expect(calls[0].body).toMatchObject({ policy: { targets: {
-    notes: { enabled: true, identity: 'notes-2', rules: { edit: { mode: 'ask' }, delete: { mode: 'disabled' } } },
-  } } }))
+it('preserves local restrictions and requires a fresh choice after reinstall', async () => {
+  const local = { ...notes, id: 'harness:delegation', identity: 'new', tools: [
+    { name: 'subagent_spawn', group: 'Делегирование', definition: 'aa' },
+    { name: 'subagent_status', group: 'Делегирование', definition: 'bb' },
+  ] }
+  mock({ mcp: { ...mcp, targets: [local], policy: { default: 'run', targets: {
+    'harness:delegation': { enabled: true, identity: 'old', rules: {
+      subagent_spawn: { mode: 'disabled', definition: 'aa' },
+      subagent_status: { mode: 'run', definition: 'bb' },
+    } },
+  } } } })
+  mount()
+  const enable = await screen.findByLabelText('Разрешить делегирование') as HTMLInputElement
+  expect(enable.checked).toBe(false)
+  fireEvent.click(enable)
+  expect((screen.getByLabelText('Доступ · subagent_spawn') as HTMLSelectElement).value).toBe('disabled')
+  expect((screen.getByLabelText('Доступ · subagent_status') as HTMLSelectElement).value).toBe('ask')
 })
 
 const skills = ['review', 'performance'].map(name => ({ name, id: name, description: 'Check ' + name, path: name, sourceKind: 'git' }))

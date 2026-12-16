@@ -19,6 +19,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/mcp", get(mcp::catalog).put(mcp::save))
         .route("/api/mcp/access", post(mcp::request_access))
+        .route("/api/mcp/access/{id}", get(mcp::access_status))
         .route("/api/skills", get(library))
         .route("/api/skills/sources", get(sources))
         .route("/api/skills/{action}", post(manage).delete(remove))

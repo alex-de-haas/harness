@@ -269,24 +269,33 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             if !reply {
                 inputs::prepare(app, actor, job, &binding["provider"], &mut command).await?;
             }
-            tools::attach_mcp(app, actor, &capabilities, &mut command).await?;
+            let mcp_digest = tools::attach_mcp(app, actor, &capabilities, &mut command).await?;
             if reply {
                 decisions::prepare_area(app, actor, row, &mut command).await?;
             } else {
                 areas::prepare(app, actor, chat, &mut command).await?;
             }
             delegation::prepare(app, actor, chat, job, &capabilities, &mut command).await?;
+            let mut tx = app.db.begin().await?;
             if sqlx::query("UPDATE jobs SET command=? WHERE id=? AND state='starting'")
                 .bind(command.to_string())
                 .bind(job)
-                .execute(&app.db)
+                .execute(&mut *tx)
                 .await?
                 .rows_affected()
                 == 0
             {
                 return Ok(());
             }
-        } else if !tools::replay_allowed(app, actor, &command)
+            if let Some(digest) = mcp_digest {
+                sqlx::query("INSERT INTO mcp_admissions(job,digest) VALUES(?,?)")
+                    .bind(job)
+                    .bind(digest)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        } else if !tools::replay_allowed(app, actor, job, &command)
             .await
             .map_err(|_| unconfirmed())?
         {
