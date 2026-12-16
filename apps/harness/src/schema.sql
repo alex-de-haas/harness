@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS decision_replies (
     reserved INTEGER NOT NULL DEFAULT 0,
     UNIQUE(source,generation,decision,revision)
 );
+-- Local presentation state only. The provider may repeat the question in
+-- later snapshots, or publish a revised question with the same id.
+CREATE TABLE IF NOT EXISTS dismissed_questions (
+    source TEXT NOT NULL REFERENCES jobs(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    generation TEXT NOT NULL, decision TEXT NOT NULL, revision TEXT NOT NULL,
+    PRIMARY KEY (source,generation,decision,revision)
+);
 -- Older builds zeroed the count on completion, even for unanswered questions.
 UPDATE jobs SET pending=(SELECT count(*) FROM json_each(snapshot,'$.pending') q
     WHERE q.value->>'delivery'='next_turn')
@@ -43,7 +50,8 @@ WHERE state='succeeded' AND pending=0 AND snapshot IS NOT NULL AND
     EXISTS(SELECT 1 FROM json_each(snapshot,'$.pending') q WHERE q.value->>'delivery'='next_turn');
 -- One source of truth for the badge, chat and inbox. An interrupted run
 -- exposes one recovery action in place of its potentially stale questions.
-CREATE VIEW IF NOT EXISTS open_decisions AS
+DROP VIEW IF EXISTS open_decisions;
+CREATE VIEW open_decisions AS
 WITH candidates AS (
     SELECT j.id,j.chat,j.seq,j.snapshot,j.state,
         (j.snapshot->>'state' IS 'unknown' OR j.snapshot->>'phase' IS 'interrupted'
@@ -58,6 +66,10 @@ WHERE (j.interrupted AND j.state='running') OR
     (q.type='object' AND (j.state='running' OR q.value->>'delivery'='next_turn') AND NOT EXISTS (
         SELECT 1 FROM decision_replies a WHERE a.source=j.id AND a.generation=j.snapshot->>'generation'
           AND a.decision=q.value->>'id' AND a.revision=q.value->>'revision'
+    ) AND NOT EXISTS (
+        SELECT 1 FROM dismissed_questions h WHERE h.source=j.id AND h.generation=j.snapshot->>'generation'
+          AND h.decision=q.value->>'id' AND h.revision=q.value->>'revision'
+          AND q.value->>'kind'='question' AND q.value->>'delivery'='next_turn'
     ));
 CREATE TABLE IF NOT EXISTS requests (
     owner TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, chat TEXT NOT NULL,

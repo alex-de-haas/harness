@@ -95,6 +95,116 @@ fn reply(card: &Value) -> Value {
         "response":{"kind":"question","answers":{"plan":"a","why":"simpler"}}})
 }
 
+fn dismissal(card: &Value) -> Value {
+    json!({"runId":card["runId"],"generation":card["generation"],
+        "decisionId":card["id"],"decisionRevision":card["revision"]})
+}
+
+#[tokio::test]
+async fn dismissal_survives_run_completion_and_restart_without_answering() {
+    let f = Fixture::new().await;
+    f.log.lock().await.decision = Some(Question::new("executing"));
+    let path = f.new_chat("Plan").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let initial = f
+        .wait_for(&path, |v| v["pending"][0]["id"] == "choose")
+        .await;
+    let card = &initial["pending"][0];
+    let target = format!("{path}/dismiss");
+    let body = dismissal(card);
+    f.post(&target, "other", &body, StatusCode::CONFLICT).await;
+    for field in ["generation", "decisionRevision", "runId", "decisionId"] {
+        let mut wrong = body.clone();
+        wrong[field] = json!("stale");
+        f.post(&target, "owner", &wrong, StatusCode::CONFLICT).await;
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            f.post(&target, "owner", &body, StatusCode::OK).await["ok"],
+            true
+        );
+    }
+    f.post(&target, "other", &body, StatusCode::CONFLICT).await;
+    f.post(
+        &format!("{path}/respond"),
+        "owner",
+        &reply(card),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let current = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(current["chat"]["status"], "running");
+    assert_eq!(current["pending"], json!([]));
+    assert_eq!(current["queue"], json!([]));
+    f.log.lock().await.decision.as_mut().unwrap().phase = "terminal";
+    f.wait_for(&path, |v| v["chat"]["status"] == "idle").await;
+    let db = database(&f._dir.path().join("test.sqlite3")).await.unwrap();
+    db.close().await;
+    assert_eq!(
+        f.get("/api/attention", "owner", StatusCode::OK).await["items"],
+        json!([])
+    );
+    assert_eq!(
+        f.get("/api/chats", "owner", StatusCode::OK).await["chats"][0]["pendingCount"],
+        0
+    );
+    // The provider still sees its original question. A new revision is actionable.
+    let changed = sqlx::query(
+        "UPDATE jobs SET snapshot=json_set(snapshot,'$.pending[0].revision','8')
+        WHERE snapshot->>'$.pending[0].revision'='7'",
+    )
+    .execute(&f.app.db)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    f.post(&target, "owner", &body, StatusCode::OK).await;
+    assert_eq!(
+        f.get(&path, "owner", StatusCode::OK).await["pending"][0]["revision"],
+        "8"
+    );
+    {
+        let log = f.log.lock().await;
+        assert!(log.stops.is_empty() && log.decision.as_ref().unwrap().posts.is_empty());
+        assert_eq!(log.turns.len(), 1);
+    }
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn dismissal_is_scoped_to_one_optional_card_and_keeps_mandatory_decisions() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Decisions").await;
+    let pending = json!([
+        {"id":"optional","revision":"1","kind":"question","delivery":"next_turn"},
+        {"id":"other","revision":"1","kind":"question","delivery":"next_turn"},
+        {"id":"blocking","revision":"1","kind":"question","delivery":"continue_run"},
+        {"id":"permission","revision":"1","kind":"approval","delivery":"next_turn"}
+    ]);
+    sqlx::query("UPDATE jobs SET state='running',pending=4,snapshot=?")
+        .bind(json!({"generation":"g","pending":pending}).to_string())
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let initial = f.get(&path, "owner", StatusCode::OK).await;
+    let target = format!("{path}/dismiss");
+    for card in initial["pending"].as_array().unwrap() {
+        let status = match card["id"].as_str().unwrap() {
+            "other" => continue,
+            "optional" => StatusCode::OK,
+            _ => StatusCode::CONFLICT,
+        };
+        f.post(&target, "owner", &dismissal(card), status).await;
+    }
+    let page = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(page["chat"]["pendingCount"], 3);
+    assert_eq!(page["pending"].as_array().unwrap().len(), 3);
+    let inbox = f.get("/api/attention", "owner", StatusCode::OK).await;
+    let items = inbox["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|i| i["decision"]["id"] != "optional"));
+    f.app.db.close().await;
+}
+
 #[tokio::test]
 async fn async_decision_waits_for_stop_then_uses_exact_reservation() {
     let f = Fixture::new().await;
@@ -121,6 +231,13 @@ async fn async_decision_waits_for_stop_then_uses_exact_reservation() {
     )
     .await;
     let queued = f.get(&path, "owner", StatusCode::OK).await;
+    f.post(
+        &format!("{path}/dismiss"),
+        "owner",
+        &dismissal(&initial["pending"][0]),
+        StatusCode::CONFLICT,
+    )
+    .await;
     assert_eq!(queued["queue"].as_array().unwrap().len(), 1);
     assert_eq!(queued["pending"], json!([]));
     assert_eq!(queued["chat"]["pendingCount"], 0);

@@ -83,6 +83,53 @@ fn display(question: &Value, response: &Value) -> Result<String> {
     })
 }
 
+// Closing an asynchronous question never answers, cancels or resumes the run.
+// The insert and eligibility check are one write, serialized with enqueue.
+pub async fn dismiss(db: &SqlitePool, actor: &Actor, chat: &str, body: &Value) -> Result<()> {
+    let run = api::field(body, "runId", 36)?;
+    let generation = api::field(body, "generation", 256)?;
+    let decision = api::field(body, "decisionId", 256)?;
+    let revision = api::field(body, "decisionRevision", 256)?;
+    let closed = sqlx::query(
+        "INSERT INTO dismissed_questions(source,generation,decision,revision)
+         SELECT d.id,d.generation,d.item->>'id',d.item->>'revision'
+         FROM open_decisions d JOIN chats c ON c.id=d.chat
+         WHERE c.owner=? AND d.chat=? AND d.id=? AND d.generation=?
+           AND d.item->>'id'=? AND d.item->>'revision'=?
+           AND d.item->>'kind'='question' AND d.item->>'delivery'='next_turn'",
+    )
+    .bind(&actor.user)
+    .bind(chat)
+    .bind(run)
+    .bind(generation)
+    .bind(decision)
+    .bind(revision)
+    .execute(db)
+    .await?;
+    if closed.rows_affected() == 0 {
+        // A second tab or a retry after a lost response may have already closed it.
+        let already_closed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM dismissed_questions h
+             JOIN jobs j ON j.id=h.source JOIN chats c ON c.id=j.chat
+             WHERE c.owner=? AND c.id=? AND h.source=? AND h.generation=? AND h.decision=? AND h.revision=?)",
+        )
+        .bind(&actor.user)
+        .bind(chat)
+        .bind(run)
+        .bind(generation)
+        .bind(decision)
+        .bind(revision)
+        .fetch_one(db)
+        .await?;
+        if !already_closed {
+            return Err(conflict(
+                "Вопрос изменился или его нельзя закрыть без ответа.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub async fn enqueue(
     db: &mut SqliteConnection,
     actor: &Actor,
@@ -96,6 +143,20 @@ pub async fn enqueue(
     let generation = api::field(body, "generation", 256)?;
     let decision = api::field(body, "decisionId", 256)?;
     let revision = api::field(body, "decisionRevision", 256)?;
+    if question["kind"] == "question"
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM dismissed_questions
+         WHERE source=? AND generation=? AND decision=? AND revision=?)",
+        )
+        .bind(from)
+        .bind(generation)
+        .bind(decision)
+        .bind(revision)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Err(conflict("Вопрос уже закрыт без ответа."));
+    }
     let response = &body["response"];
     let text = display(question, response)?;
     let existing: Option<(String, String)> = sqlx::query_as(

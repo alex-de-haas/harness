@@ -18,6 +18,65 @@ const question: Decision = {
   ],
 }
 
+const dismissTitle = 'Закрыть вопрос без ответа'
+
+it('dismisses only the referenced next-turn question without validating or submitting its draft', async () => {
+  let release!: (response: Response) => void
+  const fetcher = vi.fn<typeof fetch>(() => new Promise<Response>(resolve => { release = resolve }))
+  vi.stubGlobal('fetch', fetcher)
+  const refresh = vi.fn()
+  render(<Respond decision={{ ...question, delivery: 'next_turn' }} path="chats/c" refresh={refresh} />)
+  fireEvent.change(screen.getByLabelText('Ответ · Подробности'), { target: { value: 'Не отправлять' } })
+  const close = screen.getByRole<HTMLButtonElement>('button', { name: dismissTitle })
+  expect(close.title).toBe(dismissTitle)
+  fireEvent.click(close)
+  expect(close.disabled).toBe(true)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Ответить' }).disabled).toBe(true)
+  expect(screen.getByRole('textbox').matches(':disabled')).toBe(true)
+  expect(fetcher).toHaveBeenCalledOnce()
+  const [url, init] = fetcher.mock.calls[0]
+  expect(url).toBe('/api/chats/c/dismiss')
+  expect(init?.method).toBe('POST')
+  expect(JSON.parse(String(init?.body))).toEqual({
+    runId: 'r1', generation: 'g1', decisionId: 'a', decisionRevision: '2',
+  })
+  release(Response.json({ ok: true }))
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
+  expect(screen.queryByTitle(dismissTitle)).toBeNull()
+  expect(screen.queryByText('Ответить')).toBeNull()
+})
+
+it('preserves the answer draft and retry key if dismissal is not confirmed', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ state: 'pending' }))
+    .mockResolvedValueOnce(Response.json({ ok: false }))
+    .mockResolvedValueOnce(Response.json({ state: 'queued' }))
+  vi.stubGlobal('fetch', fetcher)
+  const refresh = vi.fn()
+  render(<Respond inbox decision={{ ...question, delivery: 'next_turn' }} path="chats/c" refresh={refresh} />)
+  fireEvent.click(screen.getByText('Вариант'))
+  fireEvent.click(screen.getByText('Ответить'))
+  await screen.findByText(/пока не подтверждена/)
+  fireEvent.click(screen.getByTitle(dismissTitle))
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2))
+  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+  fireEvent.click(screen.getByText('Ответить'))
+  await screen.findByText(/Ответ принят для следующего хода/)
+  expect(fetcher.mock.calls[2][1]?.body).toBe(fetcher.mock.calls[0][1]?.body)
+  expect(screen.queryByTitle(dismissTitle)).toBeNull()
+})
+
+it('keeps approvals and questions that block the current run actionable', () => {
+  const card = (decision: Decision) => <Respond decision={decision} path="chats/c" refresh={() => {}} />
+  const view = render(card({ ...question, delivery: 'continue_run' }))
+  expect(screen.queryByTitle(dismissTitle)).toBeNull()
+  expect(screen.getByText('Ответить')).toBeTruthy()
+  view.rerender(card({ ...question, kind: 'approval', delivery: 'next_turn' }))
+  expect(screen.queryByTitle(dismissTitle)).toBeNull()
+  expect(screen.getByText('Разрешить')).toBeTruthy()
+  expect(screen.getByText('Отклонить')).toBeTruthy()
+})
+
 it('answers a next-turn question after the run finished and retries only on request with the same id', async () => {
   const fetcher = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ state: 'pending' }))

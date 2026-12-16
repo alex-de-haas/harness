@@ -49,6 +49,13 @@ async function fixture(page, nextTurn = false) {
       chat.pendingCount = 2
       return route.fulfill({ json: { ok: true } })
     }
+    if (path === 'chats/m/dismiss' && req.method() === 'POST') {
+      calls.push({ path, body: req.postDataJSON() })
+      history.pending = history.pending.filter(item => item !== decision)
+      inbox.items = inbox.items.filter(item => item.decision !== decision)
+      chat.pendingCount = history.pending.length
+      return route.fulfill({ json: { ok: true } })
+    }
     if (path === 'chats/m/respond') {
       calls.push(req.postDataJSON())
       if (nextTurn) {
@@ -86,6 +93,40 @@ test('the inbox shares an unsent answer with the conversation, including after a
     decisionRevision: '9007199254740993', response: { kind: 'question', answers: { q: 'plan' } } })])
 })
 
+test('dismissal keeps a draft after an error and removes only the question across chat and inbox', async ({ page }) => {
+  const calls = await fixture(page, true)
+  const close = button(page, 'Закрыть вопрос без ответа')
+  await page.route('**/api/chats/m/dismiss', route =>
+    route.fulfill({ status: 503, json: { error: 'Ошибка закрытия вопроса' } }), { times: 1 })
+  await page.goto('/?chat=m')
+  await page.getByLabel('Ответ · Режим').fill('Не отправлять')
+  await close.click()
+  await expect(page.getByText('Ошибка закрытия вопроса')).toBeVisible()
+  await page.getByRole('navigation').getByText('Требует внимания').click()
+  await expect(page.getByLabel('Ответ · Режим')).toHaveValue('Не отправлять')
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  await page.route('**/api/chats/m/dismiss', async route => {
+    await gate
+    return route.fallback()
+  })
+  await close.click()
+  await button(page, 'Вернуться в чат').click()
+  await expect(close).toBeDisabled()
+  await expect(button(page, 'Ответить')).toBeDisabled()
+  release()
+  await expect(page.getByText('Проверяем оба варианта?')).toHaveCount(0)
+  await expect(button(page, 'Разрешить')).toBeEnabled()
+  await expect(page.getByText('Ответ на вопрос агента')).toHaveCount(0)
+  await page.getByRole('navigation').getByText('Требует внимания').click()
+  await expect(button(page, 'Отклонить')).toBeEnabled()
+  await expect(close).toHaveCount(0)
+  await expect(page.getByRole('article')).toHaveCount(1)
+  expect(calls).toEqual([{ path: 'chats/m/dismiss', body: {
+    runId: 'j2', generation: '7', decisionId: 'd', decisionRevision: '9007199254740993',
+  } }])
+})
+
 test('a late answer survives an error and stays bound to its original run across inbox and chat', async ({ page }) => {
   const calls = await fixture(page, true)
   let first
@@ -113,6 +154,7 @@ test('a late answer survives an error and stays bound to its original run across
   await button(page, 'Ответить').click()
   await button(page, 'Вернуться в чат').click()
   await expect(button(page, 'Ответить')).toBeDisabled()
+  await expect(button(page, 'Закрыть вопрос без ответа')).toBeDisabled()
   await expect(page.getByLabel('Ответ · Режим')).toBeDisabled()
   release()
   await expect(page.getByText('Ответ на вопрос агента')).toBeVisible()
