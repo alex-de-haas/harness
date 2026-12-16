@@ -704,6 +704,7 @@ async fn stop(
     sqlx::query("UPDATE jobs SET state='stopping',stop_id=?,retry_at=0 WHERE chat=? AND state IN ('starting','running')")
         .bind(id()).bind(&chat).execute(&mut *tx).await?;
     tx.commit().await?;
+    app.feeds.interrupt(&chat);
     app.wake.notify_one();
     ok()
 }
@@ -789,6 +790,7 @@ async fn respond(
     ) {
         return Err(conflict("Провайдер не подтвердил ответ"));
     }
+    app.feeds.interrupt(&chat);
     app.wake.notify_one();
     Ok(Json(receipt))
 }

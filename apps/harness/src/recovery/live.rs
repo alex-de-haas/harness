@@ -19,7 +19,7 @@ pub(super) async fn stream(
          AND j.binding IS NOT NULL AND j.snapshot IS NOT NULL",
     )
     .bind(actor.user)
-    .bind(chat)
+    .bind(&chat)
     .bind(&job)
     .fetch_one(&app.db)
     .await?;
@@ -31,7 +31,21 @@ pub(super) async fn stream(
     {
         return Err(missing());
     }
+    let shared = app.feeds.preview(&chat, &job, &actor.token, &snapshot);
     let agent = app.core.agent(&actor.token, &binding["provider"])?;
+    let cooling = app.feeds.cooling(&job, &snapshot);
+    let sequence = snapshot["lastSequence"]
+        .as_str()
+        .and_then(|n| n.parse::<u64>().ok())
+        .ok_or_else(missing)?
+        .to_string();
+    let mode = if shared.is_some() {
+        "shared"
+    } else if cooling {
+        "retry"
+    } else {
+        "direct"
+    };
     // Drop child blocks before indexing: native agents can reuse parent IDs.
     for key in ["messages", "tools"] {
         if let Some(items) = snapshot[key].as_array_mut() {
@@ -53,33 +67,45 @@ pub(super) async fn stream(
         pending: None,
     };
     tokio::spawn(async move {
-        let feed = replay::walk(
-            &agent,
-            &job,
-            &checkpoint,
-            &generation,
-            None,
-            |event: Value| {
-                let tx = &tx;
-                async move {
-                    if event["source"]["agentId"] != "root"
-                        || !matches!(
-                            event["type"].as_str(),
-                            Some(
-                                "message.started"
-                                    | "message.delta"
-                                    | "message.completed"
-                                    | "tool.started"
-                                    | "tool.completed"
-                            )
-                        )
-                    {
-                        return true;
+        let feed = async {
+            if let Some(mut previews) = shared {
+                let mut index = 0;
+                loop {
+                    let batch = previews.borrow_and_update()[index..].to_vec();
+                    index += batch.len();
+                    for event in batch {
+                        if tx.send((*event).clone()).await.is_err() {
+                            return;
+                        }
                     }
-                    tx.send(event).await.is_ok()
+                    if previews.changed().await.is_err() {
+                        return;
+                    }
                 }
-            },
-        );
+            }
+            if cooling {
+                return;
+            }
+            // A different grant or a worker still recovering the checkpoint
+            // must use the viewer's own authorized provider request.
+            replay::walk(
+                &agent,
+                &job,
+                &checkpoint,
+                &generation,
+                None,
+                |event: Value| {
+                    let tx = &tx;
+                    async move {
+                        if !visible(&event) {
+                            return true;
+                        }
+                        tx.send(event).await.is_ok()
+                    }
+                },
+            )
+            .await;
+        };
         tokio::select! {
             _ = tx.closed() => {},
             _ = tokio::time::sleep(Duration::from_secs(30)) => {},
@@ -102,11 +128,27 @@ pub(super) async fn stream(
     Ok((
         [
             ("content-type", "application/x-ndjson"),
+            ("x-harness-feed", mode),
+            ("x-harness-sequence", sequence.as_str()),
             ("x-accel-buffering", "no"),
         ],
         Body::from_stream(body),
     )
         .into_response())
+}
+
+pub(super) fn visible(event: &Value) -> bool {
+    event["source"]["agentId"] == "root"
+        && matches!(
+            event["type"].as_str(),
+            Some(
+                "message.started"
+                    | "message.delta"
+                    | "message.completed"
+                    | "tool.started"
+                    | "tool.completed"
+            )
+        )
 }
 
 struct View {

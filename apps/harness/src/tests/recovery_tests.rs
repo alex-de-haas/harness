@@ -1,6 +1,13 @@
 use super::*;
 
-pub(super) async fn events(Param(job): Param<String>, uri: Uri) -> Response {
+pub(super) async fn events(
+    State(log): State<SharedLog>,
+    Param(job): Param<String>,
+    uri: Uri,
+) -> Response {
+    if let Some(feed) = &mut log.lock().await.stream {
+        return feed.open(uri);
+    }
     if job == "live" {
         return super::live_tests::events(uri);
     }

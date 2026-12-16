@@ -148,7 +148,8 @@ pub async fn exchange(
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     check(&headers)?;
     if let Ok(key) = token(&headers) {
-        app.credentials.lock().await.retain(|_, v| v != key)
+        app.credentials.lock().await.retain(|_, v| v != key);
+        app.feeds.logout(key);
     }
     Ok((
         [(

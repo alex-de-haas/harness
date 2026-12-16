@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useLiveHistory } from '../src/LiveTimeline'
+import { useData } from '../src/data'
 import type { History } from '../src/model'
 
 afterEach(() => {
@@ -23,17 +24,65 @@ function frame(seq: number, id: string, text: string, job = 'run') {
   return JSON.stringify({ job, sequence: String(start + BigInt(seq)), message }) + '\n'
 }
 
-function fixture() {
+function fixture(mode = '') {
   vi.useFakeTimers()
   const feeds: { signal: AbortSignal; stream: ReadableStreamDefaultController<Uint8Array>; path: string }[] = []
   vi.stubGlobal('fetch', async (path: string, { signal }: RequestInit) => {
     const body = new ReadableStream<Uint8Array>({ start(stream) { feeds.push({ path, signal: signal!, stream }) } })
-    return new Response(body, { headers: { 'Content-Type': 'application/x-ndjson; charset=UTF-8' } })
+    return new Response(body, { headers: { 'Content-Type': 'application/x-ndjson; charset=UTF-8', 'x-harness-feed': mode } })
   })
-  const hook = renderHook(useLiveHistory, { initialProps: history })
-  return { ...hook, feeds }
+  const observer = { onFeed: vi.fn(), reconcile: vi.fn() }
+  const hook = renderHook((value: History) => useLiveHistory(value, observer), { initialProps: history })
+  return { ...hook, feeds, ...observer }
 }
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it('slows history reads only on shared feeds and checks the saved turn when one closes', async () => {
+  const { feeds, onFeed, reconcile, unmount } = fixture('shared')
+  await advance(20)
+  expect(onFeed).toHaveBeenLastCalledWith(true)
+  feeds[0].stream.close()
+  await advance(600)
+  expect(onFeed).toHaveBeenLastCalledWith(false)
+  expect(reconcile).toHaveBeenCalledOnce()
+  await advance(500)
+  expect(feeds).toHaveLength(2)
+  unmount()
+  expect(onFeed).toHaveBeenLastCalledWith(false)
+  await advance(1000)
+  expect(reconcile).toHaveBeenCalledOnce()
+})
+
+it('backs off while the worker is recovering the provider stream', async () => {
+  const { feeds, onFeed, reconcile } = fixture('retry')
+  feeds[0].stream.close()
+  await advance(7500)
+  expect(feeds).toHaveLength(1)
+  expect(onFeed).not.toHaveBeenCalledWith(true)
+  expect(reconcile).not.toHaveBeenCalled()
+  await advance(600)
+  expect(feeds).toHaveLength(2)
+})
+
+it('coalesces repeated feed hints without cancelling a slow history read', async () => {
+  vi.useFakeTimers()
+  const reads: ((response: Response) => void)[] = []
+  vi.stubGlobal('fetch', () => new Promise<Response>(resolve => reads.push(resolve)))
+  const delay = vi.fn(() => 5500)
+  const { result } = renderHook(() => useData<{ id: number }>('chats/chat', delay))
+  for (let i = 0; i < 10; i++) result.current.reconcile()
+  expect(reads).toHaveLength(1)
+  reads[0](Response.json({ id: 1 }))
+  await advance(0)
+  expect(result.current.data?.id).toBe(1)
+  expect(reads).toHaveLength(2)
+  reads[1](Response.json({ id: 2 }))
+  await advance(5400)
+  expect(result.current.data?.id).toBe(2)
+  expect(reads).toHaveLength(2)
+  await advance(150)
+  expect(reads).toHaveLength(3)
+})
 
 it('batches split UTF-8 frames, preserves pins and first appearance, and reconciles each id independently', async () => {
   const { feeds, result, rerender } = fixture()

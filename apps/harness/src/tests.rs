@@ -6,6 +6,7 @@ use axum::{
     middleware::{Next, from_fn},
     routing::put,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tower::ServiceExt;
 mod area_tests;
 mod decision_tests;
@@ -16,6 +17,7 @@ mod link_tests;
 mod live_tests;
 mod output_tests;
 mod recovery_tests;
+mod stream_tests;
 mod timeline_tests;
 mod tool_tests;
 
@@ -36,6 +38,10 @@ fn provider_ref() -> Value {
 }
 
 fn core_routes(provider: String) -> Router {
+    counted_core_routes(provider, Default::default())
+}
+
+fn counted_core_routes(provider: String, checks: Arc<AtomicUsize>) -> Router {
     let mut descriptor = provider_ref();
     descriptor["version"] = json!(2);
     descriptor["available"] = json!(true);
@@ -57,7 +63,8 @@ fn core_routes(provider: String) -> Router {
         )
         .route(
             "/api/auth/apps/revalidate",
-            post(async |Json(body): Json<Value>| {
+            post(async move |Json(body): Json<Value>| {
+                checks.fetch_add(1, Ordering::Relaxed);
                 let (user, role) = match body["accessToken"].as_str() {
                     Some("owner") => ("alice", "host.admin"),
                     Some("other") => ("bob", "host.admin"),
@@ -137,6 +144,7 @@ struct AgentLog {
     downloads: usize,
     receipts: usize,
     decision: Option<decision_tests::Question>,
+    stream: Option<stream_tests::Feed>,
 }
 type SharedLog = Arc<Mutex<AgentLog>>;
 
@@ -195,6 +203,11 @@ async fn start_run(
         log.session["configurationRevision"]
     );
     log.turns.push((run.clone(), body));
+    if log.stream.is_some() {
+        let mut started = snapshot(&session, &run, "queued");
+        started.0["phase"] = json!("preparing");
+        return started.into_response();
+    }
     match log.scenario {
         Scenario::Busy => (
             StatusCode::CONFLICT,
@@ -222,7 +235,7 @@ async fn stop_run(
     assert_eq!(log.turns.last().unwrap().0, run);
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     log.stops.push(bytes);
-    if log.stops.len() == 1 {
+    if log.stops.len() == 1 && log.stream.is_none() {
         // Missing acknowledgement after the provider recorded the cancellation.
         return StatusCode::ACCEPTED.into_response();
     }
@@ -235,6 +248,9 @@ async fn stop_run(
 
 async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Response {
     let mut log = log.lock().await;
+    if let Some(data) = stream_tests::read(&mut log, &run) {
+        return data.into_response();
+    }
     if let Some(data) = decision_tests::observe(&mut log, &run) {
         return data.into_response();
     }
@@ -318,6 +334,7 @@ struct Fixture {
     api: Router,
     app: App,
     log: SharedLog,
+    checks: Arc<AtomicUsize>,
     _dir: tempfile::TempDir,
 }
 
@@ -329,7 +346,8 @@ impl Fixture {
     async fn with_routes(extra: Router) -> Self {
         let log = SharedLog::default();
         let provider = serve_local(agent_routes(log.clone())).await;
-        let public = serve_local(core_routes(provider).merge(extra)).await;
+        let checks = Arc::<AtomicUsize>::default();
+        let public = serve_local(counted_core_routes(provider, checks.clone()).merge(extra)).await;
         let dir = tempfile::tempdir().unwrap();
         let app = App {
             output_dir: dir.path().to_owned(),
@@ -339,6 +357,7 @@ impl Fixture {
             db: database(&dir.path().join("test.sqlite3")).await.unwrap(),
             public,
             credentials: Default::default(),
+            feeds: Default::default(),
             wake: Default::default(),
         };
         let api = router(app.clone(), dir.path().join("dist"));
@@ -346,6 +365,7 @@ impl Fixture {
             api,
             app,
             log,
+            checks,
             _dir: dir,
         }
     }

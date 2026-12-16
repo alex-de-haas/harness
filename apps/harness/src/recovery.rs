@@ -9,9 +9,11 @@ use axum::{
 use sqlx::Row;
 use std::collections::BTreeMap;
 
+mod feeds;
 mod live;
 mod replay;
 pub(crate) mod timeline;
+pub use feeds::{Checkpoint, Feeds};
 pub use replay::restore;
 
 pub fn routes() -> Router<App> {
@@ -39,9 +41,10 @@ async fn check(
     // check, invent a stop receipt, or let a queued follow-up overtake it.
     if sqlx::query("UPDATE jobs SET retry_at=unixepoch() WHERE chat=? AND id=? AND state IN ('starting','running','stopping')
         AND EXISTS(SELECT 1 FROM chats c WHERE c.id=jobs.chat AND c.owner=?)")
-        .bind(chat).bind(job).bind(a.user).execute(&app.db).await?.rows_affected()==0 {
+        .bind(&chat).bind(job).bind(a.user).execute(&app.db).await?.rows_affected()==0 {
         return Err(missing())
     }
+    app.feeds.interrupt(&chat);
     app.wake.notify_one();
     ok()
 }
