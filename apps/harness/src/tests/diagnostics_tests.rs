@@ -44,7 +44,10 @@ async fn diagnostics_are_lazy_owner_scoped_and_follow_chat_deletion() {
     assert_eq!(calls[0]["duration"], 132);
     assert_eq!(calls[0]["signature"], calls[1]["signature"]);
     assert_eq!(calls[1]["child"], true);
-    assert_eq!(calls[1]["output"], 32768);
+    assert_eq!(calls[1]["output"], 40000);
+    assert_eq!(calls[1]["outputStored"], 8192);
+    assert_eq!(calls[1]["outputTokens"], 10000);
+    assert_eq!(calls[1]["outputSource"], "estimated");
     assert_eq!(calls[1]["truncated"], true);
     assert!(calls[2]["signature"].is_null());
     let detail = format!("{route}/{}", calls[0]["id"]);

@@ -39,9 +39,13 @@ Harness orders replies and tool groups by their first provider event. On opening
 
 ### Diagnostics and recovery
 
-Open the chart icon in a chat for a breakdown by turn, or switch to its workspace for a session summary. The table highlights errors, repeated calls and clipped payloads. Arguments and results are stored locally with the job, up to 32 KiB each per call, and only fetched when expanded. Treat backups as sensitive. Older releases retained only tool summaries. A provider can also clip or omit content before it reaches Harness.
+Open the chart icon in a chat for a breakdown by turn, or switch to its workspace for a session summary. The table shows execution status, repeats and the size of each argument list and result. Scissors indicate that the diagnostic copy is incomplete. They do not tell you how much the agent saw. Expand a call to load its arguments and result. The analysis draft uses aggregate metrics and keeps these texts private.
 
-The composer displays the context window and remaining connection limits when available. Diagnostics distinguish provider token counts from estimates based on recorded text. Estimates exclude hidden context and are unsuitable for billing.
+Harness stores tool text in separate SQLite tables. For each new input and output it retains up to 8 KiB. Larger values keep the first 6 KiB and last 2 KiB, shortened at UTF-8 character boundaries. Compatible providers measure the original bytes, SHA-256 digest and tokens before clipping. Older excerpts are preserved on upgrade and missing original measurements stay unknown. Backups can contain sensitive data.
+
+Use **Настройки → Диагностика** to set a threshold of 1–3650 days (default 30). Saving a threshold never deletes data. After explicit confirmation, manual cleanup removes only your tool texts for runs that finished at least that many days ago. Ongoing runs, chats, files, workspaces, call metadata and measurements remain. The displayed size counts stored text bytes. SQLite can reuse the released space without shrinking its file. Provider history has its own retention policy.
+
+The composer displays the context window and remaining connection limits when available. Per-call tokens combine the arguments and result. Each side identifies the source of its count (provider, local tokenizer or estimate). Provider usage for a whole turn takes precedence. Without it, Harness estimates the turn using available tool counts and four bytes per token for unmeasured text. The estimate excludes hidden context and is unsuitable for billing.
 
 After an interruption the worker looks up the same run and keeps the slot reserved until the provider confirms completion. **Проверить состояние** wakes the worker. When a snapshot has been shortened, Harness attempts a bounded replay through its cursor. Gaps outside the provider's retained window are marked as incomplete. Sign in again after a restart to resume reconciliation.
 

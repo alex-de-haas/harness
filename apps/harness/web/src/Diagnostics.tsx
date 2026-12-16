@@ -1,9 +1,10 @@
 import { Fragment, useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight,
-  CircleAlert, CircleHelp, FileText, Folder, FolderGit2, LoaderCircle, MessageSquare, RefreshCw, Repeat2, ScanSearch, Scissors, Sparkles, Terminal, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, ChevronDown, ChevronRight,
+  FileText, Folder, FolderGit2, MessageSquare, RefreshCw, Repeat2, ScanSearch, Sparkles, Terminal, X } from 'lucide-react'
 import { Tooltip } from 'radix-ui'
 import { useData } from './data'
-import { compareRows, describeTurns, filters, type Order, type RawTurn, type Row, type Turn } from './diagnosticModel'
+import { compareRows, describeTurns, filters, toolDigest, type Order, type RawTurn, type Turn } from './diagnosticModel'
+import { Amount, CallState, CallTokens, Details } from './DiagnosticCall'
 import { asSelection, settingsOf, type Catalog } from './model'
 import { Button, IconButton, Loading, Modal, Retry, cn } from './ui'
 import { contextValue, count } from './Usage'
@@ -12,11 +13,6 @@ import './diagnostics.css'
 export type { Metrics } from './Usage'
 type Workspace = { title: string; chats: { id: string; title: string; calls: number; turns: number; errors: number; tokens: number; estimated: boolean }[] }
 type Report = { title: string; turns: RawTurn[]; more: boolean }
-type Payload = { arguments: string | null; output: string | null; exitCode: number | null; descriptorTokens: number | null }
-
-function bytes(size?: number | null) {
-  return size == null ? '—' : size >= 1024 ? count(size / 1024) + ' КБ' : count(size) + ' Б'
-}
 function observed(timestamp?: string) {
   if (!timestamp || Number.isNaN(Date.parse(timestamp))) return ''
   return new Date(timestamp).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' })
@@ -63,7 +59,7 @@ function WorkspaceReport({ id, select }: { id: string; select: (chat: string) =>
           <ChevronRight className="dg-next" />
         </button>)}
       </div>
-      {estimated && <p className="mt-3 text-xs text-muted">≈ Включает оценку по сохранённому тексту. Расход у провайдера может отличаться.</p>}
+      {estimated && <p className="mt-3 text-xs text-muted">≈ Включает оценки. Расход у провайдера может отличаться.</p>}
     </>}
   </>
 }
@@ -133,57 +129,14 @@ function Chart({ turns, focus, pick }: { turns: Turn[]; focus: number; pick: (n:
       </span>}
     </div>
     {turns.some(t => !t.reported) && <p className="mt-2 text-xs text-muted">
-      Без статистики провайдера расход оценён по тексту сообщений и вызовов, по 4 байта на токен. История и скрытый контекст в оценку не входят.
+      Без статистики хода учитываем сообщения и вызовы инструментов. Если число токенов неизвестно, оцениваем его по 4 байта на токен.
+      История и скрытый контекст в оценку не входят.
     </p>}
+    {turns.some(t => t.calls.some(c => [c.args, c.result].some(part => part.clipped && part.size == null))) &&
+      <p className="mt-2 text-xs text-caution">Для части вызовов исходный размер неизвестен. В оценке хода учтены только доступные данные.</p>}
     {turns.some(t => t.partial || t.calls.some(c => c.legacy)) &&
       <p className="mt-2 text-xs text-caution">Для части ходов сохранены неполные данные. Некоторые вызовы или их результаты могут отсутствовать.</p>}
   </section>
-}
-
-function Details({ path, call, jump }: { path: string; call: Row; jump: (n: number) => void }) {
-  const { data, error, refresh } = useData<Payload>(call.id == null ? null : path + '/' + call.id)
-  if (call.legacy) return <p className="text-muted">Аргументы и результат этого вызова не сохранены.</p>
-  if (error) return <Retry error={error} refresh={refresh} />
-  if (!data) return <Loading />
-  let args = data.arguments
-  if (args) {
-    try { args = JSON.stringify(JSON.parse(args), null, 2) } catch { /* clipped JSON stays plain text */ }
-  }
-  return <div className="space-y-3">
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-      <strong className="break-all text-ink">{call.name}</strong>
-      <span>Вызов №{call.sequence} · Ход {call.turn}</span>
-      {call.duration != null && <span>{count(call.duration)} мс</span>}
-      {call.child && <span>Нативный субагент</span>}
-      {data.exitCode != null && <span>Код выхода {data.exitCode}</span>}
-      {call.repeat && <button className="inline-flex items-center gap-1 text-link hover:underline" onClick={() => jump(call.repeat!)}>
-        <Repeat2 />Повтор вызова №{call.repeat}</button>}
-    </div>
-    {call.truncated && <div className="text-xs text-caution">Данные вызова усечены.</div>}
-    {[
-      { title: 'Аргументы', size: call.input, text: args },
-      { title: call.summary ? 'Результат · сводка команды' : 'Результат', size: call.output, text: data.output },
-    ].map(({ title, size, text }) => <section key={title}>
-      <h4 className="mb-1 font-medium">{title} <span className="ml-1 text-xs font-normal text-muted">{bytes(size)}</span></h4>
-      <pre className="overflow-auto rounded-lg border bg-paper px-2.5 py-2 text-xs leading-4.5 whitespace-pre-wrap wrap-anywhere">{text ?? 'Нет данных'}</pre>
-    </section>)}
-    <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
-      {data.descriptorTokens != null && <span>Описание инструмента <b className="text-ink">≈ {count(data.descriptorTokens)} ток.</b></span>}
-      {call.tokens != null && <span>Токены ответа <b className="text-ink">Оценка по объёму</b></span>}
-    </div>
-  </div>
-}
-
-function CallState({ call }: { call: Row }) {
-  const [Icon, label, style] = call.state === 'failed' ? [CircleAlert, 'Ошибка', 'text-danger'] as const :
-    call.state === 'cancelled' ? [X, 'Отменён', 'text-muted'] as const :
-    call.truncated ? [Scissors, 'Усечён', 'text-caution'] as const :
-    call.state === 'running' ? [LoaderCircle, 'Выполняется', 'text-muted'] as const :
-    call.state === 'completed' ? [Check, 'Успешно', 'text-active'] as const :
-      [CircleHelp, 'Неизвестно', 'text-muted'] as const
-  return <span className={cn('inline-flex items-center gap-2', style)} title={label}>
-    <Icon aria-label={label} /><span className={cn('dg-label', call.state === 'completed' && !call.truncated && 'text-muted')}>{label}</span>
-  </span>
 }
 
 function Calls({ path, turns, focus, pick, jump }: {
@@ -214,9 +167,9 @@ function Calls({ path, turns, focus, pick, jump }: {
       </div>
     </div>
     {!rows.length ? <p className="dg-data p-6 text-center text-muted">Нет вызовов для показа.</p> : <div className="dg-data">
-      <table className="dg-calls">
+      <Tooltip.Provider delayDuration={150}><table className="dg-calls">
         <thead><tr><th>Инструмент</th>{header('turn', 'Ход')}<th className="dg-state">Статус</th>
-          {header('duration', 'Время')}{header('output', 'Ответ')}{header('tokens', 'Токены')}</tr></thead>
+          {header('duration', 'Время')}{header('input', 'Вход')}{header('output', 'Выход')}{header('tokens', 'Токены')}</tr></thead>
         <tbody>
           {rows.slice(0,limit).map(call => {
             const open = expanded === call.sequence
@@ -231,19 +184,20 @@ function Calls({ path, turns, focus, pick, jump }: {
                   <code className="truncate font-medium" title={call.name}>{call.name}</code>
                   {call.repeat && <Repeat2 aria-label="Повтор" className="size-3 text-muted" />}</button></td>
                 <td className="dg-turn">{call.turn}</td><td className="dg-state"><CallState call={call} /></td>
-                <td className="dg-duration">{duration}</td><td className="dg-output">{bytes(call.output)}</td>
-                <td className="dg-tokens font-semibold" title="Оценка по сохранённому результату · 4 байта на токен">
-                  {call.tokens == null ? '—' : '≈ ' + count(call.tokens)}</td>
+                <td className="dg-duration">{duration}</td>
+                <td className="dg-input"><Amount part={call.args} /></td>
+                <td className="dg-output"><Amount part={call.result} /></td>
+                <td className="dg-tokens font-semibold"><CallTokens call={call} /></td>
               </tr>
-              {open && <tr><td className="dg-detail" colSpan={6}>
-                <Details key={[call.id,call.state,call.input,call.output].join(':')} path={path} call={call} jump={n => {
+              {open && <tr><td className="dg-detail" colSpan={7}>
+                <Details key={[call.id,call.state,call.input,call.output,call.cleared].join(':')} path={path} call={call} jump={n => {
                   setFilter('Все'); sort({key:'turn', dir:1}); setLimit(Math.max(n,100)); expand(n); jump(n)
                 }} />
               </td></tr>}
             </Fragment>
           })}
         </tbody>
-      </table>
+      </table></Tooltip.Provider>
       {limit < rows.length && <Button variant="ghost" className="w-full" onClick={() => setLimit(limit + 100)}>Показать ещё</Button>}
     </div>}
   </>
@@ -264,23 +218,12 @@ function Analysis({ catalog, onAnalyze, title, turns, close }: Options & {
   const calls = turns.flatMap(turn => turn.calls)
   function prepare() {
     // Keep payloads, descriptions and chat content out of the new prompt.
-    const groups = new Map<string, Row[]>()
-    for (const call of calls) {
-      if (!groups.has(call.name)) groups.set(call.name, [])
-      groups.get(call.name)!.push(call)
-    }
-    const totals = (items: Row[]) => [items.length, items.filter(filters.Ошибки).length,
-      items.filter(filters.Усечения).length, items.filter(filters.Повторы).length].join(' / ')
-    const rows = [...groups].sort((a, b) => b[1].length - a[1].length)
     const summary = [
       task.trim(), '',
       'Сводка по чату «' + title + '». Ходов · ' + turns.length + '. Токенов · ' +
         (turns.some(t => t.estimated) ? '≈ ' : '') + count(turns.reduce((sum, t) => sum + t.total, 0)) + '.',
-      'Инструмент — вызовы / ошибки / усечения / повторы',
-      'Всего — ' + totals(calls),
-      ...rows.slice(0, 40).map(([name, items]) => JSON.stringify(name.slice(0, 160)) + ' — ' + totals(items)),
+      ...toolDigest(calls),
     ]
-    if (rows.length > 40) summary.push('Показаны 40 самых частых инструментов из ' + rows.length + '.')
     if (turns.some(t => t.partial || t.calls.some(c => c.legacy))) summary.push('Часть данных недоступна.')
     onAnalyze(id, summary.join('\n'))
   }

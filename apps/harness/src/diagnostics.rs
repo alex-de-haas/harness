@@ -8,10 +8,20 @@ use axum::{
 };
 use sqlx::{Row, SqliteConnection};
 
+mod migration;
+mod part;
 mod quota;
+mod retention;
+pub use migration::initialize;
+use part::Part;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/api/settings/diagnostics",
+            get(retention::get).put(retention::save),
+        )
+        .route("/api/settings/diagnostics/clear", post(retention::clear))
         .route("/api/chats/{id}/diagnostics", get(chat))
         .route("/api/chats/{id}/diagnostics/{call}", get(detail))
         .route("/api/chats/{id}/usage", get(quota::usage))
@@ -30,17 +40,27 @@ pub fn metrics(snapshot: &Value) -> Value {
     })
 }
 
-fn excerpt(value: &str) -> &str {
-    let mut end = value.len().min(32 * 1024);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
-}
-
 pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> Result<()> {
+    let Some(tools) = snapshot["tools"].as_array().filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    sqlx::query(
+        "INSERT OR IGNORE INTO diagnostic_runs(job,finished)
+        SELECT id,CASE WHEN state IN ('succeeded','cancelled','failed') THEN unixepoch() END
+        FROM jobs WHERE id=?",
+    )
+    .bind(job)
+    .execute(&mut *db)
+    .await?;
+    if sqlx::query_scalar::<_, bool>("SELECT cleared FROM diagnostic_runs WHERE job=?")
+        .bind(job)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Ok(());
+    }
     let descriptors = snapshot["latestContext"]["usage"]["mcp"]["tools"].as_array();
-    for tool in snapshot["tools"].as_array().into_iter().flatten() {
+    for tool in tools {
         // Retained summaries have no payload. Their detailed records were
         // committed when those calls were still present in the provider window.
         if tool["retainedSummary"] == true {
@@ -51,42 +71,47 @@ pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> 
         };
         let agent = tool["source"]["agentId"].as_str().unwrap_or("root");
         let command = &tool["command"];
-        let arguments = tool.get("input").map(Value::to_string);
-        let partial = tool["input"]["truncated"] == true
-            || arguments.as_ref().is_some_and(|s| s.len() > 32768);
-        // Missing and clipped arguments are not evidence of duplicate work.
-        let signature = arguments.as_ref().filter(|_| !partial).map(|_| {
-            providers::fingerprint(&json!([snapshot["ref"]["provider"], name, tool["input"]]))
-        });
-        let input = arguments.as_deref().map(excerpt);
-        let is_summary = tool["output"].is_null() && command["summary"].is_string();
-        let raw = tool["output"]
-            .as_str()
-            .or_else(|| command["summary"].as_str());
-        let output = raw.map(excerpt);
-        let clipped = partial || tool["truncated"] == true || output != raw;
+        let input = Part::input(tool);
+        let signature = input
+            .as_ref()
+            .and_then(|p| p.signature(&snapshot["ref"]["provider"], name, &tool["input"]));
         let descriptor = descriptors.and_then(|rows| {
             let mut matching = rows.iter().filter(|r| r["name"] == name);
             let tokens = matching.next()?["tokens"].as_i64()?;
             (tokens >= 0 && matching.next().is_none()).then_some(tokens)
         });
-        sqlx::query("INSERT INTO diagnostic_calls
-            (job,tool,agent,name,state,duration,exit_code,signature,arguments,output,truncated,summary,descriptor_tokens)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(job,agent,tool) DO UPDATE SET
+        let seq: i64 = sqlx::query_scalar(
+            "INSERT INTO diagnostic_calls
+            (job,tool,agent,name,state,duration,exit_code,signature,descriptor_tokens)
+            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job,agent,tool) DO UPDATE SET
             state=excluded.state, duration=COALESCE(excluded.duration,duration),
             exit_code=COALESCE(excluded.exit_code,exit_code),
-            arguments=COALESCE(excluded.arguments,arguments),signature=COALESCE(excluded.signature,signature),
-            output=COALESCE(excluded.output,output),truncated=excluded.truncated,summary=excluded.summary,
+            signature=COALESCE(signature,excluded.signature),
             descriptor_tokens=COALESCE(excluded.descriptor_tokens,descriptor_tokens)
-            WHERE state IS NOT excluded.state OR duration IS NOT excluded.duration
-            OR exit_code IS NOT excluded.exit_code OR arguments IS NOT excluded.arguments
-            OR output IS NOT excluded.output OR truncated IS NOT excluded.truncated
-            OR summary IS NOT excluded.summary OR descriptor_tokens IS NOT excluded.descriptor_tokens")
-            .bind(job).bind(key).bind(agent).bind(name)
-            .bind(tool["state"].as_str().unwrap_or("unknown"))
-            .bind(command["durationMs"].as_i64().or_else(||tool["durationMs"].as_i64()).filter(|v|*v>=0))
-            .bind(command["exitCode"].as_i64()).bind(signature).bind(input).bind(output)
-            .bind(clipped).bind(is_summary).bind(descriptor).execute(&mut *db).await?;
+            RETURNING seq",
+        )
+        .bind(job)
+        .bind(key)
+        .bind(agent)
+        .bind(name)
+        .bind(tool["state"].as_str().unwrap_or("unknown"))
+        .bind(
+            command["durationMs"]
+                .as_i64()
+                .or_else(|| tool["durationMs"].as_i64())
+                .filter(|v| *v >= 0),
+        )
+        .bind(command["exitCode"].as_i64())
+        .bind(signature)
+        .bind(descriptor)
+        .fetch_one(&mut *db)
+        .await?;
+        if let Some(part) = input {
+            part.save(db, seq, "input").await?;
+        }
+        if let Some(part) = Part::output(tool) {
+            part.save(db, seq, "output").await?;
+        }
     }
     Ok(())
 }
@@ -140,9 +165,14 @@ async fn chat(
         .or_else(|| rows.last())
         .map_or(0, |row| row.get::<i64, _>("seq"));
     let calls = sqlx::query(
-        "SELECT d.seq,job,name,agent,d.state,duration,signature,
-        length(CAST(arguments AS BLOB)) AS input_size,length(CAST(output AS BLOB)) AS output_size,
-        truncated, summary FROM jobs j JOIN diagnostic_calls d ON d.job=j.id
+        "SELECT d.seq,d.job,name,agent,d.state,duration,signature,r.cleared,exit_code,descriptor_tokens,
+        i.bytes AS input_size,o.bytes AS output_size,i.stored AS input_stored,o.stored AS output_stored,
+        i.tokens AS input_tokens,o.tokens AS output_tokens,i.token_source AS input_source,o.token_source AS output_source,
+        COALESCE(i.clipped,0) AS input_clipped,COALESCE(o.clipped,0) AS output_clipped,
+        COALESCE(o.summary,0) AS summary FROM jobs j JOIN diagnostic_calls d ON d.job=j.id
+        JOIN diagnostic_runs r ON r.job=j.id
+        LEFT JOIN diagnostic_parts i ON i.call=d.seq AND i.side='input'
+        LEFT JOIN diagnostic_parts o ON o.call=d.seq AND o.side='output'
         WHERE j.chat=? AND j.seq>=? AND j.seq<? AND j.state<>'queued' ORDER BY j.seq,d.seq",
     )
     .bind(&id)
@@ -158,7 +188,14 @@ async fn chat(
             "child":row.get::<&str,_>("agent")!="root", "state":row.get::<&str,_>("state"),
             "duration":row.get::<Option<i64>,_>("duration"), "signature":row.get::<Option<&str>,_>("signature"),
             "input":row.get::<Option<i64>,_>("input_size"),"output":row.get::<Option<i64>,_>("output_size"),
-            "truncated":row.get::<bool,_>("truncated"),"summary":row.get::<bool,_>("summary")
+            "inputStored":row.get::<Option<i64>,_>("input_stored"),"outputStored":row.get::<Option<i64>,_>("output_stored"),
+            "inputTokens":row.get::<Option<i64>,_>("input_tokens"),"outputTokens":row.get::<Option<i64>,_>("output_tokens"),
+            "inputSource":row.get::<Option<&str>,_>("input_source"),"outputSource":row.get::<Option<&str>,_>("output_source"),
+            "inputTruncated":row.get::<bool,_>("input_clipped"),"outputTruncated":row.get::<bool,_>("output_clipped"),
+            "cleared":row.get::<bool,_>("cleared"),
+            "exitCode":row.get::<Option<i64>,_>("exit_code"),
+            "descriptorTokens":row.get::<Option<i64>,_>("descriptor_tokens"),
+            "truncated":row.get::<bool,_>("input_clipped")||row.get::<bool,_>("output_clipped"),"summary":row.get::<bool,_>("summary")
         }));
     }
     let mut turns = vec![];
@@ -201,8 +238,14 @@ async fn detail(
     Param((id, seq)): Param<(String, i64)>,
 ) -> Reply {
     let row = sqlx::query(
-        "SELECT arguments,output,exit_code,descriptor_tokens
+        "SELECT a.body AS arguments,b.body AS output,exit_code,descriptor_tokens,r.cleared,
+            i.head_bytes AS input_head,o.head_bytes AS output_head
         FROM diagnostic_calls d JOIN jobs j ON d.job=j.id JOIN chats c ON c.id=j.chat
+        JOIN diagnostic_runs r ON r.job=j.id
+        LEFT JOIN diagnostic_parts i ON i.call=d.seq AND i.side='input'
+        LEFT JOIN diagnostic_parts o ON o.call=d.seq AND o.side='output'
+        LEFT JOIN diagnostic_fragments a ON a.call=i.call AND a.side=i.side
+        LEFT JOIN diagnostic_fragments b ON b.call=o.call AND b.side=o.side
         WHERE c.owner=? AND c.id=? AND d.seq=?",
     )
     .bind(actor.user)
@@ -213,6 +256,8 @@ async fn detail(
     Ok(Json(
         json!({"arguments":row.get::<Option<&str>,_>("arguments"),
         "output":row.get::<Option<&str>,_>("output"),
+        "inputHeadBytes":row.get::<Option<i64>,_>("input_head"),"outputHeadBytes":row.get::<Option<i64>,_>("output_head"),
+        "cleared":row.get::<bool,_>("cleared"),
         "exitCode":row.get::<Option<i64>,_>("exit_code"),
         "descriptorTokens":row.get::<Option<i64>,_>("descriptor_tokens")}),
     ))
@@ -229,20 +274,24 @@ async fn area(
         .bind(&id)
         .fetch_one(&mut *tx)
         .await?;
-    let rows=sqlx::query("WITH members AS (
+    let rows = sqlx::query(
+        "WITH members AS (
             SELECT c.id,c.title,c.updated FROM area_chats ac JOIN chats c ON ac.chat=c.id
             WHERE ac.area=? AND c.owner=?
         ), tools AS (
             SELECT d.job,COUNT(*) AS calls,SUM(d.state='failed') AS errors,
-              SUM(COALESCE(length(CAST(arguments AS BLOB)),0)+COALESCE(length(CAST(output AS BLOB)),0)) AS bytes
+              SUM(COALESCE(i.tokens,(COALESCE(i.bytes,i.stored)+3)/4,0)
+                  +COALESCE(o.tokens,(COALESCE(o.bytes,o.stored)+3)/4,0)) AS tokens
             FROM members m JOIN jobs j ON j.chat=m.id JOIN diagnostic_calls d ON d.job=j.id
+            LEFT JOIN diagnostic_parts i ON i.call=d.seq AND i.side='input'
+            LEFT JOIN diagnostic_parts o ON o.call=d.seq AND o.side='output'
             GROUP BY d.job
         ), usage AS (
             SELECT t.chat,t.id,t.estimated_usage,
               CASE WHEN typeof(t.input_tokens)='integer' AND t.input_tokens>=0
                     AND typeof(t.output_tokens)='integer' AND t.output_tokens>=0
                     THEN t.input_tokens+t.output_tokens END AS reported,
-              (t.prompt_bytes+COALESCE(d.bytes,0)+3)/4 + (t.reply_bytes+3)/4 AS estimate,
+              (t.prompt_bytes+3)/4 + COALESCE(d.tokens,0) + (t.reply_bytes+3)/4 AS estimate,
               COALESCE(d.calls,json_array_length(t.snapshot,'$.tools')) AS calls,
               COALESCE(d.errors,(SELECT COUNT(*) FROM json_each(t.snapshot,'$.tools')
                   WHERE type='object' AND json_extract(value,'$.state')='failed')) AS errors
@@ -252,8 +301,12 @@ async fn area(
             COALESCE(SUM(COALESCE(u.reported,u.estimate)),0) AS tokens,
             MAX(u.id IS NOT NULL AND (u.estimated_usage OR u.reported IS NULL)) AS estimated,
             COALESCE(SUM(u.calls),0) AS calls,COALESCE(SUM(u.errors),0) AS errors
-        FROM members m LEFT JOIN usage u ON u.chat=m.id GROUP BY m.id ORDER BY m.updated DESC")
-        .bind(&id).bind(&actor.user).fetch_all(&mut *tx).await?;
+        FROM members m LEFT JOIN usage u ON u.chat=m.id GROUP BY m.id ORDER BY m.updated DESC",
+    )
+    .bind(&id)
+    .bind(&actor.user)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     let chats:Vec<_>=rows.iter().map(|row|json!({
         "id":row.get::<&str,_>("id"), "title":row.get::<&str,_>("title"),"turns":row.get::<i64,_>("turns"),

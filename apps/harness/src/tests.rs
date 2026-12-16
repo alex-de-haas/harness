@@ -9,6 +9,7 @@ use axum::{
 use tower::ServiceExt;
 mod area_tests;
 mod decision_tests;
+mod diagnostic_storage_tests;
 mod diagnostics_tests;
 mod input_tests;
 mod link_tests;
@@ -120,6 +121,7 @@ enum Scenario {
     RejectStart,
     LoseReplies,
     MissingAdmission,
+    Diagnostics,
     Output,
 }
 
@@ -259,6 +261,11 @@ async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Re
     if matches!(log.scenario, Scenario::Output) {
         return output_tests::image(log.session["ref"]["id"].as_str().unwrap(), &run, true)
             .into_response();
+    }
+    if matches!(log.scenario, Scenario::Diagnostics) {
+        let mut data = snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase);
+        data.0["tools"] = diagnostic_storage_tests::provider_tools();
+        return data.into_response();
     }
     snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase).into_response()
 }
