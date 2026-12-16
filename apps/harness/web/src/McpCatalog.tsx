@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api, HttpError, read, requestId, save } from './api'
 import { useAction } from './data'
@@ -62,7 +62,9 @@ function useCatalog(user: string, open: () => void) {
 
   // Only watch an explicitly submitted review. Core isolates the popup, so popup.closed
   // is unreliable. Never treat focus, a closed window or a successful POST as consent.
-  useEffect(() => {
+  // Subscribe before the approval link is painted. A quick focus return from
+  // a popup must not fall through to the next five-second background check.
+  useLayoutEffect(() => {
     if (!pending) return
     const controller = new AbortController()
     let timer: number
