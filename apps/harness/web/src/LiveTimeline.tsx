@@ -5,7 +5,11 @@ import { Timeline } from './Timeline'
 
 type Frame = { sequence: bigint; message: Message }
 
-export function useLiveHistory(history?: History) {
+type Observer = { onFeed: (connected: boolean) => void; reconcile: () => void }
+
+export function useLiveHistory(history?: History, observer?: Observer) {
+  const follow = useEffectEvent((connected: boolean) => observer?.onFeed(connected))
+  const reconcile = useEffectEvent(() => observer?.reconcile())
   const chat = history?.chat.id
   const job = history?.live?.job
   const seq = history?.live?.sequence
@@ -21,6 +25,8 @@ export function useLiveHistory(history?: History) {
     const pending = new Map<string, Frame>()
     let timer: number | undefined
     let retry: number
+    let check: number
+    let backoff = 1000
     let stream: AbortController | undefined
     const publish = () => {
       timer = undefined
@@ -31,20 +37,45 @@ export function useLiveHistory(history?: History) {
     const connect = async () => {
       const current = new AbortController()
       stream = current
+      let shared = false
+      const started = Date.now()
+      const opened = (headers: Headers) => {
+        if (current.signal.aborted) return
+        const mode = headers.get('x-harness-feed')
+        const cursor = headers.get('x-harness-sequence')
+        if (cursor && /^\d{1,20}$/.test(cursor) && BigInt(cursor) > committed()) reconcile()
+        if (mode === 'retry') backoff = 8000
+        if (mode === 'shared') {
+          shared = true
+          follow(true)
+        }
+      }
       try {
         const signal = AbortSignal.any([current.signal, AbortSignal.timeout(30_000)])
-        for await (const frame of liveUpdates(chat, job, signal)) {
+        for await (const frame of liveUpdates(chat, job, signal, opened)) {
           if (signal.aborted) break
           const id = frame.message.id
           if (frame.sequence <= committed() || frame.sequence <= (pending.get(id)?.sequence ?? 0n)) continue
+          backoff = 1000
           pending.set(id, frame)
           timer ??= window.setTimeout(publish, 60)
         }
       } catch { /* History polling is authoritative and reports connectivity errors. */ }
-      if (!current.signal.aborted) retry = window.setTimeout(connect, 1000)
+      if (current.signal.aborted) return
+      if (shared) {
+        follow(false)
+        // The worker closes the feed before fetching the confirming snapshot.
+        // Keep the normal history timer as a fallback for slow provider reads.
+        check = window.setTimeout(() => reconcile(), 500)
+        if (Date.now() - started > 2000) backoff = 1000
+      }
+      retry = window.setTimeout(connect, backoff)
+      backoff = Math.min(8000, backoff * 2)
     }
     const stop = () => {
       stream?.abort()
+      follow(false)
+      clearTimeout(check)
       clearTimeout(retry)
     }
     const visibility = () => {
@@ -77,7 +108,7 @@ export function useLiveHistory(history?: History) {
   return { ...history, messages: messages.concat([...fresh.values()]) }
 }
 
-export function LiveTimeline(props: ComponentProps<typeof Timeline>) {
-  const history = useLiveHistory(props.history)
+export function LiveTimeline({ onFeed, reconcile, ...props }: ComponentProps<typeof Timeline> & Observer) {
+  const history = useLiveHistory(props.history, { onFeed, reconcile })
   return <Timeline {...props} history={history} />
 }

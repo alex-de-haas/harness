@@ -27,6 +27,10 @@ This repository contains the new application. The Rust client for the platform i
 
 ### Reading a turn
 
+Harness follows a running provider from its saved event cursor even when the chat is closed. Tabs with the same user grant and checkpoint share that stream. Text and tool events reach the open chat immediately. Harness checks the provider snapshot within 8 seconds of progress or after 30 seconds of silence. Decisions, run state changes, new outputs, stop and manual checks wake the worker early. Only a confirmed snapshot can release the execution slot.
+
+After an unexpected disconnect or a gap Harness immediately checks the same run and uses 3-second snapshot checks for 30 seconds before trying the stream again. Startup, ambiguous admissions, interrupted runs and stops retain their existing recovery paths. The browser continues to reconcile saved history, with slower reads while a shared feed is connected.
+
 The open chat listens for live updates to the current run. Short bursts of text are displayed together, with word-by-word updates disabled for reduced motion. Refreshes, reconnects and completed turns reconcile against the saved history. The live view never starts a run or writes to the conversation.
 
 Harness orders replies and tool groups by their first provider event. On opening a previously saved chat, Harness attempts to recover missing positions in the background using the original provider and the signed-in owner's access. If that journal has expired, the saved messages and calls remain available in snapshot order. A combined result from the provider does not add another copy of the displayed answers. A handoff of the last answer includes only the final reply.

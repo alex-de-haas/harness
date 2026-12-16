@@ -1,25 +1,23 @@
 use super::*;
 use auth::Actor;
 use sqlx::{Row, sqlite::SqliteRow};
-use std::collections::HashSet;
 
 // One scheduler per database. Jobs remain durable across restarts. A new process
 // only reconciles them after receiving a revalidated user grant.
 pub async fn serve(app: App) {
     let mut tasks = tokio::task::JoinSet::new();
-    let mut busy = HashSet::new();
     loop {
-        while let Some(task) = tasks.try_join_next() {
-            if let Ok(chat) = task {
-                busy.remove(&chat);
-            }
-        }
+        while tasks.try_join_next().is_some() {}
         let users = app.credentials.lock().await.clone();
         for (user, token) in users {
-            let Ok(rows)=sqlx::query_scalar::<_,String>("SELECT c.id FROM chats c JOIN jobs j ON c.id=j.chat
+            // Only the head can run. A queued sibling must not defeat its
+            // retry deadline or cause a Core revalidation on every tick.
+            let Ok(mut rows)=sqlx::query_scalar::<_,String>("SELECT c.id FROM chats c JOIN jobs j ON j.seq=(
+              SELECT MIN(seq) FROM jobs WHERE chat=c.id AND state IN ('starting','running','stopping','queued'))
               WHERE c.owner=? AND (j.state IN ('starting','running','stopping') OR (j.state='queued' AND c.paused=0))
-              GROUP BY c.id HAVING MIN(j.retry_at)<=unixepoch() ORDER BY MIN(j.seq)")
+              AND j.retry_at<=unixepoch() ORDER BY j.seq")
                 .bind(&user).fetch_all(&app.db).await else {continue};
+            rows.retain(|chat| !app.feeds.busy(chat));
             if rows.is_empty() {
                 continue;
             }
@@ -35,20 +33,28 @@ pub async fn serve(app: App) {
                 _ => continue,
             };
             for chat in rows {
-                if busy.contains(&chat) {
-                    continue;
-                }
+                // Register before claim so a concurrent stop/check cannot be
+                // lost between the provider read and opening the event feed.
+                let lease = app.feeds.reserve(&chat, &actor);
                 let Ok(Some(row)) = claim(&app, &actor, &chat).await else {
                     continue;
                 };
-                busy.insert(chat.clone());
                 let (app, actor) = (app.clone(), actor.clone());
                 tasks.spawn(async move {
                     let job: String = row.get("id");
-                    if let Err(problem) = advance(&app, &actor, &row).await {
-                        let _ = defer(&app, &job, problem).await;
+                    let result = advance(&app, &actor, &row).await;
+                    drop(row);
+                    match result {
+                        Ok(Some(checkpoint)) => {
+                            lease.wait(&app, &actor, &job, checkpoint).await;
+                            drop(lease);
+                            app.wake.notify_one();
+                        }
+                        Ok(None) => {}
+                        Err(problem) => {
+                            let _ = defer(&app, &job, problem).await;
+                        }
                     }
-                    chat
                 });
             }
         }
@@ -101,7 +107,11 @@ fn saved(row: &SqliteRow, column: &str) -> Result<Value> {
         .map(read_json)
         .unwrap_or(Ok(Value::Null))
 }
-async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
+async fn advance(
+    app: &App,
+    actor: &Actor,
+    row: &SqliteRow,
+) -> Result<Option<recovery::Checkpoint>> {
     let job = row.get::<&str, _>("id");
     let chat = row.get::<&str, _>("chat");
     let status = row.get::<&str, _>("state");
@@ -116,7 +126,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
     let reply = decisions::is_reply(row);
     if status == "stopping" && command.is_null() && row.get::<Option<&str>, _>("control").is_none()
     {
-        return finish_stopped(app, job).await;
+        return finish_stopped(app, job).await.map(|()| None);
     }
     // Reconcile any uncertain POST first. If access has since been revoked
     // we still need its reserved run ID to release the slot without starting.
@@ -150,7 +160,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
         .execute(&app.db)
         .await?;
         if result.rows_affected() == 0 {
-            return Ok(());
+            return Ok(None);
         }
     }
     let agent = app.core.agent(&actor.token, &binding["provider"])?;
@@ -165,7 +175,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             build_context(app, actor, chat, &selection, "none").await?;
             decisions::prepare_area(app, actor, row, &mut json!({})).await?;
         }
-        return decisions::reserve(app, &agent, row).await;
+        return decisions::reserve(app, &agent, row).await.map(|()| None);
     }
     // A previous process may have crashed after persisting the command but before
     // recording admission. Reconcile this exact UUID before replaying the PUT.
@@ -285,7 +295,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
                 .rows_affected()
                 == 0
             {
-                return Ok(());
+                return Ok(None);
             }
             if let Some(digest) = mcp_digest {
                 sqlx::query("INSERT INTO mcp_admissions(job,digest) VALUES(?,?)")
@@ -300,7 +310,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
             .map_err(|_| unconfirmed())?
         {
             if uncertain {
-                return fence_start(app, job).await;
+                return fence_start(app, job).await.map(|()| None);
             }
             return Err(conflict(
                 "Доступ к инструментам изменился до запуска. Отправьте сообщение ещё раз.",
@@ -309,7 +319,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
         match delegation::start_run(app, actor, &binding, &agent, &sid, job, &command).await {
             Ok(data) => data,
             Err(e) if uncertain && e.code() == "assignment_revoked" => {
-                return fence_start(app, job).await;
+                return fence_start(app, job).await.map(|()| None);
             }
             Err(e)
                 if e.status() == Some(409)
@@ -324,7 +334,7 @@ async fn advance(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {
                 // must reach the provider, even before native admission.
                 sqlx::query("UPDATE jobs SET state=?,retry_at=unixepoch()+4,reason=? WHERE id=? AND state='starting'")
                     .bind(if reply {"starting"} else {"queued"}).bind(reason).bind(job).execute(&app.db).await?;
-                return Ok(());
+                return Ok(None);
             }
             Err(_) if uncertain => return Err(unconfirmed()),
             Err(e) => return Err(e.into()),
@@ -440,7 +450,7 @@ async fn save(
     binding: &Value,
     selection: &Value,
     snapshot: &Value,
-) -> Result<()> {
+) -> Result<Option<recovery::Checkpoint>> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let current = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
         .bind(job)
@@ -505,7 +515,7 @@ async fn save(
             .bind(matches!(state,"failed"|"cancelled")).bind(chat).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(recovery::Checkpoint::new(state, binding, snapshot))
 }
 async fn finish_stopped(app: &App, job: &str) -> Result<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;

@@ -59,7 +59,7 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
 
 // A frame is a full message, not a delta. Ignore a torn final line and
 // let the next history poll reconcile it, without committing partial text.
-export async function* liveUpdates(chat: string, job: string, signal: AbortSignal) {
+export async function* liveUpdates(chat: string, job: string, signal: AbortSignal, opened: (headers: Headers) => void) {
   if (!/^[\w-]+$/.test(chat) || !/^[\w-]+$/.test(job)) return
   const type = 'application/x-ndjson'
   const reply = await request(`chats/${chat}/live/${job}`, 'GET', undefined, signal, type)
@@ -67,6 +67,7 @@ export async function* liveUpdates(chat: string, job: string, signal: AbortSigna
     await reply.body?.cancel()
     return
   }
+  opened(reply.headers)
   const reader = reply.body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let remainder = ''

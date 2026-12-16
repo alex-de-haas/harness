@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     stop_id TEXT, stop_body TEXT, retry_at INTEGER NOT NULL DEFAULT 0, snapshot TEXT, pending INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS history ON jobs(chat, seq);
+CREATE INDEX IF NOT EXISTS job_queue ON jobs(chat, seq)
+  WHERE state IN ('starting','running','stopping','queued');
 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(chat)
   WHERE state IN ('starting','running','stopping');
 -- Queue replies locally. Only the head of the queue may reserve a native

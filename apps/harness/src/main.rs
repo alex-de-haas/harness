@@ -122,6 +122,7 @@ struct App {
     views: Arc<pulls::Views>,
     public: String,
     credentials: Arc<Mutex<HashMap<String, String>>>,
+    feeds: Arc<recovery::Feeds>,
     wake: Arc<Notify>,
 }
 async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
@@ -224,6 +225,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         views: Default::default(),
         public,
         credentials: Default::default(),
+        feeds: Default::default(),
         wake: Default::default(),
     };
     let dist = PathBuf::from(

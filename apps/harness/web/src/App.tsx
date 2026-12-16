@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChartNoAxesColumn, ChevronRight, FolderGit2, Maximize2, Menu, MessageSquare, PanelLeft, PanelRight, Pin, Trash2 } from 'lucide-react'
 import { Attention, DraftAnswers, useAnswers } from './Decisions'
 import { Pins } from './Links'
@@ -104,7 +104,10 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
   const areas = chats.data?.workspaces ?? []
   const path = view.chat ? 'chats/' + encodeURIComponent(view.chat) : ''
   const active = list?.find(c => c.id === view.chat)
-  const history = useData<History>(path || null, active && ['running', 'queued'].includes(active.status) ? 1400 : 5500)
+  const following = useRef(false)
+  const fast = active && ['running', 'queued'].includes(active.status)
+  const historyDelay = useCallback(() => fast && !following.current ? 1400 : 5500, [fast])
+  const history = useData<History>(path || null, historyDelay)
   const answers = useAnswers(history.data, history.started)
   const areaId = active?.workspaceId || history.data?.chat.workspaceId || view.area
   const area = areas.find(item => item.id === areaId)
@@ -246,6 +249,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
               <Retry error={new Error('Рабочая область недоступна.')} refresh={chats.refresh} /> :
               waiting ? !error && <Loading /> : <>
                 <LiveTimeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh}
+                  onFeed={connected => { following.current = connected }} reconcile={history.reconcile}
                   select={followLink} inspect={inspect} anchor={anchor} jump={jump} />
                 {area?.completed || area?.deleteRequestId ?
                   <div className="column mb-3 flex items-center justify-between gap-2 rounded-xl border bg-panel p-3 text-muted">
