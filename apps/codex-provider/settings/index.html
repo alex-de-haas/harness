@@ -40,12 +40,25 @@
       <label>Название<input id="name" type="text" required maxlength="160" placeholder="Например, Рабочий"></label>
       <label>Способ входа<select id="auth"><option value="chatgpt">ChatGPT</option><option value="api">OpenAI API</option></select></label>
       <label id="keyField" hidden>Ключ OpenAI API<input id="key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>
+      <p id="hint"></p>
       <fieldset><legend>Назначение</legend>
         <label><input id="agent" type="checkbox" checked>Агент</label>
         <label><input id="stt" type="checkbox">Диктовка</label>
         <label><input id="tts" type="checkbox">Озвучивание</label>
       </fieldset>
-      <p id="hint"></p>
+      <div id="approval">
+        <label for="approvalMode">Подтверждения команд</label>
+        <select id="approvalMode" aria-describedby="approvalHint">
+          <option value="user">Спрашивать меня</option>
+          <option value="auto_review">Approve for me</option>
+          <option value="full_access">Полный доступ</option>
+        </select>
+        <p id="approvalHint" aria-live="polite"></p>
+        <label id="confirmAccess" hidden>
+          <input id="fullAccess" type="checkbox" aria-describedby="approvalHint">
+          Разрешаю полный доступ для этого подключения
+        </label>
+      </div>
     </form>
     <section id="device" hidden>
       <p>Войдите в ChatGPT и введите одноразовый код на странице OpenAI. Никому не передавайте этот код.</p>

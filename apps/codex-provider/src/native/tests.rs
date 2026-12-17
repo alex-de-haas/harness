@@ -75,7 +75,8 @@ expect '"method":"initialized"'
 
     fn turn() -> Turn {
         Turn {
-            worktree: None,
+            approval: ApprovalMode::User,
+            roots: vec![],
             tracking: None,
             thread: None,
             model: "astra".into(),
@@ -105,6 +106,68 @@ echo '{"id":4,"result":{"data":[{"model":"c","isDefault":true,"supportedReasonin
         assert_eq!(catalog["defaultModel"], "c");
         assert_eq!(catalog["models"].as_array().unwrap().len(), 2);
         assert_eq!(catalog["models"][1]["reasoningEfforts"], json!(["high"]));
+    }
+
+    #[tokio::test]
+    async fn only_current_child_turn_reaches_workspace_and_command_approvals() {
+        let (_dir, config) = fake(
+            r#"
+expect '"method":"thread/start"'
+echo '{"id":2,"result":{"thread":{"id":"thread"}}}'
+expect '"method":"turn/start"'
+echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
+echo '{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"id":"a","type":"collabAgentToolCall","tool":"spawnAgent","senderThreadId":"thread","status":"completed","receiverThreadIds":["child"]}}}'
+echo '{"method":"turn/started","params":{"threadId":"child","turn":{"id":"active"}}}'
+echo '{"id":21,"method":"item/permissions/requestApproval","params":{"threadId":"unknown","turnId":"active"}}'
+expect '"permissions":{}'
+echo '{"id":22,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"stale"}}'
+expect '"permissions":{}'
+echo '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"stale"}}}'
+echo '{"id":23,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"active","permissions":{"fileSystem":{"write":["/tree"]}}}}'
+expect '"write":["/tree"]'
+echo '{"id":25,"method":"item/commandExecution/requestApproval","params":{"threadId":"child","turnId":"active","command":"git status","availableDecisions":["accept","decline"]}}'
+expect '"decision":"accept"'
+echo '{"id":26,"method":"item/fileChange/requestApproval","params":{"threadId":"child","turnId":"active","grantRoot":"/other"}}'
+expect '"decision":"decline"'
+echo '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"active"}}}'
+echo '{"id":27,"method":"item/commandExecution/requestApproval","params":{"threadId":"child","turnId":"active","availableDecisions":["accept","decline"]}}'
+expect '"decision":"decline"'
+echo '{"id":28,"method":"item/fileChange/requestApproval","params":{"threadId":"child","turnId":"active"}}'
+expect '"error"'
+echo '{"id":24,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"active"}}'
+expect '"permissions":{}'
+echo '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}'
+"#,
+        );
+        let (tx, rx) = mpsc::channel(8);
+        let (events, mut out) = mpsc::channel(8);
+        let task = tokio::spawn(run(config, turn(), rx, events));
+        let mut routed = vec![];
+        while let Some(event) = out.recv().await {
+            if event["type"] == "request" {
+                let id = event["data"]["id"].clone();
+                routed.push(id.clone());
+                let (reply, result) = oneshot::channel();
+                let response = match event["data"]["method"].as_str().unwrap() {
+                    "item/permissions/requestApproval" => {
+                        json!({"permissions":{"fileSystem":{"write":["/tree"]}},"scope":"turn"})
+                    }
+                    "item/commandExecution/requestApproval" => json!({"decision":"accept"}),
+                    "item/fileChange/requestApproval" => json!({"decision":"decline"}),
+                    _ => panic!("Unexpected child request"),
+                };
+                tx.send(Command::Respond {
+                    id,
+                    result: response,
+                    reply,
+                })
+                .await
+                .unwrap();
+                result.await.unwrap().unwrap();
+            }
+        }
+        task.await.unwrap().unwrap();
+        assert_eq!(routed, vec![json!(23), json!(25), json!(26)]);
     }
 
     #[tokio::test]
@@ -280,4 +343,23 @@ echo '{"id":2,"result":{"thread":{"id":"wrong"}}}'
         assert_eq!(err.1, "codex_protocol");
         assert!(out.recv().await.is_none());
     }
+}
+#[test]
+fn only_explicit_full_access_removes_the_native_sandbox() {
+    let roots = vec![PathBuf::from("checked-tree")];
+    for (mode, reviewer) in [
+        (ApprovalMode::User, "user"),
+        (ApprovalMode::AutoReview, "auto_review"),
+    ] {
+        let access = Access::new(mode, &roots);
+        assert_eq!(access.sandbox, "workspace-write");
+        assert_eq!(access.reviewer, reviewer);
+        assert_eq!(access.policy, "on-request");
+        assert_eq!(access.turn_policy["writableRoots"], json!(roots));
+        assert_eq!(access.turn_policy["networkAccess"], false);
+    }
+    let full = Access::new(ApprovalMode::FullAccess, &roots);
+    assert_eq!(full.sandbox, "danger-full-access");
+    assert_eq!(full.turn_policy["type"], "dangerFullAccess");
+    assert_eq!(full.policy, "never");
 }

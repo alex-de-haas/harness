@@ -155,7 +155,9 @@ impl Mcp {
             };
             for rule in array(&route.initial["toolRules"]) {
                 let name = string(&rule["name"])?;
-                if core && matches!(name, "prepare_workspace" | "acquire_workspace_lease") {
+                // An in-turn grant cannot be withdrawn from native tools.
+                // Only release_all, after the CLI has stopped, may end it.
+                if core && name == "release_workspace_lease" {
                     continue;
                 }
                 if let Some(selected) = route.request["tools"].as_array()
@@ -211,6 +213,20 @@ impl Mcp {
         Ok(Self { routes, tools })
     }
 
+    pub(super) fn acquisition(&self, alias: &str) -> Option<&str> {
+        let tool = self.tools.get(alias)?;
+        (self.routes[tool.index].core()
+            && matches!(
+                tool.name.as_str(),
+                "prepare_workspace" | "acquire_workspace_lease"
+            ))
+        .then_some(tool.name.as_str())
+    }
+    pub(super) fn can_acquire(&self) -> bool {
+        self.tools
+            .keys()
+            .any(|name| self.acquisition(name).is_some())
+    }
     pub fn definitions(&self) -> Vec<Value> {
         self.tools.values().map(|t| t.definition.clone()).collect()
     }
@@ -571,6 +587,15 @@ mod tests {
                     "toolRules":[{"name":"write","mode":"ask","digest":digest(canonical(&definition(false)).unwrap())}]});
                 if body["target"]["kind"] == "core" {
                     grant["catalogRevision"] = json!("cat");
+                    for name in [
+                        "prepare_workspace",
+                        "acquire_workspace_lease",
+                        "release_workspace_lease",
+                    ] {
+                        grant["toolRules"].as_array_mut().unwrap().push(json!({
+                            "name":name,"mode":"run","digest":digest(name)
+                        }));
+                    }
                 }
                 grant
             }
@@ -615,7 +640,10 @@ mod tests {
             "initialize" => json!({"protocolVersion":VERSION}),
             "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
             "tools/list" => {
-                json!({"tools":[definition(m.changed.load(Ordering::SeqCst)),{"name":"disabled","inputSchema":{"type":"object"}}]})
+                json!({"tools":[definition(m.changed.load(Ordering::SeqCst)),{"name":"disabled","inputSchema":{"type":"object"}},
+                    {"name":"prepare_workspace","inputSchema":{"type":"object"}},
+                    {"name":"acquire_workspace_lease","inputSchema":{"type":"object"}},
+                    {"name":"release_workspace_lease","inputSchema":{"type":"object"}}]})
             }
             "tools/call" => {
                 let previous = m.invoke.fetch_add(1, Ordering::SeqCst);
@@ -658,10 +686,28 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
         let app = crate::test_app(dir.path(), &m.url).await;
-        let selection = json!({"targets":[{"target":{"kind":"core"},"tools":["write"]}]});
+        let selection = json!({"targets":[{"target":{"kind":"core"},"tools":["write","prepare_workspace","acquire_workspace_lease","release_workspace_lease"]}]});
         let core = Mcp::load(&app, "run", &selection).await.unwrap();
-        assert_eq!(core.definitions().len(), 1);
-        let definition = core.definitions().pop().unwrap();
+        assert_eq!(core.definitions().len(), 3);
+        assert!(core.can_acquire());
+        assert_eq!(
+            core.tools
+                .keys()
+                .filter(|a| core.acquisition(a).is_some())
+                .count(),
+            2
+        );
+        assert!(
+            !core
+                .tools
+                .values()
+                .any(|tool| tool.name == "release_workspace_lease")
+        );
+        let definition = core
+            .definitions()
+            .into_iter()
+            .find(|t| t["name"].as_str().unwrap().ends_with("__write"))
+            .unwrap();
         assert!(!definition.to_string().contains("provider-only"));
         let name = definition["name"].as_str().unwrap();
         let args = json!({"value":1});

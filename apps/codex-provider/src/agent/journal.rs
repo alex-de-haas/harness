@@ -274,14 +274,18 @@ pub async fn recover(app: &App) -> Result<()> {
 // a PID has been recycled or access is denied.
 #[cfg(unix)]
 fn gone(pid: u32) -> bool {
-    if pid == 0 || pid > i32::MAX as u32 {
+    if pid <= 1 || pid > i32::MAX as u32 {
         return false;
     }
+    // A previous provider may have died before dropping its scope. The
+    // session leader can exit before the last member of the same group.
     // SAFETY: signal zero checks existence and sends no signal.
-    unsafe {
-        libc::kill(pid as i32, 0) == -1
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-    }
+    [pid as i32, -(pid as i32)]
+        .into_iter()
+        .all(|target| unsafe {
+            libc::kill(target, 0) == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        })
 }
 #[cfg(windows)]
 fn gone(pid: u32) -> bool {
@@ -315,9 +319,6 @@ pub async fn reap(app: &App) -> Result<()> {
         }
         let mut s: Value = serde_json::from_str(row.get("snapshot"))?;
         let run = uuid(string(&s["ref"]["id"])?)?;
-        if worktree::cleanup(&s).await.is_err() {
-            continue;
-        }
         if row.get::<bool, _>("workspace")
             && bridge::release(app, row.get("admission"), &s["generation"], false)
                 .await

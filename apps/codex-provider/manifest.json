@@ -3,7 +3,7 @@
   "id": "haas.codex-provider",
   "name": "Codex Provider",
   "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. Optional dictation and read-aloud use API keys.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",

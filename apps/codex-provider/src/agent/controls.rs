@@ -198,11 +198,27 @@ pub fn question(params: &Value, method: &str) -> Result<Value> {
     } else {
         d["title"] = json!(if method.contains("fileChange") {
             "Разрешить изменение файлов?"
+        } else if params["networkApprovalContext"].is_object() {
+            "Разрешить доступ к сети?"
         } else {
             "Разрешить выполнение команды?"
         });
         d["toolName"] = json!(method);
-        d["input"] = json!({"command":params["command"],"reason":params["reason"],"cwd":params["cwd"],"grantRoot":params["grantRoot"]});
+        let mut input = json!({});
+        for field in [
+            "kind",
+            "command",
+            "reason",
+            "cwd",
+            "grantRoot",
+            "networkApprovalContext",
+            "additionalPermissions",
+        ] {
+            if !params[field].is_null() {
+                input[field] = params[field].clone();
+            }
+        }
+        d["input"] = input;
     }
     Ok(d)
 }

@@ -51,7 +51,11 @@ input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(-
 .actions button { font-size: 13px; padding: 7px 10px }
 dialog { width: min(450px,94vw); overflow: auto; padding: 24px }
 dialog::backdrop { background: #07132388 }
-form > label { display: block; margin-top: 16px; font-weight: 550 }
+form > label, #approval > label:first-child { display: block; margin-top: 16px; font-weight: 550 }
+#hint, #approvalHint { font-size: 13px; margin: 6px 0 0 }
+#confirmAccess { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; font-size: 14px; font-weight: 550 }
+#fullAccess { flex-shrink: 0; margin-top: 2px }
+.access { display: block; color: var(--warn) }
 fieldset { display: flex; flex-wrap: wrap; border: none; padding: 8px 0; gap: 12px; margin: 16px 0 0 }
 legend { font-weight: 550; padding: 0 }
 fieldset label { gap: 6px; font-size: 14px }

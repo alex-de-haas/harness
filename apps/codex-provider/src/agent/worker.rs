@@ -1,5 +1,4 @@
 use super::*;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use sessions::Job;
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -11,6 +10,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     let account = &job.session["configuration"]["connection"]["id"];
     let dir = app.data.join(format!("turn-{run}"));
     let mut leases = vec![];
+    let mut workspace = !array(&job.input["resources"]).is_empty();
     let result = async {
         let prepared = tokio::select! {
             result=bridge::prepare(&app,&job,&dir,&mut leases)=>result?,
@@ -19,14 +19,14 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
                 return Ok("cancelled")
             }
         };
-        let (config, mut turn, tools, paths) = prepared;
-        let workspace = worktree::Scope::open(&dir, paths, &mut turn).await?;
+        let (config, turn, tools) = prepared;
         let (cmd, recv) = mpsc::channel(32);
         let (send, events) = mpsc::channel(128);
         let mut task = tokio::spawn(native::run(config, turn, recv, send));
         let mut driver = Driver {
             app: &app,
-            workspace,
+            workspace: &mut workspace,
+            leases,
             tools,
             cmd,
             requests: HashMap::new(),
@@ -34,12 +34,11 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
             calls: JoinSet::new(),
             inflight: HashMap::new(),
         };
-        let result = driver.run(&job, &leases, &mut snap, &mut rx, events).await;
+        let result = driver.run(&job, &mut snap, &mut rx, events).await;
         if result.is_err() {
             let _ = driver.cmd.try_send(native::Command::Cancel);
         }
         drop(driver);
-        let cleanup = worktree::cleanup(&snap).await;
         match tokio::time::timeout(Duration::from_secs(14), &mut task).await {
             Ok(Ok(Ok(()))) => (),
             Ok(Ok(Err(e))) => {
@@ -63,9 +62,6 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
                 return Ok("unknown");
             }
         }
-        if cleanup.is_err() {
-            return Ok("unknown");
-        }
         result
     }
     .await;
@@ -83,7 +79,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     }
     if status != "unknown" {
         let closed = snap["effects"]["certainty"] == "known";
-        if !array(&job.input["resources"]).is_empty()
+        if workspace
             && bridge::release(&app, admission, &snap["generation"], closed)
                 .await
                 .is_err()
@@ -112,7 +108,8 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
 }
 struct Driver<'a> {
     app: &'a App,
-    workspace: worktree::Scope,
+    workspace: &'a mut bool,
+    leases: Vec<Value>,
     tools: Arc<bridge::Bridge>,
     cmd: mpsc::Sender<native::Command>,
     requests: HashMap<String, Value>,
@@ -128,6 +125,17 @@ impl Driver<'_> {
         };
         // Record intent before dispatch. A crash or loss of the HTTP reply
         // must never turn a possibly committed write into an ordinary error.
+        if !*self.workspace && allow && self.tools.acquires(string(&request["params"]["tool"])?) {
+            // Arm crash recovery before a Core call can acquire its first lease.
+            let marked = sqlx::query("UPDATE runs SET workspace=1 WHERE id=? AND terminal=0")
+                .bind(string(&s["ref"]["id"])?)
+                .execute(&self.app.db)
+                .await?;
+            if marked.rows_affected() != 1 {
+                return Err(CONFLICT);
+            }
+            *self.workspace = true;
+        }
         journal::effect(self.app, s, &key, true).await?;
         let bridge = self.tools.clone();
         let app = self.app.clone();
@@ -140,6 +148,18 @@ impl Driver<'_> {
     async fn request(&mut self, s: &mut Value, data: Value) -> Result<()> {
         let method = string(&data["method"])?;
         let params = &data["params"];
+        if method == "item/permissions/requestApproval" {
+            let result = self.tools.permissions(self.app, &self.leases, params).await;
+            let (reply, _) = oneshot::channel();
+            self.cmd
+                .try_send(native::Command::Respond {
+                    id: data["id"].clone(),
+                    result,
+                    reply,
+                })
+                .map_err(|_| CONFLICT)?;
+            return Ok(());
+        }
         let mut d = if method == "item/tool/call" {
             let name = string(&params["tool"])?;
             if !self.tools.approval(name) {
@@ -265,7 +285,6 @@ impl Driver<'_> {
     async fn run(
         &mut self,
         job: &Job,
-        leases: &[Value],
         s: &mut Value,
         rx: &mut mpsc::Receiver<controls::Input>,
         mut events: mpsc::Receiver<Value>,
@@ -273,9 +292,6 @@ impl Driver<'_> {
         let mut tick = tokio::time::interval(Duration::from_secs(25));
         tick.tick().await;
         let mut renew = JoinSet::new();
-        let mut local = FuturesUnordered::new();
-        let mut checking = FuturesUnordered::new();
-        let admission = string(&job.auth["admissionRef"])?;
         let mut acks = JoinSet::new();
         let limit = Duration::from_millis(
             job.input["limits"]["maxDurationMs"]
@@ -286,79 +302,22 @@ impl Driver<'_> {
         let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
         let mut stopping = false;
-        let mut worktree_denied = false;
         let mut ended = None;
         loop {
-            if stopping && !local.is_empty() {
-                local.clear();
-                worktree::cleanup(s).await?;
-            }
             if let Some(status) = ended
                 && acks.is_empty()
             {
                 if !self.calls.is_empty() {
                     s["effects"]["certainty"] = json!("unknown");
                 }
-                if worktree_denied {
-                    return Err(Problem(
-                        StatusCode::CONFLICT,
-                        "worktree_unavailable",
-                        "Не удалось подтвердить доступ к рабочей копии в Core. Команда не запускалась.",
-                    ));
-                }
                 return Ok(status);
             }
             tokio::select! {
-                Some(call)=self.workspace.requests.recv(), if !stopping && ended.is_none() && local.is_empty() && checking.is_empty()=>{
-                    if call.reply.is_closed() { continue; }
-                    if s["phase"]!="executing" {
-                        let _ = call.reply.send(Err("Turn is not executing. No command ran.".into()));
-                        continue;
-                    }
-                    let Some(paths)=self.workspace.select(call.worktree) else {
-                        let _ = call.reply.send(Err("Unknown worktree number".into()));
-                        continue;
-                    };
-                    let app=self.app;
-                    checking.push(async move {
-                        let deadline=call.received+Duration::from_secs(10);
-                        let checked=tokio::time::timeout_at(deadline,bridge::check_activity(app,admission,leases,"running")).await;
-                        (checked,paths,call)
-                    });
-                },
-                Some((checked,paths,call))=checking.next(), if !stopping && ended.is_none() && !checking.is_empty()=>{
-                    if !matches!(checked,Ok(Ok(()))) {
-                        // Keep consuming native events until the interrupt is
-                        // acknowledged. Closing the channel here would turn
-                        // a rejected command into an unknown delivery.
-                        stopping=true;
-                        worktree_denied=true;
-                        s["liveInput"]=false.into();
-                        s["phase"]=json!("cancelling");
-                        journal::append(self.app,s,"run.updated",&journal::root(),json!({"phase":"cancelling"})).await?;
-                        self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;
-                        let _=call.reply.send(Err("Cannot verify current worktree access. No command ran.".into()));
-                        continue;
-                    }
-                    if call.reply.is_closed() { continue; }
-                    if s["phase"]!="executing" || call.received.elapsed()>Duration::from_secs(10) {
-                        let _=call.reply.send(Err("No longer ready. No command ran.".into()));
-                        continue;
-                    }
-                    let key = format!("w_{}",id());
-                    journal::effect(self.app,s,&key,true).await?;
-                    local.push(worktree::execute(paths,key,call));
-                },
-                Some(done)=local.next(), if !local.is_empty()=>{
-                    let (key,call,response)=done?;
-                    call.reply.send(response).map_err(|_|CONFLICT)?;
-                    journal::effect(self.app,s,&key,false).await?;
-                },
                 _=tick.tick(),if !stopping&&renew.is_empty()&&ended.is_none()=>{
                     let app=self.app.clone();
                     let admission=string(&job.auth["admissionRef"])?.to_owned();
                     let status=string(&s["state"])?.to_owned();
-                    let leases=leases.to_vec();
+                    let leases=self.leases.clone();
                     renew.spawn(async move{bridge::renew(&app,&admission,&leases,&status).await});
                 },
                 Some(outcome)=renew.join_next()=>{
@@ -377,6 +336,11 @@ impl Driver<'_> {
                     }
                     journal::effect(self.app,s,&key,false).await?;
                     if stopping{continue}
+                    for lease in response.leases {
+                        if !self.leases.iter().any(|entry|entry["leaseId"]==lease["leaseId"] && entry["workspaceId"]==lease["workspaceId"]){
+                            self.leases.push(lease);
+                        }
+                    }
                     let result=response.result;
                     let (reply,_)=oneshot::channel();
                     self.cmd.try_send(native::Command::Respond{id,result,reply}).map_err(|_|CONFLICT)?;

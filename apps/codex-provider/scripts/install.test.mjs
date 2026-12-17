@@ -13,6 +13,15 @@ const commit = "a".repeat(40);
 const hashes = Object.fromEntries(Object.values(targets).map(target => [target, createHash("sha256").update(target).digest("hex")]));
 const manifest = releaseManifest(source, commit, hashes);
 
+test("the release pins exactly the native targets built by CI", async () => {
+  const workflow = await readFile(new URL("../../../.github/workflows/codex-provider.yml", import.meta.url), "utf8");
+  const built = Array.from(workflow.matchAll(/^\s*target: ([\w-]+)\s*$/gm), match => match[1]);
+  assert.deepEqual(built.sort(), Object.values(targets).sort());
+  for (const target of built) {
+    assert.throws(() => releaseManifest(source, commit, { ...hashes, [target]: undefined }), /Missing checksum/);
+  }
+});
+
 test("only the reviewed release profiles use the binary bootstrap", () => {
   assert.equal(manifest.schemaVersion, "app.0.2");
   assert.equal(manifest.source.commit, commit);

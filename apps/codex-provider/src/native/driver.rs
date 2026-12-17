@@ -6,7 +6,8 @@ use tokio::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 enum Request {
-    Approval,
+    Approval { cancel_on_deny: bool },
+    Permissions,
     Question,
     Tool,
 }
@@ -15,8 +16,20 @@ impl Request {
     fn parse(method: &str, params: &Value, tools: &[Value]) -> Option<Self> {
         match method {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                Some(Self::Approval)
+                let choices = &params["availableDecisions"];
+                if choices.is_null() {
+                    return Some(Self::Approval {
+                        cancel_on_deny: false,
+                    });
+                }
+                let options = choices.as_array()?;
+                let has = |action: &str| options.iter().any(|o| o == action);
+                // Never substitute a persistent grant for a one-time approval.
+                (has("accept") && (has("decline") || has("cancel"))).then_some(Self::Approval {
+                    cancel_on_deny: !has("decline"),
+                })
             }
+            "item/permissions/requestApproval" => Some(Self::Permissions),
             "item/tool/requestUserInput" => {
                 let questions = params["questions"].as_array()?;
                 if !(1..=4).contains(&questions.len())
@@ -43,10 +56,11 @@ impl Request {
 
     fn accepts(self, result: &Value) -> bool {
         match self {
-            Self::Approval => matches!(
+            Self::Approval { .. } => matches!(
                 result["decision"].as_str(),
                 Some("accept" | "decline" | "cancel")
             ),
+            Self::Permissions => result["permissions"].is_object() && result["scope"] == "turn",
             Self::Question => result["answers"].is_object(),
             Self::Tool => result["success"].is_boolean() && result["contentItems"].is_array(),
         }
@@ -133,9 +147,12 @@ pub(super) async fn drive(
                                 steers.insert(id, Pending::new(reply));
                             }
                         }
-                        Some(Command::Respond { id, result, reply }) => {
+                        Some(Command::Respond { id, mut result, reply }) => {
                             let key = id.to_string();
-                            if requests.get(&key).is_some_and(|(request, _)| request.accepts(&result)) {
+                            if let Some((request,_))=requests.get(&key) && request.accepts(&result) {
+                                if matches!(request,Request::Approval{cancel_on_deny:true}) && result["decision"]=="decline" {
+                                    result["decision"]=json!("cancel");
+                                }
                                 requests.remove(&key);
                                 rpc.write(json!({"id":id,"result":result})).await?;
                                 let _ = reply.send(Ok(()));
@@ -167,14 +184,25 @@ pub(super) async fn drive(
             {
                 child_turns.insert(id.to_owned(), child_turn.to_owned());
             }
-            if method == "turn/completed" {
+            if method == "turn/completed"
+                && child_turns
+                    .get(id)
+                    .is_some_and(|active| params["turn"]["id"] == *active)
+            {
                 child_turns.remove(id);
             }
         }
-        let child_tool = method == "item/tool/call"
-            && child
-                .and_then(|id| child_turns.get(id))
-                .is_some_and(|id| params["turnId"] == *id);
+        // A tracked child uses the same tool and approval paths as the root.
+        // User questions remain the root agent's responsibility.
+        let child_tool = matches!(
+            method,
+            "item/tool/call"
+                | "item/permissions/requestApproval"
+                | "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+        ) && child
+            .and_then(|id| child_turns.get(id))
+            .is_some_and(|id| params["turnId"] == *id);
         if let Some(id) = message.get("id").filter(|v| !v.is_null()) {
             let key = id.to_string();
             if requests.contains_key(&key) {
@@ -190,6 +218,14 @@ pub(super) async fn drive(
                     json!({"type":"request","data":{"id":id,"method":method,"params":params}}),
                 )
                 .await?;
+            } else if method == "item/commandExecution/requestApproval"
+                && let Some(options) = params["availableDecisions"].as_array()
+                && let Some(deny) = options
+                    .iter()
+                    .find(|action| *action == "decline" || *action == "cancel")
+            {
+                rpc.write(json!({"id":id,"result":{"decision":deny}}))
+                    .await?;
             } else if method == "item/permissions/requestApproval" {
                 rpc.write(json!({"id":id,"result":{"permissions":{},"scope":"turn"}}))
                     .await?;
@@ -253,4 +289,27 @@ pub(super) async fn drive(
         publish(events, event).await?;
     }
     Ok(status)
+}
+#[test]
+fn command_approval_requires_a_one_time_choice() {
+    let parse = |choices: Value| {
+        Request::parse(
+            "item/commandExecution/requestApproval",
+            &json!({"availableDecisions":choices}),
+            &[],
+        )
+    };
+    assert!(parse(json!(["acceptForSession", "decline"])).is_none());
+    assert!(matches!(
+        parse(json!(["accept", "cancel"])),
+        Some(Request::Approval {
+            cancel_on_deny: true
+        })
+    ));
+    assert!(matches!(
+        parse(json!(["accept", "decline"])),
+        Some(Request::Approval {
+            cancel_on_deny: false
+        })
+    ));
 }
