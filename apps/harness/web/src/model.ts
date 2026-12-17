@@ -41,6 +41,7 @@ export type Message = {
   files?: { id: string; name: string; sizeBytes: number; mediaType: string }[]
   output?: RunOutput
   failed?: boolean
+  deliveryUnknown?: boolean
   durationMs?: number
   state?: string
 }
@@ -60,6 +61,7 @@ export type Decision = {
   revision: string
   kind: 'question' | 'approval'
   delivery?: 'continue_run' | 'next_turn'
+  isBlocking?: boolean
   title?: string
   toolName?: string
   input?: unknown
@@ -69,6 +71,8 @@ export type History = {
   chat: Chat
   authors?: Record<string, { connectionId?: string; profileId?: string; appId?: string; firstObservedAt?: string }>
   live?: { job: string; sequence: string }
+  liveInput?: boolean
+  delivering?: string | null
   recovery?: { job: string; interrupted: boolean; stopping: boolean }
   metrics?: import('./Diagnostics').Metrics | null
   links?: import('./Links').Related[]

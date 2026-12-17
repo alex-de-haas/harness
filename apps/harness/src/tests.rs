@@ -17,6 +17,7 @@ mod link_tests;
 mod live_tests;
 mod output_tests;
 mod recovery_tests;
+mod steering_tests;
 mod stream_tests;
 mod timeline_tests;
 mod tool_tests;
@@ -145,6 +146,7 @@ struct AgentLog {
     receipts: usize,
     decision: Option<decision_tests::Question>,
     stream: Option<stream_tests::Feed>,
+    live: Option<steering_tests::Agent>,
 }
 type SharedLog = Arc<Mutex<AgentLog>>;
 
@@ -203,6 +205,9 @@ async fn start_run(
         log.session["configurationRevision"]
     );
     log.turns.push((run.clone(), body));
+    if let Some(data) = steering_tests::observe(&log, &run) {
+        return data.into_response();
+    }
     if log.stream.is_some() {
         let mut started = snapshot(&session, &run, "queued");
         started.0["phase"] = json!("preparing");
@@ -248,6 +253,9 @@ async fn stop_run(
 
 async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Response {
     let mut log = log.lock().await;
+    if let Some(data) = steering_tests::observe(&log, &run) {
+        return data.into_response();
+    }
     if let Some(data) = stream_tests::read(&mut log, &run) {
         return data.into_response();
     }
@@ -318,6 +326,7 @@ fn agent_routes(log: SharedLog) -> Router {
         .route("/sessions/{id}/runs/{run}", put(start_run))
         .route("/runs/{id}", get(read_run))
         .route("/runs/{id}/responses", post(decision_tests::respond))
+        .route("/runs/{id}/controls", post(steering_tests::control))
         .route("/runs/{id}/events", get(recovery_tests::events))
         .route("/runs/{id}/outputs/{key}", get(output_tests::download))
         .route("/runs/{id}/outputs/{key}/ack", put(output_tests::receipt))

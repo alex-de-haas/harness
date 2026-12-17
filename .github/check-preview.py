@@ -12,6 +12,16 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def harness_lock(revision):
+    """Only the sibling app's own version is independent of the Harness release."""
+    data = subprocess.check_output(["git", "show", f"{revision}:Cargo.lock"])
+    lock = tomllib.loads(data.decode("utf-8"))
+    for package in lock["package"]:
+        if package["name"] == "haas-codex-provider" and "source" not in package:
+            del package["version"]
+    return lock
+
+
 app = Path("apps/harness")
 manifest_path = app / "manifest.json"
 manifest = json.loads(manifest_path.read_text())
@@ -38,8 +48,9 @@ if subprocess.run(["git", "show-ref", "--quiet", "--verify", ref]).returncode ==
     previous = json.loads(subprocess.check_output(["git", "show", f"{ref}:{manifest_path.as_posix()}"]))["version"]
     if previous == version:
         diff = subprocess.run(["git", "diff", "--quiet", ref, "HEAD", "--",
-                               "apps/harness", "Cargo.toml", "Cargo.lock", "Dockerfile", ".dockerignore"])
-        require(diff.returncode == 0, "Bump the Harness version before changing preview runtime files")
+                               "apps/harness", "Cargo.toml", "Dockerfile", ".dockerignore"])
+        require(diff.returncode == 0 and harness_lock(ref) == harness_lock("HEAD"),
+                "Bump the Harness version before changing preview runtime files")
         publish = False
     else:
         require(tuple(map(int, version.split("."))) > tuple(map(int, previous.split("."))),

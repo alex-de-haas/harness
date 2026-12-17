@@ -67,6 +67,16 @@ pub(super) async fn respond(
     let mut log = log.lock().await;
     assert_eq!(log.turns[0].0, run);
     let q = log.decision.as_mut().unwrap();
+    if q.phase == "live" {
+        assert_eq!(body["expectedGeneration"], run);
+        assert_eq!(body["expectedRevision"], "1");
+        q.posts.push(body.clone());
+        return Json(
+            json!({"requestId":body["requestId"],"run":{"id":run,"provider":provider_ref()},
+            "generation":run,"revision":"2","state":"applied"}),
+        )
+        .into_response();
+    }
     assert_ne!(q.phase, "executing");
     assert_eq!(body["expectedGeneration"], run);
     assert_eq!(body["expectedRevision"], "9");
@@ -178,9 +188,11 @@ async fn dismissal_is_scoped_to_one_optional_card_and_keeps_mandatory_decisions(
         {"id":"optional","revision":"1","kind":"question","delivery":"next_turn"},
         {"id":"other","revision":"1","kind":"question","delivery":"next_turn"},
         {"id":"blocking","revision":"1","kind":"question","delivery":"continue_run"},
+        {"id":"live","revision":"1","kind":"question","delivery":"continue_run","isBlocking":false},
+        {"id":"mandatory","revision":"1","kind":"question","delivery":"continue_run","isBlocking":true},
         {"id":"permission","revision":"1","kind":"approval","delivery":"next_turn"}
     ]);
-    sqlx::query("UPDATE jobs SET state='running',pending=4,snapshot=?")
+    sqlx::query("UPDATE jobs SET state='running',pending=6,snapshot=?")
         .bind(json!({"generation":"g","pending":pending}).to_string())
         .execute(&f.app.db)
         .await
@@ -190,18 +202,69 @@ async fn dismissal_is_scoped_to_one_optional_card_and_keeps_mandatory_decisions(
     for card in initial["pending"].as_array().unwrap() {
         let status = match card["id"].as_str().unwrap() {
             "other" => continue,
-            "optional" => StatusCode::OK,
+            "optional" | "live" => StatusCode::OK,
             _ => StatusCode::CONFLICT,
         };
         f.post(&target, "owner", &dismissal(card), status).await;
+        if card["id"] == "live" {
+            f.post(
+                &format!("{path}/respond"),
+                "owner",
+                &reply(card),
+                StatusCode::CONFLICT,
+            )
+            .await;
+        }
     }
     let page = f.get(&path, "owner", StatusCode::OK).await;
-    assert_eq!(page["chat"]["pendingCount"], 3);
-    assert_eq!(page["pending"].as_array().unwrap().len(), 3);
+    assert_eq!(page["chat"]["pendingCount"], 4);
+    assert_eq!(page["pending"].as_array().unwrap().len(), 4);
     let inbox = f.get("/api/attention", "owner", StatusCode::OK).await;
     let items = inbox["items"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
-    assert!(items.iter().all(|i| i["decision"]["id"] != "optional"));
+    assert_eq!(items.len(), 4);
+    assert!(
+        items
+            .iter()
+            .all(|i| i["decision"]["id"] != "optional" && i["decision"]["id"] != "live")
+    );
+    f.app.db.close().await;
+}
+
+#[tokio::test]
+async fn live_question_responds_without_creating_a_second_turn() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Plan").await;
+    let run: String = sqlx::query_scalar("SELECT id FROM jobs")
+        .fetch_one(&f.app.db)
+        .await
+        .unwrap();
+    let card = json!({"runId":run,"generation":run,"id":"choose","revision":"7","kind":"question",
+        "delivery":"continue_run","isBlocking":false});
+    sqlx::query("UPDATE jobs SET state='running',snapshot=?,binding=?,pending=1")
+        .bind(json!({"generation":run,"revision":"1","pending":[card]}).to_string())
+        .bind(json!({"provider":provider_ref()}).to_string())
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    {
+        let mut log = f.log.lock().await;
+        log.turns.push((run, Value::Null));
+        log.decision = Some(Question::new("live"));
+    }
+    let result = f
+        .post(
+            &format!("{path}/respond"),
+            "owner",
+            &reply(&card),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(result["state"], "applied");
+    assert_eq!(
+        f.get(&path, "owner", StatusCode::OK).await["queue"],
+        json!([])
+    );
+    assert_eq!(f.log.lock().await.decision.as_ref().unwrap().posts.len(), 1);
     f.app.db.close().await;
 }
 

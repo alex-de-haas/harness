@@ -1,0 +1,137 @@
+name: Codex Provider
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/codex-provider/**'
+      - '.github/workflows/codex-provider.yml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Codex Provider (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          # macOS arm64 builds are paused due to hosted runner capacity.
+          # Restore the matrix entry and scripts/install.mjs target together.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validate provider settings and package metadata
+        run: |
+          node --check apps/codex-provider/settings/settings.js
+          node --test apps/codex-provider/scripts/*.test.mjs
+          cargo +stable metadata --format-version 1 --no-deps --locked > metadata.json
+          node <<'JS'
+          const assert = require("node:assert/strict");
+          const manifest = require("./apps/codex-provider/manifest.json");
+          const pkg = require("./metadata.json").packages.find(p => p.name === "haas-codex-provider");
+          assert.equal(manifest.id, "haas.codex-provider");
+          assert.equal(manifest.version, pkg.version);
+          assert.equal(manifest.source.manifestPath, "apps/codex-provider/manifest.json");
+          assert.equal(manifest.defaultRuntime, "release");
+          assert.equal(manifest.services[0].runtimes.release.type, "localCommand");
+          assert.deepEqual(manifest.backup, {mode: "settings-only", files: ["connections.json"]});
+          JS
+      - name: Run native tests
+        run: cargo +stable test --locked -p haas-codex-provider
+      - name: Build native provider
+        run: cargo +stable build --release --locked -p haas-codex-provider --target ${{ matrix.target }}
+      - name: Package native binary
+        run: |
+          suffix=${{ runner.os == 'Windows' && '.exe' || '' }}
+          cp "target/${{ matrix.target }}/release/haas-codex-provider${suffix}" "haas-codex-provider-${{ matrix.target }}${suffix}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: haas-codex-provider-${{ matrix.target }}
+          path: haas-codex-provider-${{ matrix.target }}*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish reviewed provider binaries
+    needs: native
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alex-de-haas/harness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency: codex-provider-preview
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: haas-codex-provider-*
+          merge-multiple: true
+          path: binaries
+      - name: Pin source and binary digests in the preview manifest
+        run: |
+          node apps/codex-provider/scripts/release.mjs apps/codex-provider/manifest.json binaries "$GITHUB_SHA" manifest.json
+          cp LICENSE apps/codex-provider/assets/NOTICE.txt binaries/
+      - name: Publish a commit-specific GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="codex-provider-$GITHUB_SHA"
+          version=$(jq -er .version manifest.json)
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Codex Provider $version (${GITHUB_SHA:0:8})" \
+              --notes "Native binaries for haas.codex-provider. See apps/codex-provider/README.md for installation." binaries/*
+          fi
+          # A retried build must never overwrite a release already in use.
+          for file in binaries/haas-codex-provider-*; do
+            curl --fail --silent --show-error --location --proto '=https' --retry 5 --retry-all-errors --max-time 120 \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/${file##*/}" -o "$RUNNER_TEMP/download"
+            cmp "$file" "$RUNNER_TEMP/download"
+          done
+      - name: Advance the separate provider manifest channel
+        run: |
+          set -eu
+          branch=codex-provider-preview
+          path=apps/codex-provider/manifest.json
+          parents=()
+          if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            previous=$(git show "origin/$branch:$path" | jq -er .source.commit)
+            if [ "$previous" = "$GITHUB_SHA" ]; then exit 0; fi
+            git merge-base --is-ancestor "$previous" "$GITHUB_SHA"
+            parents=(-p "origin/$branch")
+          fi
+          cp manifest.json "$path"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/provider-index"
+          git read-tree --empty
+          git add "$path" apps/codex-provider/assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          next=$(git commit-tree "$(git write-tree)" "${parents[@]}" -m "Codex Provider preview $GITHUB_SHA")
+          git push origin "$next:refs/heads/$branch"

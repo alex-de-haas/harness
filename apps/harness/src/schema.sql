@@ -26,6 +26,13 @@ CREATE INDEX IF NOT EXISTS job_queue ON jobs(chat, seq)
   WHERE state IN ('starting','running','stopping','queued');
 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(chat)
   WHERE state IN ('starting','running','stopping');
+-- Reserve the input's place before a provider call. A row is a control,
+-- never a runnable turn, unless an explicit rejection removes the row.
+CREATE TABLE IF NOT EXISTS live_inputs (
+    job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    source TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    generation TEXT NOT NULL, revision TEXT NOT NULL, anchor TEXT NOT NULL
+);
 -- Queue replies locally. Only the head of the queue may reserve a native
 -- continuation, since starting any other turn supersedes that reservation.
 CREATE TABLE IF NOT EXISTS decision_replies (
@@ -69,7 +76,8 @@ WHERE (j.interrupted AND j.state='running') OR
     ) AND NOT EXISTS (
         SELECT 1 FROM dismissed_questions h WHERE h.source=j.id AND h.generation=j.snapshot->>'generation'
           AND h.decision=q.value->>'id' AND h.revision=q.value->>'revision'
-          AND q.value->>'kind'='question' AND q.value->>'delivery'='next_turn'
+          AND q.value->>'kind'='question' AND (q.value->>'delivery'='next_turn'
+            OR (q.value->>'delivery'='continue_run' AND json_type(q.value,'$.isBlocking')='false'))
     ));
 CREATE TABLE IF NOT EXISTS requests (
     owner TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, chat TEXT NOT NULL,

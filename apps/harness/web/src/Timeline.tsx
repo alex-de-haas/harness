@@ -44,6 +44,9 @@ function Sent({ message, chat }: { message: Message; chat: string }) {
   const text = message.text === files.map(f => '📎 ' + f.name).join('\n') ? '' : message.text
   return <article className="user-message">
     {text}
+    {message.deliveryUnknown && <p role="status" className="mt-1 text-xs text-caution">
+      Провайдер не подтвердил доставку. Повторно сообщение не отправлялось.
+    </p>}
     {!!files.length && <div className={cn('flex flex-wrap gap-2', text && 'mt-2')}>
       {files.map(file => <button key={file.id} disabled={busy} title={'Скачать ' + file.name}
         className="flex min-w-0 items-center gap-2 rounded-lg border bg-paper px-2 py-1 text-sm hover:text-active disabled:opacity-60"
