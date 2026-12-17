@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "app-feeds.0.1",
+  "appId": "haas.codex-provider",
+  "feeds": [
+    {
+      "id": "preview",
+      "manifestRef": "https://raw.githubusercontent.com/alex-de-haas/harness/codex-provider-preview/apps/codex-provider/manifest.json",
+      "default": true
+    }
+  ]
+}

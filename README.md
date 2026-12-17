@@ -4,6 +4,8 @@ A self-hosted chat client for agents installed through Hosty. The app ID is `haa
 
 This repository contains Harness and the [native Codex Provider](apps/codex-provider/README.md) (`haas.codex-provider`). They install and update independently. The provider owns its connections and runs the local Codex CLI. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/df1073bbb2e095b1ac87da3e57e6106f4cfd0330/packages/app-sdk-rust).
 
+Marketplace discovers the two apps independently. The [Harness feed](https://raw.githubusercontent.com/alex-de-haas/harness/preview/apps/harness/feeds.json) follows the published container. The [Codex Provider feed](https://raw.githubusercontent.com/alex-de-haas/harness/main/feeds/codex-provider/feeds.json) follows the binary release manifest on `codex-provider-preview`. Keep the provider feed outside the binary build inputs so that changes to discovery metadata do not republish a release.
+
 ## Chat and development
 
 - Sign in with an assigned host administrator account. The backend exchanges the one-time authorization code, validates the user with Core and discovers Agent v2 implementations.
