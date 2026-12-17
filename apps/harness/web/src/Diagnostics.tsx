@@ -1,13 +1,15 @@
-import { Fragment, useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, ChevronDown, ChevronRight,
+import { Fragment, useCallback, useId, useRef, useState } from 'react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, ChevronRight,
   FileText, Folder, FolderGit2, MessageSquare, RefreshCw, Repeat2, ScanSearch, Sparkles, Terminal, X } from 'lucide-react'
 import { Tooltip } from 'radix-ui'
 import { useData } from './data'
 import { compareRows, describeTurns, filters, toolDigest, type Order, type RawTurn, type Turn } from './diagnosticModel'
 import { Amount, CallState, CallTokens, Details } from './DiagnosticCall'
 import { asSelection, settingsOf, type Catalog } from './model'
+import { Select, Textarea } from './controls'
 import { Button, IconButton, Loading, Modal, Retry, cn } from './ui'
 import { contextValue, count } from './Usage'
+import { Dictation } from './Voice'
 import './diagnostics.css'
 
 export type { Metrics } from './Usage'
@@ -214,6 +216,14 @@ function Analysis({ catalog, onAnalyze, title, turns, close }: Options & {
 }) {
   const [id, choose] = useState('')
   const [task, edit] = useState('Найди повторные вызовы и случаи усечения. Предложи, как снизить расход токенов. Пока ничего не меняй.')
+  const taskId = useId()
+  const taskField = useRef<HTMLTextAreaElement>(null)
+  // Dictating before the first edit should append to the suggested task.
+  const attachTask = useCallback((field: HTMLTextAreaElement | null) => {
+    taskField.current = field
+    if (field) field.setSelectionRange(field.value.length, field.value.length)
+  }, [])
+  const [dictating, setDictating] = useState(false)
   const choices = catalog.profiles.map(profile => ({ profile, valid: settingsOf(catalog, asSelection(profile)).valid }))
   const calls = turns.flatMap(turn => turn.calls)
   function prepare() {
@@ -230,22 +240,33 @@ function Analysis({ catalog, onAnalyze, title, turns, close }: Options & {
   return <Modal title="Анализ инструментов" close={close}>
     <div className="fields">
       <label>Профиль
-        <select value={id} onChange={event => choose(event.target.value)}>
-          <option value="" disabled>Выберите профиль</option>
-          {choices.map(({ profile, valid }) => <option key={profile.id} value={profile.id} disabled={!valid}>
-            {profile.name}{valid ? '' : ' · Недоступен'}
-          </option>)}
-        </select>
+        <Select value={id} onValueChange={choose} placeholder="Выберите профиль"
+          options={choices.map(({ profile, valid }) => ({
+            value: profile.id, label: profile.name + (valid ? '' : ' · Недоступен'), disabled: !valid,
+          }))} />
       </label>
       {!choices.some(choice => choice.valid) && <p className="text-muted">Создайте профиль с доступным подключением в настройках.</p>}
       <div className="rounded-lg border bg-panel p-3 wrap-anywhere">
         <strong>{title}</strong>
         <p className="text-[13px] text-muted">Вызовов в сводке · {calls.length}. Аргументы и результаты команд не передаются.</p>
       </div>
-      <label>Задание<textarea rows={3} value={task} onChange={event => edit(event.target.value)} /></label>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={taskId}>Задание</label>
+          <Dictation target={taskField} active={setDictating} insert={(text, start, end) => {
+            const field = taskField.current
+            if (!field) return
+            field.setRangeText(text, start, end, 'end')
+            edit(field.value)
+            field.focus()
+          }} />
+        </div>
+        <Textarea id={taskId} ref={attachTask} rows={3} value={task} readOnly={dictating}
+          onChange={event => edit(event.target.value)} />
+      </div>
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="ghost" onClick={close}>Отмена</Button>
-        <Button disabled={!task.trim() || !choices.some(c => c.profile.id === id && c.valid)} onClick={prepare}>
+        <Button disabled={dictating || !task.trim() || !choices.some(c => c.profile.id === id && c.valid)} onClick={prepare}>
           <MessageSquare />Открыть черновик
         </Button>
       </div>
@@ -273,14 +294,13 @@ function SessionReport({ chatId, onChat, catalog, onAnalyze }: Partial<Options> 
   }
   return <>
     <div className="dg-controls flex flex-wrap items-center gap-2">
-      {turns.length > 3 && <label className="dg-period">
-        <CalendarDays />{period ? 'Последние ' + period + (period === 3 ? ' хода' : ' ходов') : periodTitle}<ChevronDown />
-        <select aria-label="Период" value={period} onChange={event => {choose(+event.target.value); pick(0)}}>
-          <option value="0">{periodTitle}</option>
-          {turns.length > 6 && <option value="6">Последние 6 ходов</option>}
-          <option value="3">Последние 3 хода</option>
-        </select>
-      </label>}
+      {turns.length > 3 && <Select className="dg-period w-auto max-w-full font-medium" icon={<CalendarDays />}
+        aria-label="Период" value={String(period)} onValueChange={value => { choose(Number(value)); pick(0) }}
+        options={[
+          { value: '0', label: periodTitle },
+          ...(turns.length > 6 ? [{ value: '6', label: 'Последние 6 ходов' }] : []),
+          { value: '3', label: 'Последние 3 хода' },
+        ]} />}
       <Button variant="outline" className="dg-session min-w-0 shrink" onClick={() => onChat?.(chatId)}
         disabled={!onChat} title="Перейти к чату">
         <MessageSquare /><span className="truncate">{data.title}</span><ArrowUpRight />

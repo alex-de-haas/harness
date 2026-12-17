@@ -2,6 +2,7 @@ import { useContext, useState } from 'react'
 import { AppWindow, ArrowRightLeft, Cpu, RotateCcw } from 'lucide-react'
 import { api, HttpError, requestId } from './api'
 import { useAction } from './data'
+import { Checkbox } from './controls'
 import { Button, Directory, Logo, Modal, ProviderIcon, cn, iconSource } from './ui'
 import { workspacePath, type Activation, type Inspection } from './workspaces'
 
@@ -148,7 +149,7 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
             ? [...command.return.apps, 'hosty:core'] : command.return.apps)
             .map(id => <li key={id}>{apps.get(id)?.name ?? id}</li>)}</ul>
           <label className="flex items-start gap-2">
-            <input type="checkbox" checked={accept} onChange={event => check(event.target.checked)} />
+            <Checkbox checked={accept} onCheckedChange={checked => check(checked === true)} />
             Подтверждаю совместимость текущих данных с предыдущими версиями. Данные не откатятся.
           </label>
         </>}

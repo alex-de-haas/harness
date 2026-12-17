@@ -8,6 +8,7 @@ import {
 import { api, read, save } from './api'
 import { McpBadge } from './McpCatalog'
 import type { Chat } from './model'
+import { Input } from './controls'
 import { Badge, Button, IconButton, Logo, Modal, Retry, cn } from './ui'
 import { AreaMenu, areaItems, linkItems, type AreaControls } from './WorkspaceActions'
 import { groupChats, type Workspace } from './workspaces'
@@ -209,7 +210,7 @@ function ChatSearch({ close, chats, areas, select }: {
   const matches = chats.filter(chat => !query || hits.has(chat.id)
     || [chat.title, titles.get(chat.workspaceId ?? '')].some(text => text?.toLowerCase().includes(query.toLowerCase())))
   return <Modal title="Поиск по чатам" close={close}>
-    <input type="search" autoFocus maxLength={256} aria-label="Поиск по чатам" placeholder="Название или текст сообщения"
+    <Input type="search" autoFocus maxLength={256} aria-label="Поиск по чатам" placeholder="Название или текст сообщения"
       value={value} onChange={event => setValue(event.target.value)} />
     <div className="mt-3 max-h-[50dvh] overflow-y-auto">
       {matches.map(chat => {
@@ -315,7 +316,8 @@ export function Sidebar({ chats, current, select, close, open, mobile, manage, s
         <Inbox />Требует внимания{pending > 0 && <Badge className="ml-auto" variant="warning">{pending}</Badge>}
       </button>
       <button className="nav-entry" aria-label="Pull requests" aria-current={pulls ? 'page' : undefined} onClick={showPulls}>
-        <GitPullRequest />Pull requests<span className="ml-auto min-w-5 text-center text-xs text-muted">{openCount}</span>
+        <GitPullRequest /><span className="flex-1 truncate">Pull requests</span>
+        {openCount != null && <span className="min-w-5 shrink-0 text-center text-xs text-muted">{openCount}</span>}
       </button>
     </div>
     <div className="nav-list">

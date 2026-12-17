@@ -210,19 +210,16 @@ button.workspace-changes:hover { background: var(--color-soft); border-color: va
   grid-template-columns: auto minmax(210px, 1fr) minmax(165px, .58fr) minmax(170px, .55fr);
   gap: 9px;
 }
-.pull-controls label, .pull-search { position: relative; min-width: 0; }
-.pull-controls input, .pull-controls select {
+.pull-search { position: relative; min-width: 0; }
+.pull-controls input, .pull-controls [data-slot=select-trigger] {
   height: 37px;
   padding-block: 7px;
   background-color: var(--color-card);
   font-size: 13px;
   text-overflow: ellipsis;
 }
-.pull-controls select { appearance: none; padding-right: 32px; }
 .pull-search input { padding-left: 34px; }
-.pull-controls svg { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--color-muted); }
-.pull-controls label svg { right: 12px; }
-.pull-search svg { left: 11px; }
+.pull-search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--color-muted); }
 .pull-scope, .pull-scope button, .pull-options, .pull-options label, .pull-fresh, .pull-areas button, .pull-title, .pull-title > :is(a,span) {
   display: flex;
   align-items: center;
@@ -240,7 +237,7 @@ button.workspace-changes:hover { background: var(--color-soft); border-color: va
 .pull-scope span { color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .pull-options { flex-wrap: wrap; margin: 10px 1px 14px; gap: 5px 15px; }
 .pull-options label { cursor: pointer; }
-.pull-options label:is(:hover,:has(:checked)), .pull-scope button:hover { color: var(--color-ink); }
+.pull-options label:is(:hover,:has([aria-checked=true])), .pull-scope button:hover { color: var(--color-ink); }
 .pull-fresh { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pull-notices:not(:empty) { display: grid; gap: 5px; margin-bottom: 12px; }
 .pull-table { background: var(--color-card); border-radius: 10px; border: 1px solid var(--color-line); overflow: hidden; }
@@ -286,8 +283,7 @@ button.workspace-changes:hover { background: var(--color-soft); border-color: va
   .pull-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
   .pull-scope, .pull-search { grid-column: 1 / -1; }
   .pull-scope button { flex: 1; }
-  .pull-controls select { padding-inline: 8px 24px; }
-  .pull-controls label svg { right: 6px; }
+  .pull-controls [data-slot=select-trigger] { padding-inline: 8px; gap: 4px; }
   .pull-options, .pull-meta, .pull-areas > span { font-size: 12px; }
   .pull-options { gap: 4px; }
   .pull-options:has(> button) .pull-fresh { width: 100%; justify-content: flex-end; }

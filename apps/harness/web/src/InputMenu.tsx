@@ -5,6 +5,7 @@ import { Popover } from 'radix-ui'
 import { toast } from 'sonner'
 import { useData } from './data'
 import { api } from './api'
+import { Input } from './controls'
 import { Button, IconButton, Retry, cn } from './ui'
 import type { Prompt } from './InputSettings'
 
@@ -154,7 +155,7 @@ export function useInputMenu({ ref, busy, files, appIds, change, prompts }: Prop
 
   const active = shortcut && visible[current] ? 'shortcut-' + current : undefined
   const button = <>
-    <input type="file" multiple ref={browse} tabIndex={-1} aria-label="Выбрать файлы" className="hidden!" onChange={event => {
+    <Input type="file" multiple ref={browse} tabIndex={-1} aria-label="Выбрать файлы" className="hidden!" onChange={event => {
       void upload(Array.from(event.target.files ?? []))
       event.target.value = ''
     }} />
@@ -181,7 +182,7 @@ export function useInputMenu({ ref, busy, files, appIds, change, prompts }: Prop
             {!apps && <IconButton title="Настроить промпты" size="xs" onClick={() => { open(undefined); prompts() }}><Settings2 /></IconButton>}
           </div>
           {shortcut.search && <label className="draft-search"><Search />
-            <input autoFocus aria-label={apps ? 'Найти приложение' : 'Найти промпт'} placeholder={apps ? 'Название или ID' : 'Название промпта'}
+            <Input autoFocus aria-label={apps ? 'Найти приложение' : 'Найти промпт'} placeholder={apps ? 'Название или ID' : 'Название промпта'}
               aria-controls="draft-choices" aria-activedescendant={active} value={shortcut.query} onKeyDown={key}
               onChange={event => { highlight(0); open({ ...shortcut, query: event.target.value }) }} />
           </label>}

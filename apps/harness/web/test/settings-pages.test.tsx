@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { chooseOption } from './controls'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Preferences } from '../src/Settings'
@@ -46,7 +47,7 @@ it('offers a manual profile for analysis and only drafts aggregate diagnostics, 
   const open = vi.fn()
   render(<Diagnostics catalog={catalog} onAnalyze={open} chatId="chat" />)
   fireEvent.click(await screen.findByRole('button', { name: 'Анализ профилем' }))
-  fireEvent.change(screen.getByLabelText('Профиль'), { target: { value: 'p' } })
+  await chooseOption('Профиль', 'Проверка')
   fireEvent.change(screen.getByLabelText('Задание'), { target: { value: 'Проверь расход' } })
   expect(open).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Открыть черновик' }))

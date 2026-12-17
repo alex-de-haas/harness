@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import './controls'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Respond } from '../src/Decisions'
@@ -59,7 +60,7 @@ it('preserves the answer draft and retry key if dismissal is not confirmed', asy
   await screen.findByText(/пока не подтверждена/)
   fireEvent.click(screen.getByTitle(dismissTitle))
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2))
-  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
   fireEvent.click(screen.getByText('Ответить'))
   await screen.findByText(/Ответ принят для следующего хода/)
   expect(fetcher.mock.calls[2][1]?.body).toBe(fetcher.mock.calls[0][1]?.body)
@@ -98,7 +99,7 @@ it('answers a next-turn question after the run finished and retries only on requ
   fireEvent.click(screen.getByText('Ответить'))
   await screen.findByText(/пока не подтверждена/)
   expect(fetcher).toHaveBeenCalledOnce()
-  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
   expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('С пояснениями')
   const [url, init] = fetcher.mock.calls[0]
   expect(url).toBe('/api/chats/c/respond')
@@ -123,7 +124,7 @@ it('keeps the form after an unexpected receipt and changes the request id when t
   fireEvent.click(screen.getByText('Вариант'))
   fireEvent.click(screen.getByText('Ответить'))
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
-  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
   fireEvent.change(screen.getByLabelText('Ответ · Подробности'), { target: { value: 'Другой ответ' } })
   fireEvent.click(screen.getByText('Ответить'))
   await screen.findByText(/Ответ принят для следующего хода/)
@@ -158,7 +159,7 @@ it.each([{ runId: 'r2' }, { generation: 'g2' }])('discards stale form state when
     history={{ chat, messages: [], queue: [], pending: [item] }} catalog={{ profiles: [], connections: [] }} />
   const view = render(timeline(question))
   fireEvent.click(screen.getByText('Вариант'))
-  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
   view.rerender(timeline({ ...question, ...changed }))
-  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false)
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
 })

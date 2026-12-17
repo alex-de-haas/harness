@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { LoaderCircle, Mic, Pause, Play, Square, Volume2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -57,8 +57,13 @@ function release(job: Capture) {
   job.context = undefined
 }
 
-type DictationProps = { disabled: boolean; active: (on: boolean) => void; insert: (text: string) => void }
-export function Dictation({ disabled, active, insert }: DictationProps) {
+type DictationProps = {
+  target: RefObject<HTMLTextAreaElement | null>
+  disabled?: boolean
+  active: (on: boolean) => void
+  insert: (text: string, start: number, end: number) => void
+}
+export function Dictation({ target, disabled, active, insert }: DictationProps) {
   const task = useRef<Capture | null>(null)
   const [mode, show] = useState<'idle' | 'starting' | 'quiet' | 'recording' | 'transcribing'>('idle')
   const [peaks, level] = useState<number[]>([])
@@ -147,7 +152,13 @@ export function Dictation({ disabled, active, insert }: DictationProps) {
         const result = await api<{ text: string }>('inputs/transcribe?binding=' + encodeURIComponent(binding),
           'POST', recording(samples), AbortSignal.any([signal, AbortSignal.timeout(320000)]))
         if (signal.aborted) return
-        insert(result.text)
+        const field = target.current
+        if (field && result.text.trim()) {
+          const { value, selectionStart: start, selectionEnd: end } = field
+          const prefix = /\S$/.test(value.slice(0, start)) ? ' ' : ''
+          const suffix = /^\S/.test(value.slice(end)) ? ' ' : ''
+          insert(prefix + result.text + suffix, start, end)
+        }
         cancel()
       }
       let length = 0
