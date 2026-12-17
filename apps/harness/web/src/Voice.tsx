@@ -9,6 +9,8 @@ import workletUrl from './voice-worklet.js?url&no-inline'
 const seconds = 600
 const sampleRate = 16000
 const maxSamples = seconds * sampleRate
+// A noise gate can supply continuous digital silence on a working microphone.
+const quietSamples = sampleRate * 1.5
 
 export function recording(samples: Int16Array[]) {
   const size = Math.min(maxSamples, samples.reduce((sum, p) => sum + p.length, 0)) * 2
@@ -63,7 +65,7 @@ type DictationProps = {
 }
 export function Dictation({ target, disabled, active, insert }: DictationProps) {
   const task = useRef<Capture | null>(null)
-  const [mode, show] = useState<'idle' | 'starting' | 'recording' | 'transcribing'>('idle')
+  const [mode, show] = useState<'idle' | 'starting' | 'quiet' | 'recording' | 'transcribing'>('idle')
   const [peaks, level] = useState<number[]>([])
   useEffect(() => () => {
     const job = task.current
@@ -94,8 +96,13 @@ export function Dictation({ target, disabled, active, insert }: DictationProps) 
     task.current = job
     const signal = job.controller.signal
     const samples: Int16Array[] = []
+    const started = performance.now()
+    const timing: Record<string, number> = {}
+    const elapsed = () => Math.round(performance.now() - started)
+    let ready = false
     const fail = (error: unknown) => {
       if (signal.aborted) return
+      if (!ready) console.debug('[Harness] Dictation startup (ms)', { ...timing, failed: elapsed() })
       cancel()
       toast.error(error instanceof DOMException ? 'Не удалось записать звук. Проверьте доступ к микрофону.' :
         error instanceof Error ? error.message : 'Не удалось распознать речь.')
@@ -106,13 +113,38 @@ export function Dictation({ target, disabled, active, insert }: DictationProps) 
       level(Array(8).fill(0))
       window.dispatchEvent(new Event('harness:stop-playback'))
       const context = job.context = new AudioContext({ sampleRate })
-      await context.resume()
-      const { binding } = await api<{ binding: string }>('inputs/transcribe', 'GET', undefined,
-        AbortSignal.any([signal, AbortSignal.timeout(15000)]))
-      await context.audioWorklet.addModule(workletUrl)
-      signal.throwIfAborted()
-      job.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      if (signal.aborted) { release(job); return }
+      let binding = ''
+      const noInput = () => fail(new Error('Нет данных с микрофона. Проверьте микрофон и повторите попытку.'))
+      const watchInput = () => {
+        // Time only the device startup, not the permission prompt or the network.
+        if (job.stream && binding && !signal.aborted) job.timer = window.setTimeout(noInput, 8000)
+      }
+      const openMicrophone = async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        job.stream = stream
+        // The permission prompt can outlive cancellation or a failed parallel request.
+        if (signal.aborted) { release(job); return }
+        timing.stream = elapsed()
+        const [track] = stream.getAudioTracks()
+        if (!track || track.readyState === 'ended') { noInput(); return }
+        track.onended = () => ready ? job.stop?.() : noInput()
+        watchInput()
+        return { stream, track }
+      }
+
+      // Start capture in the click gesture. Buffer audio even if the binding is still in flight.
+      const loadBinding = async () => {
+        const result = await api<{ binding: string }>('inputs/transcribe', 'GET', undefined,
+          AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+        if (!result.binding) throw new Error('Проверьте подключение в настройках голоса.')
+        binding = result.binding
+        timing.binding = elapsed()
+        watchInput()
+      }
+      const connection = loadBinding().catch(fail)
+      const [mic] = await Promise.all([openMicrophone(), context.resume(), context.audioWorklet.addModule(workletUrl)])
+      if (!mic || signal.aborted) return
+      const { track, stream } = mic
       const node = new AudioWorkletNode(context, 'harness-recorder', { channelCount: 1, channelCountMode: 'explicit' })
       const transcribe = async () => {
         release(job)
@@ -130,6 +162,31 @@ export function Dictation({ target, disabled, active, insert }: DictationProps) 
         cancel()
       }
       let length = 0
+      let liveSamples = 0
+      let hasSignal = false
+      const checkInput = (count = 0, peak = 0) => {
+        if (!job.stop || signal.aborted) return
+        if (track.readyState !== 'live' || !track.enabled || track.muted || context.state !== 'running') {
+          liveSamples = 0
+          hasSignal = false
+          return
+        }
+        liveSamples += count
+        if (peak > 0) {
+          timing.firstSignal ??= elapsed()
+          hasSignal = true
+        }
+        // A live track can still produce startup zeros. Never infer flow from a timer alone.
+        if (!binding || (!hasSignal && (ready || liveSamples < quietSamples))) return
+        if (!ready) {
+          clearTimeout(job.timer)
+          ready = true
+          timing.ready = elapsed()
+          job.timer = window.setTimeout(job.stop, seconds * 1000)
+        }
+        console.debug('[Harness] Dictation startup (ms)', { ...timing })
+        show(hasSignal ? 'recording' : 'quiet')
+      }
       node.port.onmessage = ({ data }: MessageEvent<{ samples: Int16Array; done?: boolean; peak: number }>) => {
         if (signal.aborted) return
         if (length < maxSamples) samples.push(data.samples)
@@ -140,7 +197,10 @@ export function Dictation({ target, disabled, active, insert }: DictationProps) 
           void transcribe().catch(fail)
           return
         }
-        level(prev => [...prev.slice(1), data.peak])
+        if (!data.samples.length) return
+        timing.firstBlock ??= elapsed()
+        if (!ready || !hasSignal) checkInput(data.samples.length, data.peak)
+        if (hasSignal) level(prev => [...prev.slice(1), data.peak])
         if (length >= maxSamples) job.stop?.()
       }
       node.onprocessorerror = () => fail(new Error('Ошибка записи звука. Попробуйте ещё раз.'))
@@ -150,19 +210,21 @@ export function Dictation({ target, disabled, active, insert }: DictationProps) 
         node.port.postMessage('stop')
         job.timer = window.setTimeout(() => fail(new Error('Не удалось завершить запись.')), 2000)
       }
-      for (const track of job.stream.getTracks()) track.onended = () => job.stop?.()
-      job.timer = window.setTimeout(job.stop, seconds * 1000)
-      context.createMediaStreamSource(job.stream).connect(node).connect(context.destination)
-      show('recording')
+      context.createMediaStreamSource(stream).connect(node).connect(context.destination)
+      timing.connected = elapsed()
+      await connection
+      if (!ready) checkInput()
     } catch (error) { fail(error) }
   }
 
   if (mode === 'idle') return <IconButton title="Диктовка" disabled={disabled} onClick={begin}><Mic /></IconButton>
   return <div role="group" aria-label="Диктовка" className="speech-tools">
-    {mode === 'recording' ? <>
-      <div role="status" aria-label="Идёт запись" className="speech-meter">
-        {peaks.map((peak, i) => <span key={i} style={{ height: Math.min(22, 3 + peak * 70) }} className="w-0.5 rounded-full bg-current" />)}
-      </div>
+    {mode === 'recording' || mode === 'quiet' ? <>
+      {mode === 'quiet'
+        ? <span role="status" aria-label="Микрофон подключён, пока тихо" className="text-xs text-muted">Тихо</span>
+        : <div role="status" aria-label="Идёт запись" className="speech-meter">
+          {peaks.map((peak, i) => <span key={i} style={{ height: Math.min(22, 3 + peak * 70) }} className="w-0.5 rounded-full bg-current" />)}
+        </div>}
       <IconButton size="xs" title="Завершить диктовку" onClick={() => task.current?.stop?.()}><Square className="size-3.5 fill-current" /></IconButton>
     </> : <LoaderCircle role="status" aria-label={mode === 'starting' ? 'Подключение микрофона' : 'Распознавание речи'} className="mx-1.5 text-muted motion-safe:animate-spin" />}
     <IconButton title="Отменить диктовку" size="xs" onClick={cancel}><X /></IconButton>

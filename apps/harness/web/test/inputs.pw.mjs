@@ -260,6 +260,120 @@ test('diagnostic dictation replaces the selection and waits for review before op
   await page.evaluate(() => window.fixtureAudio.audio.close())
 })
 
+// Control permission, track state and worklet delivery independently, without a real device.
+async function delayedMicrophone(page) {
+  await page.evaluate(() => {
+    const track = { readyState: 'live', enabled: true, muted: false, stop() { this.readyState = 'ended' } }
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
+    const mic = window.mic = { track }
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: () => new Promise(resolve => { mic.grant = () => resolve(stream) }),
+    } })
+    window.AudioContext = class {
+      state = 'running'
+      audioWorklet = { addModule: async () => { mic.loaded = true } }
+      async resume() { mic.resumed = true }
+      async close() { mic.closed = true }
+      createMediaStreamSource() { return { connect: node => node } }
+    }
+    window.AudioWorkletNode = class {
+      port = { close() {}, postMessage: () => mic.push([], true) }
+      connect() {
+        mic.push = (data, done = false) => this.port.onmessage({ data: {
+          samples: new Int16Array(data), peak: typeof data === 'number' || done ? 0 : 0.25, done,
+        } })
+      }
+      disconnect() {}
+    }
+  })
+  await button(page, 'Диктовка').click()
+  await page.waitForFunction(() => window.mic.grant && window.mic.resumed && window.mic.loaded)
+}
+
+test('dictation waits for live audio and keeps the first samples while the binding loads', async ({ page }) => {
+  const { recordings } = await fixture(page)
+  // WebKit can omit Blob bodies from intercepted requests. Inspect the actual WAV before fetch.
+  await page.evaluate(() => {
+    const fetch = window.fetch
+    window.fetch = async (url, init) => {
+      if (init?.body instanceof Blob) window.wav = await init.body.arrayBuffer()
+      return fetch(url, init)
+    }
+  })
+  let respond
+  await page.route('**/api/inputs/transcribe', route => { respond = () => route.fulfill({ json: { binding: 'mic' } }) })
+  await delayedMicrophone(page)
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.push)
+  const spinner = page.getByLabel('Подключение микрофона')
+  await expect(spinner).toBeVisible()
+  await page.evaluate(() => {
+    window.mic.push(16000)
+    window.mic.push([8192, -8192, 1])
+  })
+  await expect(spinner).toBeVisible()
+  await expect.poll(() => typeof respond).toBe('function')
+  await respond()
+  await expect(page.getByLabel('Идёт запись')).toBeVisible()
+  await button(page, 'Завершить диктовку').click()
+  await expect(editor(page)).toHaveValue('Проверить сборку')
+  expect(recordings).toHaveLength(1)
+  expect(await page.evaluate(() => Array.from(new Int16Array(window.wav, 44 + 32000)))).toEqual([8192, -8192, 1])
+})
+
+test('dictation distinguishes a muted track, startup zeros, sustained silence and a signal', async ({ page }) => {
+  await fixture(page)
+  await delayedMicrophone(page)
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.push)
+  const spinner = page.getByLabel('Подключение микрофона')
+  await page.evaluate(() => {
+    window.mic.track.muted = true
+    window.mic.push(32000)
+    window.mic.push([8192])
+    window.mic.track.muted = false
+    window.mic.push(16000)
+  })
+  await expect(spinner).toBeVisible()
+  await expect(page.getByLabel('Идёт запись')).toHaveCount(0)
+  await page.evaluate(() => window.mic.push(8000))
+  await expect(page.getByText('Тихо', { exact: true })).toBeVisible()
+  await expect(button(page, 'Завершить диктовку')).toBeEnabled()
+  await page.evaluate(() => window.mic.push([8192]))
+  await expect(page.getByLabel('Идёт запись')).toBeVisible()
+  await button(page, 'Отменить диктовку').click()
+})
+
+test('dictation releases a late permission grant after cancellation or a failed binding', async ({ page }) => {
+  const { recordings } = await fixture(page)
+  await delayedMicrophone(page)
+  await button(page, 'Отменить диктовку').click()
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.closed && window.mic.track.readyState === 'ended')
+  await page.route('**/api/inputs/transcribe', route => route.fulfill({ status: 409, json: { error: 'Нет подключения' } }))
+  await delayedMicrophone(page)
+  await expect(page.getByText('Нет подключения', { exact: true })).toBeVisible()
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.closed && window.mic.track.readyState === 'ended')
+  await expect(button(page, 'Диктовка')).toBeEnabled()
+  expect(recordings).toHaveLength(0)
+})
+
+test('dictation times out without input and never uploads an empty recording', async ({ page }) => {
+  const { recordings } = await fixture(page)
+  await page.clock.install()
+  const binding = page.waitForResponse('**/api/inputs/transcribe')
+  await delayedMicrophone(page)
+  await binding
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.push)
+  await page.clock.fastForward(8500)
+  await expect(page.getByText(/Нет данных с микрофона/)).toBeVisible()
+  await expect(button(page, 'Диктовка')).toBeEnabled()
+  expect(await page.evaluate(() => window.mic.track.readyState)).toBe('ended')
+  expect(recordings).toHaveLength(0)
+})
+
 test('a failed send keeps the same file and idempotency key on retry', async ({ page }) => {
   const { files, submitted } = await fixture(page)
   let first
@@ -306,12 +420,21 @@ test('cancelling dictation releases the track without uploading', async ({ page 
   await page.evaluate(() => {
     navigator.mediaDevices.getUserMedia = async () => {
       const audio = new AudioContext()
-      window.fixtureAudio = { stream: audio.createMediaStreamDestination().stream, audio }
+      const output = audio.createMediaStreamDestination()
+      window.fixtureAudio = { stream: output.stream, audio, output }
       return window.fixtureAudio.stream
     }
   })
   await button(page, 'Диктовка').click()
+  await expect(page.getByText('Тихо', { exact: true })).toBeVisible()
   await expect(button(page, 'Завершить диктовку')).toBeVisible()
+  await page.evaluate(() => {
+    const { audio, output } = window.fixtureAudio
+    const osc = audio.createOscillator()
+    osc.connect(output)
+    osc.start()
+  })
+  await expect(page.getByLabel('Идёт запись')).toBeVisible()
   await button(page, 'Отменить диктовку').click()
   await expect(editor(page)).toHaveValue('Исходный текст')
   expect(recordings).toHaveLength(0)
