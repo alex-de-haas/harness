@@ -94,14 +94,23 @@ fn selection(data: &Value) -> Result<Value> {
 async fn connections(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
     providers::catalog(&app, a).await
 }
-async fn settings(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
-    let (max_runs, instructions) = sqlx::query_as::<_, (i64, String)>(
+pub(crate) const DEFAULT_INSTRUCTIONS: &str = "Перед изменением кода создай через Core собственную рабочую область для этой задачи (prepare_workspace). \
+    Если к чату уже привязана рабочая область этой задачи, используй её. \
+    Меняй файлы только в рабочих копиях этой области с действующей арендой. \
+    Если получить рабочую копию или аренду не удалось, остановись и сообщи об этом пользователю.";
+
+pub(crate) async fn user_settings(app: &App, owner: &str) -> Result<(i64, String)> {
+    let saved = sqlx::query_as::<_, (i64, String)>(
         "SELECT max_runs,instructions FROM settings WHERE owner=?",
     )
-    .bind(a.user)
+    .bind(owner)
     .fetch_optional(&app.db)
-    .await?
-    .unwrap_or((4, String::new()));
+    .await?;
+    Ok(saved.unwrap_or_else(|| (4, DEFAULT_INSTRUCTIONS.to_owned())))
+}
+
+async fn settings(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
+    let (max_runs, instructions) = user_settings(&app, &a.user).await?;
     Ok(Json(
         json!({"instructions":instructions,"maxRuns":max_runs}),
     ))

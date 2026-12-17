@@ -143,6 +143,20 @@ async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *schema)
         .await?;
+    // Older clients saved an empty default even when only max_runs changed.
+    // Seed it once so an explicit clear after the upgrade survives restarts.
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *schema)
+        .await?;
+    if version == 0 {
+        sqlx::query("UPDATE settings SET instructions=? WHERE instructions=''")
+            .bind(api::DEFAULT_INSTRUCTIONS)
+            .execute(&mut *schema)
+            .await?;
+        sqlx::query("PRAGMA user_version=1")
+            .execute(&mut *schema)
+            .await?;
+    }
     schema.commit().await?;
     sqlx::raw_sql(include_str!("assistant.sql"))
         .execute(&db)

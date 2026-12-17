@@ -158,7 +158,7 @@ async fn advance(
             binding = providers::resolve(app, actor, &selection).await?;
             sid = id();
             body = json!({"configuration":{"connection":binding["connection"]}});
-            tools::attach_skills(&mut body, &mut binding, skills);
+            tools::platform::configure(&app.bridge, &mut body, &mut binding, skills).await?;
         }
         let result = sqlx::query(
             "UPDATE jobs SET binding=?,session_id=?,session_body=? WHERE id=? AND state='starting'",
@@ -282,7 +282,12 @@ async fn advance(
             } else {
                 row.get("context")
             };
-            let context = build_context(app, actor, chat, &selection, mode).await?;
+            let mut context = build_context(app, actor, chat, &selection, mode).await?;
+            // Native configurations are immutable. Upgrade the context of old sessions
+            // without rotating their IDs or rewriting an already submitted command.
+            if binding["platformSkillId"].is_null() {
+                tools::platform::legacy_context(&app.bridge, &session, &mut context).await?;
+            }
             if !context.is_empty() {
                 command["context"] = Value::Array(context)
             }
@@ -384,11 +389,8 @@ async fn build_context(
     mode: &str,
 ) -> Result<Vec<Value>> {
     let mut blocks = vec![];
-    let common = sqlx::query_scalar::<_, String>("SELECT instructions FROM settings WHERE owner=?")
-        .bind(&actor.user)
-        .fetch_optional(&app.db)
-        .await?;
-    if let Some(instructions) = common.filter(|v| !v.trim().is_empty()) {
+    let (_, instructions) = api::user_settings(app, &actor.user).await?;
+    if !instructions.trim().is_empty() {
         blocks.push(json!({"id":"general","text":instructions}));
     }
     if let Some(profile) = selection["profileId"].as_str() {

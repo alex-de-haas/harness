@@ -9,6 +9,7 @@ use reqwest::Method;
 use std::collections::HashSet;
 
 mod mcp;
+pub(crate) mod platform;
 #[cfg(test)]
 mod tests;
 
@@ -68,15 +69,6 @@ pub fn same_skills(binding: &Value, ids: &Value) -> bool {
     binding
         .get("skillIds")
         .map_or_else(|| ids == &json!([]), |saved| saved == ids)
-}
-
-pub fn attach_skills(body: &mut Value, binding: &mut Value, ids: Value) {
-    if let Some(selected) = ids.as_array().filter(|ids| !ids.is_empty()) {
-        body["configuration"]["skills"] =
-            Value::Array(selected.iter().map(|id| json!({"skillId":id})).collect());
-        body["requiredCapabilities"] = json!(["skills.catalog"]);
-        binding["skillIds"] = ids;
-    }
 }
 
 async fn library(State(app): State<App>) -> Reply {

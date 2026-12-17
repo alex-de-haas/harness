@@ -57,10 +57,7 @@ fn tools_core(state: Arc<AtomicU8>) -> Router {
                 assert_eq!(headers["x-hosty-app-identity"],"owner");
                 Json(json!({"id":"review","status":"succeeded","plan":"private"}))
             }))
-        .route("/api/internal/apps/haas.harness/skills",get(async |headers:HeaderMap| {
-            assert!(!headers.contains_key("x-hosty-user-token"));
-            Json(json!({"skills":[{"id":"a".repeat(64),"name":"review"}]}))
-        }))
+        .merge(platform_routes())
         .route("/api/skills/discover",post(async |headers:HeaderMap, Json(source): Json<Value>| {
             assert_eq!(headers["x-hosty-app-identity"],"owner");
             assert!(!headers.contains_key("x-hosty-user-token"));
@@ -234,7 +231,7 @@ async fn reviewed_ceilings_never_inherit_legacy_defaults_or_local_target_rules()
 #[tokio::test]
 async fn older_core_keeps_plain_chat_but_cannot_supply_a_legacy_mcp_grant() {
     let (mut f, _) = with_mcp_capability("mcp.core").await;
-    let legacy = Router::new().route("/api/internal/apps/haas.harness/app-directory",get(async || {
+    let legacy = Router::new().merge(platform_routes()).route("/api/internal/apps/haas.harness/app-directory",get(async || {
         Json(json!({"agents":{"revision":"fleet", "targets":[{"id":"hosty:core","offered":true}]}}))
     }));
     f.app.bridge = bridge::Bridge::new(&serve_local(legacy).await, "service").unwrap();
@@ -298,7 +295,7 @@ async fn global_policy_applies_on_native_resume_and_profile_skills_change_at_ses
 
     let catalog = f.get("/api/connections", "owner", StatusCode::OK).await;
     let mut profile = json!({"name":"reviewer","connectionId":catalog["connections"][0]["id"],
-        "model":"model","effort":"high","instructions":"Review","skillIds":[first,second]});
+        "model":"model","effort":"high","instructions":"Review","skillIds":[first,second,"c".repeat(64)]});
     let created = f
         .post("/api/profiles", "owner", &profile, StatusCode::OK)
         .await;
@@ -313,7 +310,7 @@ async fn global_policy_applies_on_native_resume_and_profile_skills_change_at_ses
         let log = f.log.lock().await;
         assert_eq!(
             log.session["configuration"]["skills"],
-            json!([{"skillId":first},{"skillId":second}])
+            json!([{"skillId":"c".repeat(64)},{"skillId":first},{"skillId":second}])
         );
         assert_eq!(
             log.turns[0].1["mcp"]["targets"][0]["tools"],
@@ -356,7 +353,7 @@ async fn global_policy_applies_on_native_resume_and_profile_skills_change_at_ses
         assert_eq!(log.sessions.len(), 2);
         assert_eq!(
             log.session["configuration"]["skills"],
-            json!([{"skillId":first}])
+            json!([{"skillId":"c".repeat(64)},{"skillId":first}])
         );
     }
     f.shutdown(worker).await;

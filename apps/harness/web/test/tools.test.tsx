@@ -157,11 +157,32 @@ it('selects multiple skills for a profile without enabling MCP launch', async ()
   render(<Preferences catalog={catalog} refresh={() => {}} close={() => {}} />)
   fireEvent.click(screen.getByText('Создать'))
   fireEvent.change(screen.getByLabelText('Название профиля'), { target: { value: 'Review' } })
-  fireEvent.click(screen.getByText('Навыки · 0'))
+  fireEvent.click(screen.getByText('Дополнительные навыки · 0'))
   fireEvent.click(await screen.findByText('review'))
   fireEvent.click(screen.getByText('performance'))
   fireEvent.click(screen.getByText('Сохранить'))
   await waitFor(() => expect(calls[0]).toMatchObject({ path: 'profiles', body: { name: 'Review', mcpLaunch: false, skillIds: ['review', 'performance'] } }))
+})
+
+it('keeps the Core platform skill mandatory and saves only optional choices from a legacy profile', async () => {
+  const platform = { id: 'platform', name: 'hosty-platform', sourceKind: 'core', introductionPath: 'references/introduction.md', description: 'Core guidance' }
+  const other = { ...platform, id: 'other', sourceKind: 'git', description: 'Git copy' }
+  const calls = mock({ skills: { skills: [platform, ...skills, other] } })
+  const profile = { id: 'p', name: 'Test', connectionId: 'c', model: 'm', effort: null, instructions: '', mcpLaunch: false, skillIds: ['platform', 'review'] }
+  const catalog = { profiles: [profile], connections: [{ id: 'c', provider: 'Test', name: 'A', models: [{ id: 'm', name: 'M', efforts: [] }] }] }
+  render(<Preferences catalog={catalog} refresh={() => {}} close={() => {}} />)
+  fireEvent.click(await screen.findByText('Дополнительные навыки · 1'))
+  const required = screen.getByRole('checkbox', { name: /Core guidance/ })
+  expect(required.hasAttribute('disabled')).toBe(true)
+  expect(required.getAttribute('aria-checked')).toBe('true')
+  expect(screen.queryByText(/После смены навыков/)).toBeNull()
+  fireEvent.change(screen.getByLabelText('Название профиля'), { target: { value: 'Renamed' } })
+  fireEvent.click(screen.getByText('Сохранить'))
+  await waitFor(() => expect(calls[0]).toMatchObject({ body: { name: 'Renamed', skillIds: ['platform', 'review'] } }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /Git copy/ }))
+  expect(screen.getByText('Дополнительные навыки · 2')).toBeTruthy()
+  fireEvent.click(screen.getByText('Сохранить'))
+  await waitFor(() => expect(calls[1]).toMatchObject({ path: 'profiles/p', method: 'PUT', body: { skillIds: ['review', 'other'] } }))
 })
 
 it('installs only selected packages from the reviewed git commit', async () => {
