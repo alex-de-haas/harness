@@ -1,0 +1,207 @@
+{
+  "schemaVersion": "app.0.2",
+  "id": "haas.claude-code-provider",
+  "name": "Claude Code Provider",
+  "description": "Run the installed Claude Code CLI with isolated connections, Core tools and command approvals.",
+  "version": "0.1.0",
+  "source": {
+    "type": "git",
+    "repository": "https://github.com/alex-de-haas/harness.git",
+    "branch": "main",
+    "manifestPath": "apps/claude-code-provider/manifest.json",
+    "paths": [
+      "apps/claude-code-provider",
+      "Cargo.toml",
+      "Cargo.lock",
+      "scripts",
+      "providers/agent",
+      "providers/runtime",
+      "apps/harness/Cargo.toml",
+      "apps/harness/src/main.rs",
+      "apps/codex-provider/Cargo.toml",
+      "apps/codex-provider/src/main.rs",
+      "apps/ollama-provider/Cargo.toml",
+      "apps/ollama-provider/src/main.rs"
+    ],
+    "commit": "00b537901c6a5f3f31cd28f6eea8d1adee9e373e"
+  },
+  "runtimeProfiles": [
+    {
+      "key": "release",
+      "type": "localCommand",
+      "default": true
+    },
+    {
+      "key": "dev",
+      "type": "localCommand",
+      "development": true
+    },
+    {
+      "key": "release-unix",
+      "type": "localCommand"
+    }
+  ],
+  "defaultRuntime": "release",
+  "services": [
+    {
+      "key": "api",
+      "injection": {
+        "appServiceToken": true,
+        "appIdentityToken": false,
+        "settings": [
+          "HAAS_CLAUDE_BIN"
+        ]
+      },
+      "runtimes": {
+        "release": {
+          "type": "localCommand",
+          "workingDirectory": "apps/claude-code-provider",
+          "setup": "node ../../scripts/install.mjs claude-code-provider windows 00b537901c6a5f3f31cd28f6eea8d1adee9e373e x86_64-pc-windows-msvc:bb6c26d068ee4586a6eda53c950952b8f60110b8d39cd473950dad821549dc93",
+          "command": ".\\dist\\haas-claude-code-provider-00b537901c6a5f3f31cd28f6eea8d1adee9e373e.exe",
+          "ports": [
+            {
+              "key": "http",
+              "containerPort": 3598,
+              "protocol": "http",
+              "public": true
+            }
+          ],
+          "healthcheck": {
+            "type": "http",
+            "port": 3598,
+            "path": "/health",
+            "timeoutSeconds": 5
+          }
+        },
+        "dev": {
+          "type": "localCommand",
+          "workingDirectory": ".",
+          "setup": "cargo build --locked -p haas-claude-code-provider",
+          "command": "cargo run --locked -p haas-claude-code-provider",
+          "ports": [
+            {
+              "key": "http",
+              "containerPort": 3598,
+              "protocol": "http",
+              "public": true
+            }
+          ],
+          "healthcheck": {
+            "type": "http",
+            "port": 3598,
+            "path": "/health",
+            "timeoutSeconds": 5
+          }
+        },
+        "release-unix": {
+          "type": "localCommand",
+          "workingDirectory": "apps/claude-code-provider",
+          "setup": "node ../../scripts/install.mjs claude-code-provider unix 00b537901c6a5f3f31cd28f6eea8d1adee9e373e x86_64-unknown-linux-gnu:b2949474c60891dcee09c3ace3c82263b5da37b1c3e28d4bb82a0e7e34cbf7c1 aarch64-unknown-linux-gnu:80d34818aff48b25646942c1d25cf3689abec78b9e1e964effcdacbe8a86812e",
+          "command": "./dist/haas-claude-code-provider-00b537901c6a5f3f31cd28f6eea8d1adee9e373e",
+          "ports": [
+            {
+              "key": "http",
+              "containerPort": 3598,
+              "protocol": "http",
+              "public": true
+            }
+          ],
+          "healthcheck": {
+            "type": "http",
+            "port": 3598,
+            "path": "/health",
+            "timeoutSeconds": 5
+          }
+        }
+      }
+    }
+  ],
+  "data": {
+    "enabled": true,
+    "targets": [
+      {
+        "service": "api",
+        "runtime": "release",
+        "environment": "HOSTY_APP_DATA_DIR"
+      },
+      {
+        "service": "api",
+        "runtime": "dev",
+        "environment": "HOSTY_APP_DATA_DIR"
+      },
+      {
+        "service": "api",
+        "runtime": "release-unix",
+        "environment": "HOSTY_APP_DATA_DIR"
+      }
+    ]
+  },
+  "backup": {
+    "mode": "settings-only",
+    "files": [
+      "connections.json"
+    ]
+  },
+  "settings": [
+    {
+      "key": "HAAS_CLAUDE_BIN",
+      "type": "string",
+      "label": "Claude Code executable",
+      "description": "Absolute path to the Claude Code CLI, or claude to search PATH. Restart after changing this setting.",
+      "default": "claude"
+    }
+  ],
+  "endpoints": [
+    {
+      "key": "http",
+      "service": "api",
+      "port": "http",
+      "protocol": "http",
+      "public": true
+    }
+  ],
+  "ui": {
+    "entrypoint": {
+      "endpoint": "http",
+      "path": "/settings"
+    },
+    "settings": {
+      "endpoint": "http",
+      "path": "/settings"
+    }
+  },
+  "provides": [
+    "agent"
+  ],
+  "interfaces": {
+    "agent": [
+      {
+        "key": "default",
+        "endpoint": "http",
+        "path": "/api/agent/v2",
+        "version": 2,
+        "capabilities": [
+          "session.resume",
+          "subagents.native",
+          "mcp.core",
+          "mcp.apps",
+          "native-tools.none",
+          "skills.catalog",
+          "skills.exclusive-selection",
+          "model.change-on-resume",
+          "decisions.questions",
+          "connections.usage",
+          "workflow.consumer",
+          "workflow.subagents",
+          "workflow.profile-management"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    "logs"
+  ],
+  "catalogMetadata": {
+    "icon": "assets/icon.svg"
+  }
+}
