@@ -57,6 +57,15 @@ Starting with `haas.codex-provider` 0.2.0, shell commands and patches run throug
 
 Attach repositories to the workspace before sending a prompt to give Codex a stable working directory. Core grants worktree leases for each run. See [working directories and resume](apps/codex-provider/README.md#working-directories-and-resume) for worktrees acquired during a turn.
 
+### External clients through Core
+
+Harness 0.12.0 publishes the `agent-sessions` and `conversation-history` interfaces to Core. Use Core's MCP tools with the `haas.harness` installation and the `default` provider key. Harness validates each mediated request with Core and limits results to the authenticated administrator's own chats. It has no separate public MCP server.
+
+- List sessions, inspect a run or request cancellation. An accepted stop remains pending until the provider confirms it.
+- To start a new chat, enable MCP launch on a profile with an available connection. Use a fresh request ID for each new prompt and reuse the ID when retrying that prompt. Clients cannot select arbitrary connections or grant the run additional MCP tools or delegation.
+- Core grants a short-lived credential for the opening turn of one conversation. Harness keeps it in memory only. If it expires (currently after 120 seconds) or Harness restarts before admission, an unsent request fails safely. Observing a longer run or delivering a stop to an admitted run requires a valid owner session in Harness.
+- Read or search messages and fetch attachments by range. History includes tool names and outcomes, with arguments and results redacted, and run token counts when reported. Older records can use migration timestamps where original times were unavailable. Restart pagination if Core reports a stale cursor.
+
 ### Collaboration
 
 - Pin individual prompts and replies. The pin button in the header jumps to any saved message. Pins stay local to the chat and are never added to an agent's prompt.

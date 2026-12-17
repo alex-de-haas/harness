@@ -690,6 +690,21 @@ async fn dequeue(
     Extension(a): Extension<Actor>,
     Param((id, job)): Param<(String, String)>,
 ) -> Reply {
+    if sqlx::query(
+        "UPDATE jobs SET state='cancelled' WHERE chat=? AND id=? AND state='queued'
+       AND EXISTS (SELECT 1 FROM external_launches l WHERE l.job=jobs.id AND l.owner=?)",
+    )
+    .bind(&id)
+    .bind(&job)
+    .bind(&a.user)
+    .execute(&app.db)
+    .await?
+    .rows_affected()
+        == 1
+    {
+        app.wake.notify_one();
+        return ok();
+    }
     if sqlx::query("DELETE FROM jobs WHERE chat=? AND id=? AND state='queued' AND NOT EXISTS(SELECT 1 FROM live_inputs WHERE job=jobs.id) AND EXISTS(SELECT 1 FROM chats WHERE id=? AND owner=?)")
         .bind(&id).bind(job).bind(&id).bind(a.user).execute(&app.db).await?.rows_affected()==0{return Err(missing())}
     ok()

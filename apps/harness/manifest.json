@@ -3,7 +3,7 @@
   "id": "haas.harness",
   "name": "Harness",
   "description": "Chat with installed agent providers using an administrator account.",
-  "version": "0.11.4",
+  "version": "0.12.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -23,7 +23,7 @@
       "runtimes": {
         "docker": {
           "type": "docker",
-          "image": "ghcr.io/alex-de-haas/harness:0.11.4",
+          "image": "ghcr.io/alex-de-haas/harness:0.12.0",
           "environment": { "PORT": "8080", "HOSTY_RUNTIME_TYPE": "docker" },
           "ports": [
             { "key": "http", "containerPort": 8080, "protocol": "http", "public": true }
@@ -60,10 +60,18 @@
   "endpoints": [
     { "key": "http", "service": "harness", "port": "http", "protocol": "http", "public": true }
   ],
-  "provides": ["assistant", "agent-sessions"],
+  "provides": ["assistant", "agent-sessions", "conversation-history"],
   "interfaces": {
     "agent-sessions": [
-      { "key": "default", "endpoint": "http", "path": "/api/agent-sessions/v1", "version": 1, "capabilities": ["session.subagents"] }
+      { "key": "default", "endpoint": "http", "path": "/api/agent-sessions/v1", "version": 1, "capabilities": [
+        "session.read", "session.list", "session.profiles", "session.launch-options", "session.start",
+        "run.cancel", "run.events", "session.subagents"
+      ] }
+    ],
+    "conversation-history": [
+      { "key": "default", "endpoint": "http", "path": "/api/history/v1", "version": 1, "capabilities": [
+        "history.read", "history.search.text", "history.attachments", "history.tool-events", "history.usage"
+      ] }
     ],
     "assistant": [
       { "key": "default", "endpoint": "http", "path": "/api/assistant/v1", "version": 1, "capabilities": [] }

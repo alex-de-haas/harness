@@ -8,6 +8,7 @@ mod decisions;
 mod delegation;
 mod diagnostics;
 mod engine;
+mod external;
 mod inputs;
 mod invocation;
 mod links;
@@ -123,6 +124,7 @@ struct App {
     views: Arc<pulls::Views>,
     public: String,
     credentials: Arc<Mutex<HashMap<String, String>>>,
+    launches: external::Grants,
     feeds: Arc<recovery::Feeds>,
     wake: Arc<Notify>,
 }
@@ -167,6 +169,9 @@ async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
         include_str!("areas.sql"),
         include_str!("links.sql"),
         include_str!("delegation.sql"),
+        include_str!("external/launch/schema.sql"),
+        include_str!("external/history/schema.sql"),
+        include_str!("external/sessions/schema.sql"),
     ] {
         sqlx::raw_sql(sql).execute(&db).await?;
     }
@@ -184,6 +189,7 @@ fn router(app: App, dist: PathBuf) -> Router {
         .route("/api/auth/logout", post(auth::logout))
         .merge(assistant::routes())
         .merge(delegation::routes())
+        .merge(external::routes())
         .merge(api::routes(app.clone()))
         .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(SetResponseHeaderLayer::overriding(
@@ -243,6 +249,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         views: Default::default(),
         public,
         credentials: Default::default(),
+        launches: Default::default(),
         feeds: Default::default(),
         wake: Default::default(),
     };

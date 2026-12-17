@@ -12,6 +12,8 @@ mod area_tests;
 mod decision_tests;
 mod diagnostic_storage_tests;
 mod diagnostics_tests;
+mod external_boundary;
+mod external_tests;
 mod input_tests;
 mod link_tests;
 mod live_tests;
@@ -81,7 +83,7 @@ fn counted_core_routes(provider: String, checks: Arc<AtomicUsize>) -> Router {
         .route(
             "/api/internal/apps/haas.harness/providers/agent",
             get(async move |headers: HeaderMap, uri: Uri| {
-                assert_eq!(headers["x-hosty-user-token"], "owner");
+                assert!(matches!(headers["x-hosty-user-token"].to_str().unwrap(), "owner" | "hosty_provider.2.fixture"));
                 assert_eq!(uri.query(), Some("named=true"));
                 Json(json!({"providers":[descriptor]}))
             }),
@@ -89,10 +91,15 @@ fn counted_core_routes(provider: String, checks: Arc<AtomicUsize>) -> Router {
         .route(
             "/api/internal/apps/haas.harness/agent/authorize",
             post(async move |headers: HeaderMap, Json(body): Json<Value>| {
-                assert_eq!(headers["x-hosty-user-token"], "owner");
-                assert_eq!(body["provider"], provider_ref());
+                assert!(matches!(headers["x-hosty-user-token"].to_str().unwrap(), "owner" | "hosty_provider.2.fixture"));
+                if headers["x-hosty-user-token"]=="hosty_provider.2.fixture" && body["operation"]=="runs.start" {
+                    assert_eq!(body["runId"], body["sessionId"]);
+                    assert_eq!(body["conversation"]["sessionId"],body["runId"]);
+                    assert!(body["ceiling"]["mcp"].is_null());
+                    assert!(body["ceiling"]["workflow"].is_null());
+                }else{assert_eq!(body["provider"], provider_ref());}
                 Json(
-                    json!({"provider":provider_ref(),"baseUrl":provider,"token":"operation",
+                    json!({"provider":provider_ref(),"baseUrl":provider,"token":"operation","admissionRef":"opening",
                         "expiresAt":"2099-01-01T00:00:00Z"}),
                 )
             }),
@@ -369,6 +376,7 @@ impl Fixture {
             db: database(&dir.path().join("test.sqlite3")).await.unwrap(),
             public,
             credentials: Default::default(),
+            launches: Default::default(),
             feeds: Default::default(),
             wake: Default::default(),
         };
