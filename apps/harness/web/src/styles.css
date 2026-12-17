@@ -47,14 +47,10 @@
   * { border-color: var(--color-line); scrollbar-width: thin; scrollbar-color: var(--color-line) transparent; }
   html, body, #root { height: 100%; overflow: hidden; }
   body { @apply bg-paper text-sm leading-[1.5] text-ink antialiased; }
-  button, summary, select { cursor: pointer; }
+  button, summary { cursor: pointer; }
   :focus-visible { @apply outline-2 outline-offset-1 outline-active; }
   svg { @apply size-4 shrink-0; stroke-width: 1.75; }
   strong, b { @apply font-semibold; }
-  input:not([type=checkbox],[type=radio]), select, .fields textarea {
-    @apply block w-full min-w-0 rounded-lg border bg-paper px-3 py-2 text-sm font-normal text-ink;
-  }
-  input[type=checkbox], input[type=radio] { @apply size-4 shrink-0 accent-active; }
   ::placeholder { color: var(--color-muted); }
 }
 

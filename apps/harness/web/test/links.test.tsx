@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { chooseOption } from './controls'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MessageActions } from '../src/Links'
@@ -30,7 +31,7 @@ it('preserves the reviewed source, manual target and request id when a consultat
   }
   const { rerender } = render(<MessageActions {...props} chat={chat} />)
   fireEvent.click(screen.getByTitle('Консультация'))
-  fireEvent.change(screen.getByLabelText('Провайдер'), { target: { value: 'Other' } })
+  await chooseOption('Провайдер', 'Other')
   fireEvent.change(screen.getByLabelText('Ваш вопрос'), { target: { value: 'Риски?' } })
   const submit = screen.getByRole('button', { name: 'Спросить в новом чате' }) as HTMLButtonElement
   fireEvent.click(submit)

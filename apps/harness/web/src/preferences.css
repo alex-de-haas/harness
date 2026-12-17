@@ -39,20 +39,17 @@
 .pref-heading > h2 { flex: 1 1 110px; }
 .pref-card .fields { gap: 21px; }
 .pref-card label { line-height: 21px; }
-.pref-card :is(input:not([type="checkbox"]), select, textarea) {
+.pref-card :is([data-slot=input], [data-slot=select-trigger], [data-slot=textarea]) {
   background-color: var(--color-panel);
-  border-color: color-mix(in srgb, var(--color-line) 75%, var(--color-muted));
   line-height: 21px;
 }
-.pref-card :is(input:not([type="checkbox"]), select, textarea):focus-visible {
-  outline: 1px solid var(--color-active);
-  outline-offset: 0;
-}
-.pref-card select { text-overflow: ellipsis; }
 .pref-target { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
 .pref-target > p, .pref-target > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
-.mcp-editor select { background-color: var(--color-paper); }
+.pref-card:has(.prompt-settings) { height: fit-content; }
+.prompt-summary { display: flex; align-items: center; flex: 1; min-width: 0; gap: 12px; }
+
+.mcp-editor [data-slot=select-trigger] { background-color: var(--color-paper); }
 .mcp-status { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; font-variant-numeric: tabular-nums; }
 .mcp-status button {
   display: flex;
@@ -78,7 +75,7 @@
   border-radius: 6px;
   font-weight: 500;
 }
-.mcp-editor :is(button, input, select) { scroll-margin-top: 96px; }
+.mcp-editor :is(button, input) { scroll-margin-top: 96px; }
 .mcp-tally { margin-left: auto; display: grid; grid-template-columns: repeat(4,44px); gap: 10px; font: 400 13px/19px var(--font-sans); font-variant-numeric: tabular-nums; }
 .mcp-tally > span { display: flex; align-items: center; gap: 5px; }
 .mcp-tally svg, .mcp-status svg { width: 15px; height: 15px; }
@@ -86,7 +83,7 @@
 .mcp-section .mcp-folder { min-height: 37px; font-weight: 400; color: var(--color-nav); }
 .mcp-section .mcp-app { display: none; }
 .mcp-tool { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 5px 6px 5px 32px; font-size: 12px; }
-.mcp-tool select { width: 201px; padding: 4px 10px; font-size: 13px; min-height: 32px; }
+.mcp-tool [data-slot=select-trigger] { width: 201px; height: 32px; padding-inline: 10px; font-size: 13px; }
 
 @container preferences (max-width: 940px) {
   .pref-grid { padding: 22px; grid-template-columns: 180px minmax(0,1fr); gap: 18px; }
@@ -119,8 +116,10 @@
   .mcp-tool { padding: 7px 3px 7px 23px; }
 }
 @container pref-card (max-width: 455px) {
+  .prompt-summary { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .prompt-summary > span { max-width: 100%; }
   .pref-target, .mcp-tool { grid-template-columns: minmax(0, 1fr); }
-  .mcp-tool select { width: 100%; min-height: 36px; }
+  .mcp-tool [data-slot=select-trigger] { width: 100%; height: 36px; }
   .mcp-tool + .mcp-tool { border-top: 1px solid var(--color-line); }
   .mcp-status button { font-size: 12px; min-height: 35px; gap: 4px; }
   .mcp-folder { font-size: 13px; flex-wrap: wrap; }

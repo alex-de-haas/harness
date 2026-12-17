@@ -6,6 +6,7 @@ import { useAction, useData } from './data'
 import { asSelection, initialTarget, settingsOf } from './model'
 import type { Catalog, Profile, ProfileData, Settings } from './model'
 import { TargetFields } from './Selection'
+import { Checkbox, Input, Textarea } from './controls'
 import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { InputSettings } from './InputSettings'
 import { SkillLibrary, SkillPicker } from './Skills'
@@ -42,7 +43,7 @@ function Global({ runs, running }: { runs: boolean; running?: number }) {
     </div>
     {runs ? <>
       <label>Одновременные запуски
-        <input type="number" min={1} max={64} required value={limit ?? data.maxRuns}
+        <Input type="number" min={1} max={64} required value={limit ?? data.maxRuns}
           onChange={event => setLimit(event.target.value)} />
       </label>
       {running != null && <div className="flex items-center justify-between gap-2 text-[13px] text-muted">
@@ -57,7 +58,7 @@ function Global({ runs, running }: { runs: boolean; running?: number }) {
     </> : <>
       <p className="text-muted">Эти инструкции действуют во всех чатах. При запуске агента к ним добавляются инструкции выбранного профиля.</p>
       <label>Общие инструкции для агентов
-        <textarea rows={12} value={instructions ?? data.instructions} placeholder="Применяются ко всем профилям и чатам"
+        <Textarea rows={12} value={instructions ?? data.instructions} placeholder="Применяются ко всем профилям и чатам"
           onChange={event => setInstructions(event.target.value)} />
       </label>
     </>}
@@ -95,16 +96,16 @@ function EditProfile({ catalog, profile, done }: {
         <Check />Сохранить
       </Button>
     </div>
-    <label>Название профиля<input required value={name} placeholder="Например, Ревьюер" onChange={e => rename(e.target.value)} /></label>
+    <label>Название профиля<Input required value={name} placeholder="Например, Ревьюер" onChange={e => rename(e.target.value)} /></label>
     <label className="flex-row! items-start gap-2.5! font-normal!">
-      <input type="checkbox" className="mt-1" checked={mcpLaunch} onChange={e => allow(e.target.checked)}
+      <Checkbox className="mt-1" checked={mcpLaunch} onCheckedChange={checked => allow(checked === true)}
         aria-label="Разрешить агентам запускать этот профиль через MCP" />
       <span>Разрешить агентам запускать этот профиль через MCP
         <small>{mcpLaunch ? 'Доступен для делегирования и внешнего ассистента.' : 'Только ручной выбор.'}</small>
       </span>
     </label>
     <div className="pref-target"><TargetFields catalog={catalog} value={target} change={change} /></div>
-    <label>Инструкции профиля<textarea rows={5} value={instructions} onChange={e => setInstructions(e.target.value)} /></label>
+    <label>Инструкции профиля<Textarea rows={5} value={instructions} onChange={e => setInstructions(e.target.value)} /></label>
     <SkillPicker ids={skillIds} change={selectSkills} />
     {profile && JSON.stringify(profile.skillIds ?? []) !== JSON.stringify(skillIds) &&
       <small>После смены навыков следующий запуск откроет новую сессию у провайдера с последним обменом сообщениями. История чата сохранится.</small>}

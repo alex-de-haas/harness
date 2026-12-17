@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { chooseOption } from './controls'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { McpCatalog, McpBadge, type Target, type Tool } from '../src/McpCatalog'
@@ -45,8 +46,8 @@ it('counts live grants while staging only actual changes, including explicit dis
   expect(screen.queryByLabelText('По умолчанию')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Отключено 2' }))
   expect(screen.getByText('Новый')).toBeTruthy()
-  fireEvent.change(screen.getByLabelText('Доступ для найденных инструментов'), { target: { value: 'disabled' } })
-  fireEvent.change(screen.getByLabelText('Доступ · delete'), { target: { value: 'ask' } })
+  await chooseOption('Доступ для найденных инструментов', 'Отключить')
+  await chooseOption('Доступ · delete', 'Спрашивать')
   fireEvent.click(screen.getByText('Сохранить · 2'))
   const link = await screen.findByText('Открыть Core')
   expect(link.getAttribute('href')).toEqual(review.approvalUrl)
@@ -55,7 +56,7 @@ it('counts live grants while staging only actual changes, including explicit dis
     { targetId: 'notes', key: 'main', name: 'delete', digest: 'dd', mode: 'ask' },
   ] } }])
   expect(screen.getByText('Включено 2 из 4')).toBeTruthy()
-  expect((screen.getByLabelText('Доступ · delete') as HTMLSelectElement).disabled).toBe(true)
+  expect((screen.getByLabelText('Доступ · delete') as HTMLButtonElement).disabled).toBe(true)
 })
 
 it.each(['succeeded', 'denied', 'failed'])('refetches Core state after approval result %s', async status => {
@@ -63,7 +64,7 @@ it.each(['succeeded', 'denied', 'failed'])('refetches Core state after approval 
   mock(data)
   mount()
   fireEvent.click(await screen.findByRole('button', { name: 'Новые 1' }))
-  fireEvent.change(screen.getByLabelText('Доступ · add'), { target: { value: 'run' } })
+  await chooseOption('Доступ · add', 'Разрешить')
   fireEvent.click(screen.getByText('Сохранить · 1'))
   await screen.findByText('Открыть Core')
   if (status === 'succeeded') data.mcp = { ...mcp, targets: [{ ...notes,
@@ -86,7 +87,7 @@ it('searches descriptions and blocks a draft if a definition changes before subm
   mount()
   fireEvent.change(await screen.findByLabelText('Поиск инструментов'), { target: { value: 'документ' } })
   expect(screen.queryByText('edit')).toBeNull()
-  fireEvent.change(screen.getByLabelText('Доступ · read'), { target: { value: 'ask' } })
+  await chooseOption('Доступ · read', 'Спрашивать')
   data.mcp = { ...mcp, targets: [{ ...notes, tools: notes.tools.map(t => ({ ...t, definition: t.definition + '2' })) }] }
   fireEvent.click(screen.getByLabelText('Обновить каталог'))
   expect(await screen.findByText(/Каталог изменился/)).toBeTruthy()
@@ -101,9 +102,9 @@ it.each(['Достигнут лимит в 16 источников на запу
     expect(screen.queryByText('Нет данных')).toBeNull()
     expect(screen.getByText('Включено 2 из 4')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Разрешено 1' }))
-    fireEvent.change(screen.getByLabelText('Доступ · read'), { target: { value: 'disabled' } })
+    await chooseOption('Доступ · read', 'Отключить')
     fireEvent.click(screen.getByRole('button', { name: 'Новые 1' }))
-    fireEvent.change(screen.getByLabelText('Доступ для найденных инструментов'), { target: { value: 'disabled' } })
+    await chooseOption('Доступ для найденных инструментов', 'Отключить')
     fireEvent.click(screen.getByText('Сохранить · 2'))
     await screen.findByText('Открыть Core')
     expect(calls[0].body).toMatchObject({ changes: [
@@ -121,7 +122,7 @@ it('keeps unavailable MCP sources out of bulk changes and saves only delegation 
   expect(await screen.findByText('Включено 2 из 4')).toBeTruthy()
   expect(screen.getByText('Нет данных')).toBeTruthy()
   fireEvent.click(screen.getByText('Разрешить делегирование'))
-  fireEvent.change(screen.getByLabelText('Доступ · subagent_spawn'), { target: { value: 'run' } })
+  await chooseOption('Доступ · subagent_spawn', 'Разрешить')
   fireEvent.click(screen.getByText('Сохранить в Harness'))
   await waitFor(() => expect(calls).toEqual([{ method: 'PUT', path: 'mcp', body: { revision: 'r1', policy: {
     default: 'ask', targets: { 'harness:delegation': { enabled: true, identity: 'local',
@@ -141,11 +142,11 @@ it('preserves local restrictions and requires a fresh choice after reinstall', a
     } },
   } } } })
   mount()
-  const enable = await screen.findByLabelText('Разрешить делегирование') as HTMLInputElement
-  expect(enable.checked).toBe(false)
+  const enable = await screen.findByRole('checkbox', { name: 'Разрешить делегирование' })
+  expect(enable.getAttribute('aria-checked')).toBe('false')
   fireEvent.click(enable)
-  expect((screen.getByLabelText('Доступ · subagent_spawn') as HTMLSelectElement).value).toBe('disabled')
-  expect((screen.getByLabelText('Доступ · subagent_status') as HTMLSelectElement).value).toBe('ask')
+  expect(screen.getByLabelText('Доступ · subagent_spawn').textContent).toBe('Отключить')
+  expect(screen.getByLabelText('Доступ · subagent_status').textContent).toBe('Спрашивать')
 })
 
 const skills = ['review', 'performance'].map(name => ({ name, id: name, description: 'Check ' + name, path: name, sourceKind: 'git' }))

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ChevronDown, Settings2 } from 'lucide-react'
 import { asSelection, manual, settingsOf } from './model'
 import type { Catalog, ContextMode, Selection } from './model'
+import { Select } from './controls'
 import { Button, Modal, ProviderIcon } from './ui'
 
 type Props = {
@@ -17,32 +18,28 @@ export function TargetFields({ catalog, value, change }: Props) {
   const fromProvider = connections.filter(c => c.provider === connection?.provider)
   return <>
     <label>Провайдер
-      <select value={connection?.provider ?? ''} onChange={event => {
-        const rows = connections.filter(c => c.provider === event.target.value)
-        change(manual(rows.find(c => c.ready !== false && c.models.length) ?? rows[0]))
-      }}>
-        {!connection && <option disabled value="">Выберите провайдера</option>}
-        {providers.map(name => <option key={name}>{name}</option>)}
-      </select>
+      <Select value={connection?.provider ?? ''} placeholder="Выберите провайдера"
+        options={providers.map(name => ({ value: name, label: name }))}
+        onValueChange={provider => {
+          const rows = connections.filter(c => c.provider === provider)
+          change(manual(rows.find(c => c.ready !== false && c.models.length) ?? rows[0]))
+        }} />
     </label>
     <label>Подключение
-      <select disabled={!connection} value={value.connectionId}
-        onChange={event => change(manual(connections.find(c => c.id === event.target.value)))}>
-        {fromProvider.map(c => <option key={c.id} value={c.id}>{c.name}{c.ready === false && ' · Недоступно'}</option>)}
-      </select>
+      <Select disabled={!connection} value={value.connectionId} placeholder="Выберите подключение"
+        onValueChange={id => change(manual(connections.find(c => c.id === id)))}
+        options={fromProvider.map(c => ({ value: c.id, label: c.name + (c.ready === false ? ' · Недоступно' : '') }))} />
     </label>
     {connection?.ready === false && <p className="text-danger">{connection.reason || 'Подключение недоступно.'}</p>}
     <label>Модель
-      <select disabled={!connection?.models.length} value={value.model}
-        onChange={event => change(manual(connection, connection?.models.find(m => m.id === event.target.value)))}>
-        {!model && <option value="" disabled>Выберите модель</option>}
-        {connection?.models.map(m => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
-      </select>
+      <Select value={value.model} placeholder="Выберите модель"
+        onValueChange={id => change(manual(connection, connection?.models.find(m => m.id === id)))}
+        options={connection?.models.map(m => ({ value: m.id, label: m.name || m.id })) ?? []} />
     </label>
     {!!model?.efforts.length && <label>Уровень рассуждения
-      <select value={value.effort ?? ''} onChange={event => change({ ...value, effort: event.target.value, profileId: null })}>
-        {model.efforts.map(e => <option key={e} value={e}>{localized(e)}</option>)}
-      </select>
+      <Select value={value.effort ?? ''} placeholder="Выберите уровень"
+        onValueChange={effort => change({ ...value, effort, profileId: null })}
+        options={model.efforts.map(e => ({ value: e, label: localized(e) }))} />
     </label>}
   </>
 }
@@ -52,6 +49,15 @@ const efforts = new Map([
 ])
 
 function localized(value: string) { return efforts.get(value) ?? value }
+
+export function ProfileSelect({ catalog, value, change, disabled }: {
+  catalog: Catalog; value: string | null; change: (id: string | null) => void; disabled?: boolean
+}) {
+  return <label>Профиль
+    <Select value={value ?? ''} disabled={disabled} onValueChange={id => change(id || null)}
+      options={[{ value: '', label: 'Без профиля' }, ...catalog.profiles.map(p => ({ value: p.id, label: p.name }))]} />
+  </label>
+}
 
 export function Picker({ catalog, value, change, openSettings, disabled, existing, waiting }: Props & {
   openSettings: () => void; disabled: boolean; existing: boolean; waiting: boolean
@@ -89,12 +95,7 @@ export function Picker({ catalog, value, change, openSettings, disabled, existin
           {existing && <p className="text-muted">{waiting
             ? 'Смена исполнителя произойдёт, когда очередь дойдёт до следующего сообщения.'
             : 'У нового исполнителя начнётся отдельная сессия. История чата сохранится.'}</p>}
-          <label>Профиль
-            <select value={profileId ?? ''} onChange={event => choose(event.target.value || null)}>
-              <option value="">Без профиля</option>
-              {catalog.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
+          <ProfileSelect catalog={catalog} value={profileId} change={choose} />
         </> : profile && <p className="text-muted">После применения ручных настроек профиль отключится.</p>}
         {chosen ? <div className="flex items-center gap-2 rounded-lg border bg-panel p-3">
           <ProviderIcon appId={preview.connection?.appId} className="size-7" />
@@ -118,10 +119,11 @@ export function Picker({ catalog, value, change, openSettings, disabled, existin
 export function Transfer({ mode, change, fresh }: { mode: ContextMode; change: (mode: ContextMode) => void; fresh?: boolean }) {
   return <label className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-1 text-xs font-medium">
     {fresh ? 'Новый контекст' : 'Новый исполнитель'}
-    <select className="w-auto max-w-full py-1 text-xs" value={mode} onChange={e => change(e.target.value as ContextMode)}>
-      <option value="none">Без контекста</option>
-      <option value="last">Последний ответ</option>
-      <option value="all">Вся история</option>
-    </select>
+    <Select className="h-8 w-auto max-w-full px-2.5 text-xs" value={mode} onValueChange={change}
+      options={[
+        { value: 'none', label: 'Без контекста' },
+        { value: 'last', label: 'Последний ответ' },
+        { value: 'all', label: 'Вся история' },
+      ]} />
   </label>
 }

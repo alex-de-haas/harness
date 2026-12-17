@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react
 import { toast } from 'sonner'
 import { api } from './api'
 import { useAction, useData } from './data'
+import { Checkbox, Input, Select } from './controls'
 import { Button, IconButton, Loading, Retry, cn } from './ui'
 
 type Entry = { name: string; description: string; path: string }
@@ -30,7 +31,7 @@ function Check({ entry, value, checked, onChange }: {
   entry: Entry; value: string; checked: boolean; onChange: () => void
 }) {
   return <label className="flex cursor-pointer flex-row! items-start gap-2.5! rounded-md p-2 hover:bg-soft">
-    <input type="checkbox" className="mt-1" checked={checked} value={value} onChange={onChange} />
+    <Checkbox className="mt-1" checked={checked} value={value} onCheckedChange={onChange} />
     <span className="min-w-0 wrap-anywhere"><strong className="font-medium">{entry.name}</strong>
       <span className="block text-[13px] font-normal text-muted">{entry.description}</span>
     </span>
@@ -53,7 +54,7 @@ export function SkillPicker({ ids, change }: { ids: string[]; change: (ids: stri
       {error && <Retry error={error} refresh={refresh} />}
       {!data && !error && <Loading />}
       {data && <>
-        <input type="search" value={query} aria-label="Найти навык" placeholder="Найти навык" onChange={e => search(e.target.value)}
+        <Input type="search" value={query} aria-label="Найти навык" placeholder="Найти навык" onChange={e => search(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} />
         <div className="max-h-51 overflow-auto rounded-lg border bg-panel p-1">
           {ids.filter(id => !data.skills.some(s => s.id === id)).map(id => <Check key={id}
@@ -97,18 +98,20 @@ function Install({ back, done }: { back: () => void; done: () => void }) {
           checked={paths.includes(entry.path)} onChange={() => choose(toggle(paths, entry.path))} />)}
       </div>
     </> : <>
-      <label>Репозиторий<input required value={source.repository} disabled={busy} placeholder="https://github.com/owner/repository"
+      <label>Репозиторий<Input required value={source.repository} disabled={busy} placeholder="https://github.com/owner/repository"
         onChange={e => setSource({ ...source, repository: e.target.value })} /></label>
       <div className="pref-target">
-        <label>Ветка или тег<input value={source.ref} placeholder="HEAD" disabled={busy} onChange={e => setSource({ ...source, ref: e.target.value })} /></label>
-        <label>Папка<input value={source.path} placeholder="Корень репозитория" disabled={busy} onChange={e => setSource({ ...source, path: e.target.value })} /></label>
+        <label>Ветка или тег<Input value={source.ref} placeholder="HEAD" disabled={busy} onChange={e => setSource({ ...source, ref: e.target.value })} /></label>
+        <label>Папка<Input value={source.path} placeholder="Корень репозитория" disabled={busy} onChange={e => setSource({ ...source, path: e.target.value })} /></label>
       </div>
       {sources.error && <p className="text-xs text-caution">Список подключений недоступен. Можно указать публичный репозиторий.</p>}
       {!!sources.data?.connections.length && <label>Подключение
-        <select value={source.connectionId ?? ''} disabled={busy} onChange={e => setSource({ ...source, connectionId: e.target.value || undefined })}>
-          <option value="">Публичный репозиторий</option>
-          {sources.data.connections.map(c => <option key={c.id} value={c.id}>{c.label} · {c.provider}</option>)}
-        </select>
+        <Select value={source.connectionId ?? ''} disabled={busy}
+          onValueChange={id => setSource({ ...source, connectionId: id || undefined })}
+          options={[
+            { value: '', label: 'Публичный репозиторий' },
+            ...sources.data.connections.map(c => ({ value: c.id, label: c.label + ' · ' + c.provider })),
+          ]} />
       </label>}
     </>}
     <div className="flex flex-wrap justify-end gap-2">
@@ -170,7 +173,7 @@ export function SkillLibrary() {
         </div>
         <p className="text-muted">Общая библиотека Core. Выберите нужные навыки в каждом профиле.</p>
         <div className="flex flex-wrap items-center gap-2">
-          <input type="search" className="flex-1 basis-48" aria-label="Поиск навыков" value={query}
+          <Input type="search" className="flex-1 basis-48" aria-label="Поиск навыков" value={query}
             placeholder="Название или источник" onChange={e => search(e.target.value)} />
           {gitIds.length > 0 && <Button size="sm" variant="outline" disabled={busy} onClick={() => run(async () => {
             const result = await api<{ skills: Update[] }>('skills/check-updates', 'POST', { skillIds: gitIds }, AbortSignal.timeout(90_000))
