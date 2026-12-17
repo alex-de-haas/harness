@@ -103,7 +103,16 @@ case "$thread" in
     case "$answer" in *'turn/steer'*'Yes'*) ;; *) exit 31;; esac
     echo '{"id":6,"result":{"turnId":"active"}}'
     ;;
- *'thread/resume'*'private-thread'*) ;;
+ *'thread/resume'*'private-thread'*)
+    case "$turn" in *'withdraw-and-steer'*)
+      echo '{"id":42,"method":"item/tool/call","params":{"threadId":"private-thread","turnId":"active","tool":"subagent_spawn","arguments":{},"callId":"revoked"}}'
+      echo '{"method":"serverRequest/resolved","params":{"requestId":42,"threadId":"private-thread"}}'
+      echo '{"method":"item/completed","params":{"threadId":"private-thread","turnId":"active","item":{"id":"ask","delivery":"async","type":"agentMessage","questions":[{"title":"Choose","options":["Yes","No"]}]}}}'
+      read -r answer
+      case "$answer" in *'turn/steer'*'Yes'*) ;; *) exit 34;; esac
+      # Finish without acknowledging the steer.
+    ;; esac
+    ;;
  *) exit 32;;
 esac
 echo '{"method":"item/agentMessage/delta","params":{"threadId":"private-thread","turnId":"active","itemId":"out","delta":"Hi"}}'
@@ -128,7 +137,7 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
             )
             .route(
                 "/api/internal/apps/haas.codex-provider/agent/admit",
-                post(async || Json(json!({}))),
+                post(async || Json(json!({"ceiling":{"workflow":{"tools":["subagent_spawn"]}}}))),
             )
             .route(
                 "/api/internal/apps/haas.codex-provider/secrets/{key}",
@@ -206,6 +215,26 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         agent.start_run(&sid, &second, &resume).await.unwrap();
         let end = wait(&agent, &second, |s| s["phase"] == "terminal").await;
         assert_eq!(end["state"], "succeeded");
+        let third = id();
+        resume["expectedSessionRevision"] = agent.session(&sid).await.unwrap()["revision"].clone();
+        resume["input"]["text"] = json!("withdraw-and-steer");
+        agent.start_run(&sid, &third, &resume).await.unwrap();
+        let ask = wait(&agent, &third, |s| {
+            array(&s["pending"]).iter().any(|q| q["kind"] == "question")
+        })
+        .await;
+        assert_eq!(array(&ask["pending"]).len(), 1);
+        assert_eq!(ask["liveInput"], true);
+        let mut reply = json!({"expectedGeneration":ask["generation"],"expectedRevision":ask["revision"],"requestId":id(),
+            "decisionId":ask["pending"][0]["id"],"decisionRevision":ask["pending"][0]["revision"],"response":decision["response"]});
+        let receipt = agent.respond(&third, &reply).await.unwrap();
+        assert_eq!(receipt["state"], "unknown");
+        let finished = wait(&agent, &third, |s| s["phase"] == "terminal").await;
+        assert_eq!(finished["pending"], json!([]));
+        assert_eq!(agent.respond(&third, &reply).await.unwrap(), receipt);
+        reply["requestId"] = json!(id());
+        reply["expectedRevision"] = finished["revision"].clone();
+        assert!(agent.respond(&third, &reply).await.is_err());
         let cancelled = id();
         let cancel = json!({"requestId":id(),"fenceIfNotAdmitted":{"sessionId":sid,"startDigest":digest(resume.to_string())}});
         let stopped = agent.cancel(&cancelled, &cancel).await.unwrap();

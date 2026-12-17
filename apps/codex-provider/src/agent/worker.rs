@@ -147,10 +147,9 @@ impl Driver<'_> {
         }
         d["source"] = journal::root();
         let key = string(&d["id"])?.to_owned();
+        self.requests.insert(key.clone(), data["id"].clone());
         if method == "item/tool/call" {
             self.workflow.insert(key, data);
-        } else {
-            self.requests.insert(key, data["id"].clone());
         }
         s["pending"].as_array_mut().ok_or(INVALID)?.push(d.clone());
         controls::state(s);
@@ -215,6 +214,7 @@ impl Driver<'_> {
                     .map(|(key, _)| key.clone())
                 {
                     self.requests.remove(&key);
+                    self.workflow.remove(&key);
                     if let Some(pending) = s["pending"].as_array_mut()
                         && pending.iter().any(|d| d["id"] == key)
                     {
@@ -315,6 +315,7 @@ impl Driver<'_> {
                 Some(ack)=acks.join_next()=>{
                     let (key,status):(String,&str)=ack.map_err(|_|CONFLICT)?;
                     let input=self.inflight.remove(&key).ok_or(CONFLICT)?;
+                    if status!="rejected" && input.op=="runs.respond" {self.requests.remove(&key);}
                     controls::settle(self.app,s,input,status).await?;
                 },
                 Some(input)=rx.recv(),if ended.is_none()=>{
@@ -329,6 +330,7 @@ impl Driver<'_> {
                     }else if stopping||self.inflight.contains_key(&key)||input.op=="runs.respond"&&!array(&s["pending"]).iter().any(|d|d["id"]==key){
                         controls::settle(self.app,s,input,"rejected").await?;
                     }else if let Some(request)=self.workflow.remove(&key){
+                        self.requests.remove(&key);
                         self.tool(s,request,input.body["response"]["decision"]=="allow").await?;
                         controls::settle(self.app,s,input,"applied").await?;
                     }else{

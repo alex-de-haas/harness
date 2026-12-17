@@ -96,7 +96,7 @@ pub(super) async fn drive(
 ) -> Result<&'static str> {
     let mut project = project::Projection::default();
     let mut steers = HashMap::<u64, Pending>::new();
-    let mut requests = HashMap::<String, Request>::new();
+    let mut requests = HashMap::<String, (Request, Value)>::new();
     let mut child_turns = HashMap::<String, String>::new();
     let mut interrupt = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -135,7 +135,7 @@ pub(super) async fn drive(
                         }
                         Some(Command::Respond { id, result, reply }) => {
                             let key = id.to_string();
-                            if requests.get(&key).is_some_and(|request| request.accepts(&result)) {
+                            if requests.get(&key).is_some_and(|(request, _)| request.accepts(&result)) {
                                 requests.remove(&key);
                                 rpc.write(json!({"id":id,"result":result})).await?;
                                 let _ = reply.send(Ok(()));
@@ -184,7 +184,7 @@ pub(super) async fn drive(
                 && (current || child_tool)
                 && let Some(request) = Request::parse(method, params, tools)
             {
-                requests.insert(key, request);
+                requests.insert(key, (request, params["threadId"].clone()));
                 publish(
                     events,
                     json!({"type":"request","data":{"id":id,"method":method,"params":params}}),
@@ -198,20 +198,22 @@ pub(super) async fn drive(
             }
             continue;
         }
-        if params["threadId"] != thread {
-            continue;
-        }
         // A notification after our own response is only an acknowledgement.
         // An outstanding request was withdrawn by Codex and must disappear
         // from the user's pending list without inventing an answer.
         if method == "serverRequest/resolved"
-            && requests.remove(&params["requestId"].to_string()).is_some()
+            && let Some((_, owner)) = requests.get(&params["requestId"].to_string())
+            && *owner == params["threadId"]
         {
+            requests.remove(&params["requestId"].to_string());
             publish(
                 events,
                 json!({"type":"request.resolved","data":{"id":params["requestId"]}}),
             )
             .await?;
+        }
+        if params["threadId"] != thread {
+            continue;
         }
         if method == "turn/completed" && params["turn"]["id"] == turn {
             break match params["turn"]["status"].as_str() {

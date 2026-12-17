@@ -282,7 +282,9 @@ pub fn command(
 }
 pub async fn settle(app: &App, s: &mut Value, mut input: Input, status: &str) -> Result<()> {
     let mut tx = app.db.begin().await?;
-    if status == "applied" && input.op == "runs.respond" {
+    // Unknown delivery consumes this decision too. Keep the uncertain
+    // receipt, but never offer the same answer again on the next turn.
+    if matches!(status, "applied" | "unknown") && input.op == "runs.respond" {
         remove(s, &input.body);
         state(s);
         journal::record(
