@@ -109,7 +109,7 @@ echo '{"id":4,"result":{"data":[{"model":"c","isDefault":true,"supportedReasonin
     }
 
     #[tokio::test]
-    async fn only_current_child_turn_reaches_workspace_permission_checks() {
+    async fn only_current_child_turn_reaches_workspace_and_command_approvals() {
         let (_dir, config) = fake(
             r#"
 expect '"method":"thread/start"'
@@ -125,7 +125,15 @@ expect '"permissions":{}'
 echo '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"stale"}}}'
 echo '{"id":23,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"active","permissions":{"fileSystem":{"write":["/tree"]}}}}'
 expect '"write":["/tree"]'
+echo '{"id":25,"method":"item/commandExecution/requestApproval","params":{"threadId":"child","turnId":"active","command":"git status","availableDecisions":["accept","decline"]}}'
+expect '"decision":"accept"'
+echo '{"id":26,"method":"item/fileChange/requestApproval","params":{"threadId":"child","turnId":"active","grantRoot":"/other"}}'
+expect '"decision":"decline"'
 echo '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"active"}}}'
+echo '{"id":27,"method":"item/commandExecution/requestApproval","params":{"threadId":"child","turnId":"active","availableDecisions":["accept","decline"]}}'
+expect '"decision":"decline"'
+echo '{"id":28,"method":"item/fileChange/requestApproval","params":{"threadId":"child","turnId":"active"}}'
+expect '"error"'
 echo '{"id":24,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"active"}}'
 expect '"permissions":{}'
 echo '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}'
@@ -140,12 +148,26 @@ echo '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"tur
                 let id = event["data"]["id"].clone();
                 routed.push(id.clone());
                 let (reply, result) = oneshot::channel();
-                tx.send(Command::Respond{id,result:json!({"permissions":{"fileSystem":{"write":["/tree"]}},"scope":"turn"}),reply}).await.unwrap();
+                let response = match event["data"]["method"].as_str().unwrap() {
+                    "item/permissions/requestApproval" => {
+                        json!({"permissions":{"fileSystem":{"write":["/tree"]}},"scope":"turn"})
+                    }
+                    "item/commandExecution/requestApproval" => json!({"decision":"accept"}),
+                    "item/fileChange/requestApproval" => json!({"decision":"decline"}),
+                    _ => panic!("Unexpected child request"),
+                };
+                tx.send(Command::Respond {
+                    id,
+                    result: response,
+                    reply,
+                })
+                .await
+                .unwrap();
                 result.await.unwrap().unwrap();
             }
         }
         task.await.unwrap().unwrap();
-        assert_eq!(routed, vec![json!(23)]);
+        assert_eq!(routed, vec![json!(23), json!(25), json!(26)]);
     }
 
     #[tokio::test]

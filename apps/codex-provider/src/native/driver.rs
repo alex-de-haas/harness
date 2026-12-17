@@ -192,11 +192,14 @@ pub(super) async fn drive(
                 child_turns.remove(id);
             }
         }
-        // A child may acquire its own worktree. Only the exact running
-        // child turn may use the same lease checks as the root.
+        // A tracked child uses the same tool and approval paths as the root.
+        // User questions remain the root agent's responsibility.
         let child_tool = matches!(
             method,
-            "item/tool/call" | "item/permissions/requestApproval"
+            "item/tool/call"
+                | "item/permissions/requestApproval"
+                | "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
         ) && child
             .and_then(|id| child_turns.get(id))
             .is_some_and(|id| params["turnId"] == *id);
