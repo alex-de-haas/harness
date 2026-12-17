@@ -261,7 +261,7 @@ test('diagnostic dictation replaces the selection and waits for review before op
 })
 
 // Control permission, track state and worklet delivery independently, without a real device.
-async function delayedMicrophone(page) {
+async function delayedMicrophone(page, scope = page) {
   await page.evaluate(() => {
     const track = { readyState: 'live', enabled: true, muted: false, stop() { this.readyState = 'ended' } }
     const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
@@ -286,9 +286,45 @@ async function delayedMicrophone(page) {
       disconnect() {}
     }
   })
-  await button(page, 'Диктовка').click()
+  await button(scope, 'Диктовка').click()
   await page.waitForFunction(() => window.mic.grant && window.mic.resumed && window.mic.loaded)
 }
+
+test('custom answer dictation targets one field and waits for explicit submission', async ({ page }) => {
+  const { data, recordings } = await fixture(page)
+  data['chats/c1'].pending = [{
+    id: 'd', runId: 'r', generation: '1', revision: '1', kind: 'question',
+    questions: [
+      { id: 'a', text: 'Plan', allowText: true, options: [{ id: 'x', label: 'Default' }] },
+      { id: 'b', text: 'Detail' },
+    ],
+  }]
+  await page.reload()
+  const plan = page.getByRole('group', { name: 'Plan', exact: true })
+  const detail = page.getByRole('group', { name: 'Detail', exact: true })
+  const submit = button(page, 'Ответить')
+  await detail.getByRole('textbox').fill('Draft')
+  await delayedMicrophone(page, detail)
+  await button(detail, 'Отменить диктовку').click()
+  await page.evaluate(() => window.mic.grant())
+  await expect(detail.getByRole('textbox')).toHaveValue('Draft')
+  await plan.getByRole('radio').click()
+  await delayedMicrophone(page, plan)
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.push)
+  await page.evaluate(() => window.mic.push([8192, -8192]))
+  await expect(plan.getByLabel('Идёт запись')).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await expect(button(detail, 'Диктовка')).toBeDisabled()
+  await button(plan, 'Завершить диктовку').click()
+  await expect(plan.getByRole('textbox')).toHaveValue('Проверить сборку')
+  await expect(plan.getByRole('radio')).not.toBeChecked()
+  await expect(editor(page)).toHaveValue('')
+  expect(recordings).toHaveLength(1)
+  const sent = page.waitForRequest('**/api/chats/c1/respond')
+  await submit.click()
+  expect((await sent).postDataJSON().response.answers).toEqual({ a: 'Проверить сборку', b: 'Draft' })
+})
 
 test('dictation waits for live audio and keeps the first samples while the binding loads', async ({ page }) => {
   const { recordings } = await fixture(page)
