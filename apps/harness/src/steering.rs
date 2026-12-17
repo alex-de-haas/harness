@@ -5,14 +5,23 @@ use super::*;
 use auth::Actor;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
-pub fn supported(snapshot: &Value) -> bool {
-    snapshot["liveInput"] == true
+pub async fn supported(db: &mut SqliteConnection, run: &str, snapshot: &Value) -> Result<bool> {
+    let active = snapshot["liveInput"] == true
         && snapshot["state"] == "running"
         && snapshot["phase"] == "executing"
         && snapshot["stopConfirmed"] != true
         && snapshot["generation"].is_string()
         && snapshot["revision"].is_string()
-        && !recovery::uncertain(snapshot)
+        && !recovery::uncertain(snapshot);
+    // The parent receives the assigned turn's final answer, including its
+    // decision continuations. Ordinary messages in the child chat are private.
+    Ok(active
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM assignment_turns WHERE job=?)",
+        )
+        .bind(run)
+        .fetch_one(db)
+        .await?)
 }
 
 // A stream can grow after we accepted input. Anchor to the last observed
@@ -62,7 +71,7 @@ pub async fn stage(db: &mut SqliteConnection, chat: &str, job: &str) -> Result<b
         return Ok(false);
     };
     let snapshot = read_json(&data)?;
-    if !supported(&snapshot) {
+    if !supported(db, &source, &snapshot).await? {
         return Ok(false);
     }
     let mut existing = Vec::new();

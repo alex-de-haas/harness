@@ -374,7 +374,7 @@ async fn history(
         }
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
-            if state == "running" && steering::supported(&snapshot) {
+            if state == "running" && steering::supported(&mut tx, job, &snapshot).await? {
                 live_input = true;
             }
             if let Some(observed) = snapshot["firstObservedAt"].as_str() {

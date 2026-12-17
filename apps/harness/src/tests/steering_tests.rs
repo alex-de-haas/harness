@@ -168,6 +168,43 @@ async fn terminal_unknown_receipt_is_visible_and_never_resubmitted_as_a_prompt()
 }
 
 #[tokio::test]
+async fn private_messages_never_steer_a_turn_reported_to_the_parent() {
+    let (f, path, worker) = start(Agent::default()).await;
+    sqlx::query(
+        "INSERT INTO delegated_chats(child,job,parent_job,profile,revision)
+         SELECT chat,id,?,?,1 FROM jobs WHERE state='running'",
+    )
+    .bind(id())
+    .bind(id())
+    .execute(&f.app.db)
+    .await
+    .unwrap();
+    let history = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(history["liveInput"], false);
+    f.post(
+        &format!("{path}/messages"),
+        "owner",
+        &json!({"requestId":id(),"text":"Private message"}),
+        StatusCode::OK,
+    )
+    .await;
+    let history = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(history["queue"][0]["text"], "Private message");
+    assert!(history["delivering"].is_null());
+    assert!(
+        f.log
+            .lock()
+            .await
+            .live
+            .as_ref()
+            .unwrap()
+            .controls
+            .is_empty()
+    );
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
 async fn rejected_input_keeps_its_queue_position_and_cannot_bypass_an_earlier_turn() {
     let (f, path, worker) = start(Agent {
         reject: true,
