@@ -47,7 +47,7 @@ fn same_provider(a: &Value, b: &Value) -> bool {
 }
 
 // The SDK requires an integer revision that round-trips exactly in JavaScript.
-fn revision(profile: &str) -> i64 {
+pub(crate) fn revision(profile: &str) -> i64 {
     let digest = Sha256::digest(profile.as_bytes());
     1 + (u64::from_be_bytes(digest[..8].try_into().unwrap()) >> 12) as i64
 }
@@ -133,9 +133,10 @@ pub(crate) async fn check_assignment(db: &SqlitePool, job: &str) -> Result<()> {
     let result: Option<(i64, Option<String>)> = sqlx::query_as(
         "SELECT d.revision,p.data FROM delegated_chats d JOIN chats c ON c.id=d.child
          LEFT JOIN profiles p ON p.id=d.profile AND p.owner=c.owner
-         JOIN assignment_turns a ON a.child=d.child WHERE a.job=?",
+         JOIN assignment_turns a ON a.child=d.child WHERE a.job=?
+         UNION ALL SELECT l.revision,p.data FROM external_launches l LEFT JOIN profiles p ON p.id=l.profile AND p.owner=l.owner WHERE l.job=?",
     )
-    .bind(job)
+    .bind(job).bind(job)
     .fetch_optional(db)
     .await?;
     if let Some((approved, raw)) = result {

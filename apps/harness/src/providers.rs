@@ -9,11 +9,11 @@ pub fn fingerprint(data: &Value) -> String {
 fn reference(p: &Value) -> Value {
     json!({"appId":p["appId"],"installationId":p["installationId"],"key":p["key"],"implementationId":p["implementationId"]})
 }
-fn qualified(p: &Value, c: &Value) -> Value {
+pub(crate) fn qualified(p: &Value, c: &Value) -> Value {
     json!({"provider":reference(p),"connection":{"id":c["id"],"revision":c["revision"]}})
 }
 
-async fn list(agent: &hosty_app::Agent) -> Result<Vec<Value>> {
+pub(crate) async fn list(agent: &hosty_app::Agent) -> Result<Vec<Value>> {
     let mut connections = vec![];
     let mut cursor = None;
     for _ in 0..100 {

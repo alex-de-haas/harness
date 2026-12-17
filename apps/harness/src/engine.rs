@@ -34,38 +34,61 @@ pub async fn serve(app: App) {
                 _ => continue,
             };
             for chat in rows {
-                // Register before claim so a concurrent stop/check cannot be
-                // lost between the provider read and opening the event feed.
-                let lease = app.feeds.reserve(&chat, &actor);
-                let Ok(Some(row)) = claim(&app, &actor, &chat).await else {
-                    continue;
-                };
-                let (app, actor) = (app.clone(), actor.clone());
-                tasks.spawn(async move {
-                    let job: String = row.get("id");
-                    let result = advance(&app, &actor, &row).await;
-                    drop(row);
-                    match result {
-                        Ok(Some(checkpoint)) => {
-                            lease.wait(&app, &actor, &job, checkpoint).await;
-                            drop(lease);
-                            app.wake.notify_one();
-                        }
-                        Ok(None) => {}
-                        Err(problem) => {
-                            let _ = defer(&app, &job, problem).await;
-                        }
-                    }
-                });
+                schedule(app.clone(), actor.clone(), &chat, false, &mut tasks).await;
             }
         }
+        // Scoped authority can start one specific chat even when its owner
+        // does not have a browser open. Never use it to pick up adjacent jobs.
+        for (chat, actor) in external::pending(&app).await {
+            if !app.feeds.busy(&chat) {
+                schedule(app.clone(), actor, &chat, true, &mut tasks).await;
+            }
+        }
+        let _ = external::expire_unsent(&app).await;
         tokio::select! { _=tokio::time::sleep(Duration::from_millis(1100))=>{}, _=app.wake.notified()=>{} }
     }
 }
 
-async fn claim(app: &App, actor: &Actor, chat: &str) -> Result<Option<SqliteRow>> {
+async fn schedule(
+    app: App,
+    actor: Actor,
+    chat: &str,
+    scoped: bool,
+    tasks: &mut tokio::task::JoinSet<()>,
+) {
+    // Register before claim so a concurrent stop/check cannot be lost.
+    let lease = app.feeds.reserve(chat, &actor);
+    let Ok(result) = claim(&app, &actor, chat, scoped).await else {
+        return;
+    };
+    let Some(row) = result else {
+        if scoped && matches!(sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE id=? AND state IN ('queued','starting','running','stopping'))")
+            .bind(chat).fetch_one(&app.db).await, Ok(true)) {
+            external::expire(&app,chat,&actor).await;
+        }
+        return;
+    };
+    tasks.spawn(async move {
+        let job: String = row.get("id");
+        let result = advance(&app, &actor, &row, scoped).await;
+        drop(row);
+        match result {
+            Ok(Some(checkpoint)) if !scoped => {
+                lease.wait(&app, &actor, &job, checkpoint).await;
+                drop(lease);
+                app.wake.notify_one();
+            }
+            Ok(_) => {}
+            Err(problem) => {
+                let _ = defer(&app, &job, problem).await;
+            }
+        }
+    });
+}
+
+async fn claim(app: &App, actor: &Actor, chat: &str, scoped: bool) -> Result<Option<SqliteRow>> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let Some(row)=sqlx::query("SELECT j.*,c.paused,c.selection AS current_selection,c.session_id AS current_session,
+    let Some(row)=sqlx::query("SELECT j.*,c.paused, EXISTS(SELECT 1 FROM external_launches l WHERE l.job=j.id AND l.owner=c.owner) AS external_start,c.selection AS current_selection,c.session_id AS current_session,
         c.binding AS current_binding, r.source,r.request,r.response,r.control,r.reserved,
         r.generation,r.decision,r.revision AS decision_rev,
         json_extract(original.snapshot,'$.configurationRevision') AS configuration,
@@ -81,6 +104,22 @@ async fn claim(app: &App, actor: &Actor, chat: &str) -> Result<Option<SqliteRow>
         ORDER BY CASE WHEN j.state='stopping' THEN 0
           WHEN l.job IS NOT NULL AND j.retry_at<=unixepoch() THEN 1 ELSE 2 END,j.seq LIMIT 1")
         .bind(chat).bind(&actor.user).fetch_optional(&mut *tx).await? else{return Ok(None)};
+    let opening = row.get::<bool, _>("external_start");
+    let status = row.get::<&str, _>("state");
+    if scoped {
+        if !opening || row.get::<&str, _>("id") != chat {
+            return Ok(None);
+        }
+    } else if opening && matches!(status, "queued" | "starting") {
+        // A browser grant must never launch a queued external request, even
+        // after a restart. Only observe an ambiguous submission by its run ID.
+        if status == "queued"
+            || row.get::<Option<&str>, _>("command").is_none()
+            || app.launches.lock().await.contains_key(chat)
+        {
+            return Ok(None);
+        }
+    }
     if row.get::<i64, _>("retry_at") > time::OffsetDateTime::now_utc().unix_timestamp() {
         return Ok(None);
     }
@@ -118,6 +157,7 @@ async fn advance(
     app: &App,
     actor: &Actor,
     row: &SqliteRow,
+    scoped: bool,
 ) -> Result<Option<recovery::Checkpoint>> {
     let job = row.get::<&str, _>("id");
     let chat = row.get::<&str, _>("chat");
@@ -156,7 +196,11 @@ async fn advance(
             sid = row.get("current_session");
         } else {
             binding = providers::resolve(app, actor, &selection).await?;
-            sid = id();
+            sid = if row.get::<bool, _>("external_start") {
+                job.into()
+            } else {
+                id()
+            };
             body = json!({"configuration":{"connection":binding["connection"]}});
             tools::platform::configure(&app.bridge, &mut body, &mut binding, skills).await?;
         }
@@ -203,11 +247,15 @@ async fn advance(
                 recovery::restore(&agent, job, &saved(row, "snapshot")?, &mut snapshot).await?;
                 return save(app, job, chat, &sid, &binding, &selection, &snapshot).await;
             }
-            Err(error) if error.status() == Some(404) => {}
+            Err(error) if error.status() == Some(404) => {
+                if row.get::<bool, _>("external_start") && !scoped {
+                    return fence_start(app, job).await.map(|()| None);
+                }
+            }
             _ => return Err(unconfirmed()),
         }
     }
-    if status == "stopping" {
+    if status == "stopping" && !scoped {
         let mut stop = saved(row, "stop_body")?;
         if stop.is_null() {
             stop = json!({"requestId":row.get::<&str, _>("stop_id")});
@@ -229,7 +277,9 @@ async fn advance(
             }
         }
     }
-    let mut snapshot = if matches!(status, "running" | "stopping") {
+    let external = row.get::<bool, _>("external_start");
+    let observe_only = external && !scoped;
+    let mut snapshot = if matches!(status, "running" | "stopping") || observe_only {
         agent.run(job).await?
     } else {
         if command.is_null() {
@@ -291,16 +341,23 @@ async fn advance(
             if !context.is_empty() {
                 command["context"] = Value::Array(context)
             }
-            if !reply {
+            if !reply && !external {
                 inputs::prepare(app, actor, job, &binding["provider"], &mut command).await?;
             }
-            let mcp_digest = tools::attach_mcp(app, actor, &capabilities, &mut command).await?;
-            if reply {
-                decisions::prepare_area(app, actor, row, &mut command).await?;
+            // External Core authority excludes extra MCP targets, worktree
+            // resources and recursive workflow grants.
+            let mcp_digest = if external {
+                None
             } else {
-                areas::prepare(app, actor, chat, &mut command).await?;
-            }
-            delegation::prepare(app, actor, chat, job, &capabilities, &mut command).await?;
+                let digest = tools::attach_mcp(app, actor, &capabilities, &mut command).await?;
+                if reply {
+                    decisions::prepare_area(app, actor, row, &mut command).await?;
+                } else {
+                    areas::prepare(app, actor, chat, &mut command).await?;
+                }
+                delegation::prepare(app, actor, chat, job, &capabilities, &mut command).await?;
+                digest
+            };
             let mut tx = app.db.begin().await?;
             if sqlx::query("UPDATE jobs SET command=? WHERE id=? AND state='starting'")
                 .bind(command.to_string())
@@ -558,6 +615,9 @@ async fn save(
     let data = compact.to_string();
     let changed=sqlx::query("UPDATE jobs SET snapshot=?,state=?,retry_at=0,pending=? WHERE id=? AND (snapshot IS NOT ? OR state!=? OR pending!=? OR retry_at>0)")
         .bind(&data).bind(state).bind(pending).bind(job).bind(&data).bind(state).bind(pending).execute(&mut *tx).await?;
+    if !recovery::uncertain(snapshot) {
+        external::record_observation(&mut tx, job, changed.rows_affected() > 0).await?;
+    }
     if changed.rows_affected() > 0 {
         diagnostics::observe(&mut tx, job, snapshot).await?;
         areas::discovery::observe(&mut tx, job, snapshot, state).await?;

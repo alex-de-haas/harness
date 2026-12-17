@@ -107,8 +107,9 @@ pub(crate) async fn start_run(
         }
     })?;
     let saved: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT w.workflow,c.id,c.title FROM workflow_admissions w JOIN jobs j ON j.id=w.job
-         JOIN chats c ON c.id=j.chat WHERE w.job=?",
+        "SELECT COALESCE(w.workflow,'null'),c.id,c.title FROM jobs j JOIN chats c ON c.id=j.chat
+         LEFT JOIN workflow_admissions w ON j.id=w.job LEFT JOIN external_launches e ON e.job=j.id
+         WHERE j.id=? AND (w.job IS NOT NULL OR e.job IS NOT NULL)",
     )
     .bind(job)
     .fetch_optional(&app.db)
@@ -139,9 +140,12 @@ pub(crate) async fn start_run(
     let mut request = json!({
         "provider":binding["provider"], "operation":"runs.start","method":"PUT","path":path,
         "bodyHash":format!("{:x}",Sha256::digest(&bytes)), "sessionId":sid,"runId":job,
-        "conversation":{"sessionId":workflow["sessionId"],"viewerPath":format!("/?chat={chat}"),"title":title},
-        "ceiling":{"configurationRevision":command["configurationRevision"],"workflow":workflow}
+        "conversation":{"sessionId":workflow["sessionId"].as_str().unwrap_or(&chat),"viewerPath":format!("/?chat={chat}"),"title":title},
+        "ceiling":{"configurationRevision":command["configurationRevision"]}
     });
+    if !workflow.is_null() {
+        request["ceiling"]["workflow"] = workflow.clone();
+    }
     for key in ["mcp", "resources"] {
         if let Some(value) = command.get(key) {
             request["ceiling"][key] = value.clone();
@@ -162,9 +166,10 @@ pub(crate) async fn start_run(
             )
             .await?;
         if !same_provider(&auth["provider"], &binding["provider"])
-            || !auth["supportedWorkflowCapabilities"]
-                .as_array()
-                .is_some_and(|c| c.iter().any(|s| s == "workflow.subagents"))
+            || !workflow.is_null()
+                && !auth["supportedWorkflowCapabilities"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|s| s == "workflow.subagents"))
         {
             return Err(conflict("Запуск с делегированием больше недоступен").into());
         }
