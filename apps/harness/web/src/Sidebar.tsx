@@ -3,10 +3,11 @@ import { ContextMenu, Dialog, DropdownMenu } from 'radix-ui'
 import {
   ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Ellipsis, Inbox, LogOut, Search,
   Folder, FolderOpen, FolderPlus, GitFork, GitPullRequest, MessagesSquare, Pin, Plus,
-  MessageSquare, Moon, PanelLeft, Pencil, Settings, SquarePen, Sun, Trash2, WifiOff, X,
+  MessageSquare, PanelLeft, Pencil, Settings, SquarePen, Trash2, WifiOff, X,
 } from 'lucide-react'
 import { api, read, save } from './api'
 import { McpBadge } from './McpCatalog'
+import { ThemeMenu } from './Theme'
 import type { Chat } from './model'
 import { Input } from './controls'
 import { Badge, Button, IconButton, Logo, Modal, Retry, cn } from './ui'
@@ -18,7 +19,7 @@ export type ChatAction = { chat: Chat; type: 'rename' | 'delete' }
 type SidebarProps = {
   chats?: Chat[]; error?: Error; refresh: () => void
   current: string; select: (id: string, messageId?: string) => void; manage: (action: ChatAction) => void
-  dark: boolean; toggle: () => void; settings: () => void; logout: () => void
+  settings: () => void; logout: () => void
   close: () => void; mobile: boolean; open: boolean
   areas: Workspace[]; controls: AreaControls; currentArea?: string
   pulls: boolean; showPulls: () => void; openCount?: number
@@ -257,7 +258,7 @@ function ordered(members: Chat[]) {
   return output.length === members.length ? output : members
 }
 
-export function Sidebar({ chats, current, select, close, open, mobile, manage, settings, logout, dark, toggle, error, refresh,
+export function Sidebar({ chats, current, select, close, open, mobile, manage, settings, logout, error, refresh,
   areas, currentArea, controls, pulls, showPulls, openCount, attention, showAttention, settingsActive }: SidebarProps) {
   const [expanded, expand] = useState(true)
   const [full, showAll] = useState(false)
@@ -352,7 +353,7 @@ export function Sidebar({ chats, current, select, close, open, mobile, manage, s
         aria-current={settingsActive ? 'page' : undefined} onClick={settings}>
         <Settings />Настройки<McpBadge />
       </Button>
-      <IconButton title={dark ? 'Светлая тема' : 'Тёмная тема'} onClick={toggle}>{dark ? <Sun /> : <Moon />}</IconButton>
+      <ThemeMenu />
       <IconButton title="Выйти" onClick={logout}><LogOut /></IconButton>
     </footer>
   </nav>

@@ -9,18 +9,18 @@ use tokio::{
 
 const FAILED: Problem = Problem(
     StatusCode::SERVICE_UNAVAILABLE,
-    "codex_process_scope",
-    "Не удалось создать или закрыть группу процессов Codex CLI.",
+    "cli_process_scope",
+    "Не удалось создать или закрыть группу процессов CLI.",
 );
 const GRACE: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(20);
 
 #[cfg(unix)]
-pub(super) struct Scope(libc::pid_t);
+pub(crate) struct Scope(libc::pid_t);
 
 #[cfg(unix)]
 impl Scope {
-    pub(super) fn configure(cmd: &mut Command) {
+    pub(crate) fn configure(cmd: &mut Command) {
         // SAFETY: setsid is async-signal-safe. A private session creates a
         // fresh group and prevents unrelated peers from joining that group.
         unsafe {
@@ -33,7 +33,7 @@ impl Scope {
         }
     }
 
-    pub(super) fn attach(child: &Child) -> Result<Self> {
+    pub(crate) fn attach(child: &Child) -> Result<Self> {
         let pid = child.id().ok_or(FAILED)? as libc::pid_t;
         // SAFETY: query only. Never signal our own or a shared parent group.
         if pid <= 1 || unsafe { libc::getpgid(pid) } != pid {
@@ -82,7 +82,7 @@ impl Scope {
         Ok(())
     }
 
-    pub(super) async fn close(mut self) -> Result<()> {
+    pub(crate) async fn close(mut self) -> Result<()> {
         let deadline = Instant::now() + GRACE;
         while !self.exited()? && Instant::now() < deadline {
             sleep(POLL).await;
@@ -92,7 +92,7 @@ impl Scope {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) async fn verify_closed(pid: u32) -> Result<()> {
+pub(crate) async fn verify_closed(pid: u32) -> Result<()> {
     let deadline = Instant::now() + GRACE;
     if pid <= 1 || pid > i32::MAX as u32 {
         return Err(FAILED);
@@ -130,13 +130,13 @@ use windows_sys::Win32::System::JobObjects::{
 
 // The sole, non-inheritable handle closes on Drop, including cancellation.
 #[cfg(windows)]
-pub(super) struct Scope(OwnedHandle);
+pub(crate) struct Scope(OwnedHandle);
 
 #[cfg(windows)]
 impl Scope {
-    pub(super) fn configure(_cmd: &mut Command) {}
+    pub(crate) fn configure(_cmd: &mut Command) {}
 
-    pub(super) fn attach(child: &Child) -> Result<Self> {
+    pub(crate) fn attach(child: &Child) -> Result<Self> {
         let process = child.raw_handle().ok_or(FAILED)?;
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -191,7 +191,7 @@ impl Scope {
         Ok(true)
     }
 
-    pub(super) async fn close(self) -> Result<()> {
+    pub(crate) async fn close(self) -> Result<()> {
         // SAFETY: only this RPC owns the job. Verify the entire job,
         // since app-server can exit while native tools are running.
         if !self.drained().await?
@@ -213,7 +213,7 @@ mod tests {
     #[tokio::test]
     async fn closes_helpers_on_shutdown_and_cancellation() {
         const ROLE: &str = "HAAS_TEST_RPC_SCOPE_ROLE";
-        const TEST: &str = "native::scope::tests::closes_helpers_on_shutdown_and_cancellation";
+        const TEST: &str = "scope::tests::closes_helpers_on_shutdown_and_cancellation";
         let exe = std::env::current_exe().unwrap();
         let args = ["--exact", TEST, "--nocapture"];
         match std::env::var(ROLE).as_deref() {

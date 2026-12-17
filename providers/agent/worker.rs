@@ -43,12 +43,13 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
             Ok(Ok(Ok(()))) => (),
             Ok(Ok(Err(e))) => {
                 // Only absence of the durable send fence proves the prompt
-                // could not have reached Codex. The start reply can be lost.
-                let before_send =
-                    sqlx::query_scalar::<_, bool>("SELECT process_id IS NULL FROM runs WHERE id=?")
-                        .bind(&run)
-                        .fetch_one(&app.db)
-                        .await;
+                // could not have reached the CLI. PID zero denotes in-process HTTP.
+                let before_send = sqlx::query_scalar::<_, bool>(
+                    "SELECT process_id IS NULL OR process_id=0 FROM runs WHERE id=?",
+                )
+                .bind(&run)
+                .fetch_one(&app.db)
+                .await;
                 return if matches!(before_send, Ok(true)) {
                     Err(e)
                 } else {
@@ -336,12 +337,16 @@ impl Driver<'_> {
                     }
                     journal::effect(self.app,s,&key,false).await?;
                     if stopping{continue}
+                    let mut result=response.result;
+                    if crate::APP_ID!="haas.codex-provider" && !response.leases.is_empty(){
+                        result["leasedRoots"]=json!(response.leases.iter().filter_map(|l|l["path"].as_str()).collect::<Vec<_>>());
+                    }
                     for lease in response.leases {
                         if !self.leases.iter().any(|entry|entry["leaseId"]==lease["leaseId"] && entry["workspaceId"]==lease["workspaceId"]){
                             self.leases.push(lease);
                         }
                     }
-                    let result=response.result;
+
                     let (reply,_)=oneshot::channel();
                     self.cmd.try_send(native::Command::Respond{id,result,reply}).map_err(|_|CONFLICT)?;
                 },

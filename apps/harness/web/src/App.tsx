@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChartNoAxesColumn, ChevronRight, FolderGit2, Maximize2, Menu, MessageSquare, PanelLeft, PanelRight, Pin, Trash2 } from 'lucide-react'
 import { Attention, DraftAnswers, useAnswers } from './Decisions'
 import { Pins } from './Links'
-import { api, forget, HttpError, login, read, save } from './api'
+import { api, forget, HttpError, login, save } from './api'
 import { useAction, useData } from './data'
 import { route } from './model'
 import type { Chat, Connection, History, Profile } from './model'
@@ -87,7 +87,7 @@ function initialView() {
   }
 }
 
-function Harness({ user, logout, dark, toggle }: { user: string; logout: () => void; dark: boolean; toggle: () => void }) {
+function Harness({ user, logout }: { user: string; logout: () => void }) {
   const [view, setView] = useState(initialView)
   const mobile = useNarrow(900) || view.compact
   const overlay = useNarrow(1190) || view.compact
@@ -199,7 +199,7 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
       settingsActive={screen === 'profiles'}
       mobile={mobile} open={open} close={() => mobile ? showDrawer(false) : collapse(true)}
       select={(chat, message) => select(chat, '', '', '', message)} settings={() => openSettings()}
-      logout={logout} dark={dark} toggle={toggle} />
+      logout={logout} />
     <main className="flex min-w-0 flex-1 flex-col">
       <header className="bar gap-2 border-b px-3 sm:px-5">
         {!open && <IconButton title="Открыть меню" onClick={() => mobile ? showDrawer(true) : collapse(false)}>
@@ -305,11 +305,9 @@ function Harness({ user, logout, dark, toggle }: { user: string; logout: () => v
 type Identity = { active: boolean; appId: string; userId: string; hostRole: string }
 
 export function App() {
-  const [dark, setDark] = useState(() => read('theme') === 'dark')
   const [user, identify] = useState<string | null>()
   const [problem, setProblem] = useState('')
   const { run, busy } = useAction()
-  useEffect(() => { document.documentElement.classList.toggle('dark', dark) }, [dark])
   const verify = async () => {
     setProblem('')
     try {
@@ -332,10 +330,7 @@ export function App() {
     return () => window.removeEventListener('harness:expired', expire)
   }, [])
   if (user === undefined) return <Loading />
-  if (user) return <Harness user={user} dark={dark} toggle={() => {
-    save('theme', dark ? 'light' : 'dark')
-    setDark(!dark)
-  }} logout={() => run(async () => {
+  if (user) return <Harness user={user} logout={() => run(async () => {
     await api('auth/logout', 'POST')
     forget()
     identify(null)

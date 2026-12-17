@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
+#[derive(Clone)]
 pub struct Config {
     pub codex: PathBuf,
     pub home: PathBuf,
@@ -13,6 +14,7 @@ pub struct Config {
 }
 
 pub struct Turn {
+    pub native_tools: bool,
     pub approval: ApprovalMode,
     pub roots: Vec<PathBuf>,
     pub tracking: Option<(sqlx::SqlitePool, String)>,
@@ -41,7 +43,7 @@ pub enum Command {
 mod driver;
 mod project;
 pub(crate) mod rpc;
-mod scope;
+use crate::scope;
 mod usage;
 pub use usage::usage;
 #[cfg(test)]
@@ -240,6 +242,9 @@ pub async fn run(
     mut commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Value>,
 ) -> Result<()> {
+    if !turn.native_tools {
+        return Err(protocol());
+    }
     // Cancellation must also work during a slow login/start. Never send text
     // until Codex has assigned and confirmed the expected turn ID.
     let mut start_attempted = false;

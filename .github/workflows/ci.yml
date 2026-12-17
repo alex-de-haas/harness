@@ -8,8 +8,43 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Select affected applications
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      harness: ${{ steps.plan.outputs.harness }}
+      providers: ${{ steps.plan.outputs.providers }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 -m unittest discover -s .github
+      - id: plan
+        env:
+          # PR checkout is the test merge; compare to the target, not the branch tip.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/changes.py
+
+  providers:
+    name: ${{ matrix.provider }}
+    needs: changes
+    if: needs.changes.outputs.providers != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: ${{ fromJSON(needs.changes.outputs.providers) }}
+    uses: ./.github/workflows/providers.yml
+    with:
+      provider: ${{ matrix.provider }}
+    permissions:
+      contents: write
+
   backend:
     name: Rust
+    needs: changes
+    if: needs.changes.outputs.harness == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -17,12 +52,14 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: cargo +stable fmt --check
-      - run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - run: cargo +stable test --locked --workspace
+      - run: cargo +stable fmt -p haas-harness --check
+      - run: cargo +stable clippy --locked -p haas-harness --all-targets -- -D warnings
+      - run: cargo +stable test --locked -p haas-harness
 
   web:
     name: React
+    needs: changes
+    if: needs.changes.outputs.harness == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -44,6 +81,8 @@ jobs:
 
   container:
     name: Docker (${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.harness == 'true'
     strategy:
       fail-fast: false
       matrix:

@@ -166,7 +166,7 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", socket.local_addr().unwrap());
         let mut app = crate::test_app(fs, &origin).await;
-        app.codex = cli;
+        app.executable = cli;
         let conn = id();
         sqlx::query("INSERT INTO accounts(id,name,revision,auth,agent,stt,tts,status) VALUES(?,'Test',1,'api',1,0,0,'ready')").bind(&conn).execute(&app.db).await.unwrap();
         let router = Router::new()

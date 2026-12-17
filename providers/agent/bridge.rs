@@ -332,7 +332,7 @@ pub async fn prepare(
             return Err(DENIED);
         }
         let path = worktree(&data, &w).await?;
-        let mut lease = json!({"workspaceId":w["id"],"leaseId":id(),"requestId":id(),"title":"Codex Provider","viewerPath":"/"});
+        let mut lease = json!({"workspaceId":w["id"],"leaseId":id(),"requestId":id(),"title":crate::PROVIDER,"viewerPath":"/"});
         let receipt = workspace(app, admission, "lease", lease.clone()).await?;
         // Acquiring the lease can change participation.revision. The binding
         // to the requested tree, lease ID and canonical path must not change.
@@ -344,7 +344,7 @@ pub async fn prepare(
     }
     if !roots.is_empty() {
         parts.push(format!(
-            "Use native commands and apply_patch in the following leased worktrees. Use Core for version control. Authorized worktrees: {}",
+            "Use the available file tools in the following leased worktrees. Use Core for version control. Authorized worktrees: {}",
             json!(selection)
         ));
     }
@@ -353,7 +353,9 @@ pub async fn prepare(
     let mcp = mcp::Mcp::load(app, admission, &job.input["mcp"]).await?;
     if mcp.can_acquire() {
         parts.push("For edits without a leased worktree, use the available Core workspace preparation or lease acquisition tools with fresh requestId and leaseId UUIDs. Use the returned absolute worktree path as workdir and absolute patch paths. The provider handles lease renewal and release at the end of the run.".into());
-        if !matches!(account.approval_mode, accounts::ApprovalMode::FullAccess) {
+        if crate::APP_ID == "haas.codex-provider"
+            && !matches!(account.approval_mode, accounts::ApprovalMode::FullAccess)
+        {
             parts.push("For a newly acquired worktree, request_permissions with file_system.write containing exactly that absolute directory for this turn before editing.".into());
         }
     }
@@ -374,28 +376,15 @@ pub async fn prepare(
         text.push_str("\n\n");
         text.push_str(&files)
     }
-    let config = native::Config {
-        home: account.home,
-        api_key: account.api_key,
-        cwd: local_path(dir)?,
-        codex: app.codex.clone(),
-    };
+    let config = crate::native_config(app, &account, local_path(dir)?);
     let selected = &job.input["selection"];
     let model = match selected["model"].as_str().filter(|v| !v.is_empty()) {
         Some(model) => model.to_owned(),
-        None => string(
-            &native::models(native::Config {
-                home: config.home.clone(),
-                api_key: config.api_key.clone(),
-                cwd: config.cwd.clone(),
-                codex: config.codex.clone(),
-            })
-            .await?["defaultModel"],
-        )?
-        .to_owned(),
+        None => string(&native::models(config.clone()).await?["defaultModel"])?.to_owned(),
     };
     let turn = native::Turn {
         approval: account.approval_mode,
+        native_tools: job.session["configuration"]["nativeTools"] != "none",
         roots,
         tracking: Some((app.db.clone(), string(&job.snapshot["ref"]["id"])?.into())),
         thread: job.thread.clone(),

@@ -397,7 +397,7 @@ impl Session {
                 "initialize",
                 json!({
                     "protocolVersion":VERSION,"capabilities":{},
-                    "clientInfo":{"name":"haas-codex-provider","version":env!("CARGO_PKG_VERSION")}
+                    "clientInfo":{"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")}
                 }),
                 token,
             )
@@ -678,7 +678,7 @@ mod tests {
         });
         let router = Router::new()
             .route(
-                "/api/internal/apps/haas.codex-provider/agent/mcp/{op}",
+                &format!("/api/internal/apps/{}/agent/mcp/{{op}}", crate::APP_ID),
                 post(authority),
             )
             .route("/mcp", post(upstream))

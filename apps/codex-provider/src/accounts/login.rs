@@ -33,7 +33,7 @@ pub(super) async fn start(app: &App, id: &str) -> Result<Value> {
     let home = credentials::home(app, id)?;
     credentials::ensure_home(&home).await?;
     let config = Config {
-        codex: app.codex.clone(),
+        codex: app.executable.clone(),
         cwd: home.clone(),
         home,
         api_key: None,

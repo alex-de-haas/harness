@@ -8,14 +8,15 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
+export const providers = ["codex-provider", "claude-code-provider", "ollama-provider"];
 export const targets = {
   "win32-x64": "x86_64-pc-windows-msvc",
   "linux-x64": "x86_64-unknown-linux-gnu",
   "linux-arm64": "aarch64-unknown-linux-gnu",
-  // macOS arm64 release builds are paused in codex-provider.yml.
+  // macOS arm64 release builds are paused in providers.yml.
 };
 
-export const assetName = target => "haas-codex-provider-" + target + (target.endsWith("-msvc") ? ".exe" : "");
+export const assetName = (provider, target) => "haas-" + provider + "-" + target + (target.endsWith("-msvc") ? ".exe" : "");
 const maximum = 128 * 1024 * 1024;
 const hosts = new Set(["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
 
@@ -50,7 +51,8 @@ async function cached(file, digest) {
 }
 
 export async function install(directory, args, platform, fetchAsset = download) {
-  const [family, commit, ...hashes] = args;
+  const [provider, family, commit, ...hashes] = args;
+  if (!providers.includes(provider)) throw new Error("Unknown provider.");
   const target = targets[platform];
   if (!target || family !== (platform.startsWith("win32-") ? "windows" : "unix")) {
     throw new Error("Choose release for Windows x64 or release-unix for Linux x64/arm64.");
@@ -61,12 +63,12 @@ export async function install(directory, args, platform, fetchAsset = download) 
     if (error.code !== "EEXIST") throw error;
   });
   if (!(await lstat(directory)).isDirectory()) throw new Error("Unsafe provider directory.");
-  const output = join(directory, "haas-codex-provider-" + commit + (family === "windows" ? ".exe" : ""));
+  const output = join(directory, "haas-" + provider + "-" + commit + (family === "windows" ? ".exe" : ""));
   if (await cached(output, digest)) {
     if (platform !== "win32-x64") await chmod(output, 0o700);
     return output;
   }
-  const url = "https://github.com/alex-de-haas/harness/releases/download/codex-provider-" + commit + "/" + assetName(target);
+  const url = "https://github.com/alex-de-haas/harness/releases/download/" + provider + "-" + commit + "/" + assetName(provider, target);
   const bytes = await fetchAsset(url);
   const temp = join(directory, "." + randomUUID());
   try {
@@ -91,6 +93,6 @@ export async function install(directory, args, platform, fetchAsset = download) 
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const directory = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
+  const directory = join(dirname(fileURLToPath(import.meta.url)), "..", "apps", process.argv[2] ?? "", "dist");
   await install(directory, process.argv.slice(2), process.platform + "-" + process.arch);
 }

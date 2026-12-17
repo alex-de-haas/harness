@@ -20,7 +20,7 @@ pub(super) fn routes() -> Router<App> {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "image/svg+xml")],
-                    include_str!("../../assets/icon.svg"),
+                    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.svg")),
                 )
             }),
         )
@@ -29,7 +29,7 @@ pub(super) fn routes() -> Router<App> {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../settings/settings.css"),
+                    super::CSS,
                 )
             }),
         )
@@ -38,7 +38,7 @@ pub(super) fn routes() -> Router<App> {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("../../settings/settings.js"),
+                    super::JS,
                 )
             }),
         )
@@ -48,7 +48,10 @@ pub(super) fn routes() -> Router<App> {
 }
 
 async fn index() -> Html<&'static str> {
-    Html(include_str!("../../settings/index.html"))
+    Html(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/settings/index.html"
+    )))
 }
 
 pub(super) async fn no_store(request: Request, next: Next) -> Response {
@@ -71,7 +74,7 @@ pub(super) async fn no_store(request: Request, next: Next) -> Response {
 const SIGN_IN: Problem = Problem(
     StatusCode::UNAUTHORIZED,
     "login_required",
-    "Войдите в Codex Provider.",
+    "Войдите в приложение провайдера.",
 );
 const FORBIDDEN: Problem = Problem(
     StatusCode::FORBIDDEN,
@@ -104,7 +107,7 @@ async fn config(State(app): State<App>) -> Reply {
 }
 
 fn check(headers: &HeaderMap) -> Result<()> {
-    if headers.get("x-codex-request").is_some_and(|v| v == "1") {
+    if headers.get(super::REQUEST_HEADER).is_some_and(|v| v == "1") {
         Ok(())
     } else {
         Err(FORBIDDEN)
@@ -125,7 +128,7 @@ pub(super) fn token(headers: &HeaderMap) -> Result<&str> {
         .and_then(|h| h.to_str().ok())
         .and_then(|v| {
             v.split(';')
-                .find_map(|s| s.trim().strip_prefix("haas_codex_session="))
+                .find_map(|s| s.trim().strip_prefix(super::COOKIE))
         })
         .filter(|s| !s.is_empty())
         .ok_or(SIGN_IN)
@@ -179,7 +182,8 @@ fn cookie(token: &str, seconds: u64) -> Result<HeaderValue> {
         "SameSite=Lax"
     };
     HeaderValue::from_str(&format!(
-        "haas_codex_session={token}; Path=/; HttpOnly; Max-Age={seconds}; {policy}"
+        "{}{token}; Path=/; HttpOnly; Max-Age={seconds}; {policy}",
+        super::COOKIE
     ))
     .map_err(|_| SIGN_IN)
 }

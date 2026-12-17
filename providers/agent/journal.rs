@@ -135,7 +135,7 @@ pub async fn record(
             json!({"decisionId":data["decision"]["id"],"decision":data["decision"]})
         }
         "extension" if data["output"].is_object() => {
-            json!({"namespace":"haas.codex-provider.output","output":data["output"]})
+            json!({"namespace":format!("{}.output",crate::APP_ID),"output":data["output"]})
         }
         _ => data,
     };
@@ -172,7 +172,7 @@ pub async fn effect(app: &App, s: &mut Value, key: &str, started: bool) -> Resul
     }
     let unknown = !active.is_empty();
     s["effects"]["certainty"] = json!(if unknown { "unknown" } else { "known" });
-    let data = json!({"namespace":"haas.codex-provider.effects","effects":s["effects"]});
+    let data = json!({"namespace":format!("{}.effects",crate::APP_ID),"effects":s["effects"]});
     append(app, s, "extension", &root(), data).await
 }
 pub async fn finish(app: &App, s: &mut Value, state: &str) -> Result<()> {
@@ -313,7 +313,7 @@ pub async fn reap(app: &App) -> Result<()> {
     for row in rows {
         if row
             .get::<Option<u32>, _>("process_id")
-            .is_some_and(|pid| !gone(pid))
+            .is_some_and(|pid| pid != 0 && !gone(pid))
         {
             continue;
         }
@@ -330,7 +330,7 @@ pub async fn reap(app: &App) -> Result<()> {
         // The local worker has now demonstrably exited. Keep the delivery
         // outcome explicitly unknown even when releasing its execution slot.
         s["deliveryOutcome"] = json!("unknown");
-        s["result"] = json!({"status":"failed","error":{"code":"provider_interrupted","retryable":false,"message":"Процесс Codex завершился без подтверждения результата. Проверьте изменения перед повторной отправкой."}});
+        s["result"] = json!({"status":"failed","error":{"code":"provider_interrupted","retryable":false,"message":"Провайдер завершился без подтверждения результата. Проверьте изменения перед повторной отправкой."}});
         finish(app, &mut s, "failed").await?;
     }
     Ok(())

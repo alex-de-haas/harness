@@ -270,7 +270,7 @@ pub fn state(s: &mut Value) {
         "running"
     });
     s["phase"] = json!(if waiting { "waiting" } else { "executing" });
-    s["liveInput"] = json!(!waiting);
+    s["liveInput"] = json!(crate::LIVE_INPUT && !waiting);
 }
 pub fn command(
     s: &Value,

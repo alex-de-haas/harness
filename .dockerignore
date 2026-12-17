@@ -2,8 +2,9 @@
 !Cargo.toml
 !Cargo.lock
 !apps
-!apps/codex-provider
-!apps/codex-provider/Cargo.toml
+!apps/*-provider
+apps/*-provider/**
+!apps/*-provider/Cargo.toml
 !apps/harness
 !apps/harness/Cargo.toml
 !apps/harness/entrypoint.sh

@@ -30,8 +30,8 @@ pub async fn create(app: &App, auth: &Auth, sid: &str, input: Value) -> Result<V
         return Err(CONFLICT);
     }
     if config["approvalMode"] == "autonomous"
-        || config["nativeTools"] == "none"
-        || config["subagents"]["enabled"] == false
+        || (crate::APP_ID == "haas.codex-provider" && config["nativeTools"] == "none")
+        || (CAPS.contains(&"subagents.native") && config["subagents"]["enabled"] == false)
         || config["predictions"]["enabled"] == true
     {
         return Err(UNSUPPORTED);

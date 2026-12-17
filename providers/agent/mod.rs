@@ -20,7 +20,9 @@ mod journal;
 mod mcp;
 mod sessions;
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/agent_tests.rs"));
+}
 mod worker;
 mod workflow;
 
@@ -51,22 +53,7 @@ const UNSUPPORTED: Problem = Problem(
     "unsupported",
     "Провайдер не поддерживает эту операцию.",
 );
-const CAPS: &[&str] = &[
-    "session.resume",
-    "subagents.native",
-    "output.images",
-    "mcp.core",
-    "mcp.apps",
-    "skills.catalog",
-    "skills.exclusive-selection",
-    "model.change-on-resume",
-    "decisions.questions",
-    "decisions.next-turn",
-    "connections.usage",
-    "workflow.consumer",
-    "workflow.subagents",
-    "workflow.profile-management",
-];
+use crate::CAPS;
 fn id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -92,7 +79,7 @@ fn array(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 pub async fn init(app: &App) -> Result<()> {
-    sqlx::raw_sql(include_str!("agent/schema.sql"))
+    sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&app.db)
         .await?;
     journal::recover(app).await?;
@@ -239,7 +226,7 @@ async fn route(
                 cache.get(&key).map(|(_,value)|value.clone())
             };
             if let Some(v)=cached {v} else {
-                let config=native::Config{codex:app.codex.clone(),cwd:a.home.clone(),home:a.home,api_key:a.api_key};
+                let config=crate::native_config(&app,&a,a.home.clone());
                 let v=if op=="connections.usage" {
                     native::usage(config).await
                 }else{
