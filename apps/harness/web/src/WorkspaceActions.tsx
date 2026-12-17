@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useState, type Dispatch, type SetStateAction } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import {
-  CircleCheck, Ellipsis, FolderInput, FolderPlus, MessageSquarePlus,
+  CircleAlert, CircleCheck, Ellipsis, FolderInput, FolderPlus, MessageSquarePlus,
   PanelRight, Pencil, Pin, PinOff, RotateCcw, Trash2,
 } from 'lucide-react'
 import { api, HttpError, read, requestId, save } from './api'
@@ -9,17 +9,21 @@ import { useAction, useData } from './data'
 import type { Chat, History } from './model'
 import { Input, Select } from './controls'
 import { Button, IconButton, Loading, Modal, Retry } from './ui'
+import { progressCounts, type ProgressSnapshot } from './progress'
 import { repositoryName, workspacePath, type Workspace } from './workspaces'
+
+type ProgressWarning = { remainingSteps: number; blockedSteps: number; message?: string }
 
 export type AreaAction =
   | { type: 'create'; chat?: Chat }
   | { type: 'add'; chat: Chat }
+  | { type: 'complete'; area: Workspace; warning?: ProgressWarning }
   | { type: 'attach' | 'rename' | 'delete'; area: Workspace }
 
 export type AreaControls = {
   open: (id: string) => void
   start: (id: string) => void
-  manage: (action: AreaAction) => void
+  manage: Dispatch<SetStateAction<AreaAction | null>>
   update: (area: Workspace, patch: { pinned?: boolean; completed?: boolean }) => void
 }
 
@@ -29,6 +33,27 @@ export function linkItems(Item: typeof DropdownMenu.Item, chat: Chat, controls: 
     <Item onSelect={() => controls.manage({ type: 'create', chat })}><FolderPlus />Создать рабочую область</Item>
     <Item onSelect={() => controls.manage({ type: 'add', chat })}><FolderInput />Добавить в область</Item>
   </>
+}
+
+async function toggleCompletion(area: Workspace, controls: AreaControls) {
+  // The sidebar also works with the details panel closed. Check the current plan
+  // on demand rather than relying on an old snapshot or a chat's activity.
+  if (!area.completed && area.coreId) {
+    // A slow read must not replace another dialog opened in the meantime.
+    const warn = (warning?: ProgressWarning) =>
+      controls.manage(current => current ?? { type: 'complete', area, warning })
+    try {
+      const { progress } = await api<ProgressSnapshot>(workspacePath(area.id) + '/progress',
+        'GET', undefined, AbortSignal.timeout(4000))
+      if (progress && !progress.completedAt) {
+        const { remaining, blocked, waiting } = progressCounts(progress.steps)
+        return warn({ remainingSteps: remaining, blockedSteps: blocked + waiting })
+      }
+    } catch {
+      return warn()
+    }
+  }
+  controls.update(area, { completed: !area.completed })
 }
 
 export function areaItems(Item: typeof DropdownMenu.Item, area: Workspace, controls: AreaControls, panel = false) {
@@ -45,7 +70,7 @@ export function areaItems(Item: typeof DropdownMenu.Item, area: Workspace, contr
       {area.pinned ? <><PinOff />Открепить</> : <><Pin />Закрепить</>}
     </Item>
     <Item onSelect={() => controls.manage({ type: 'rename', area })}><Pencil />Переименовать</Item>
-    <Item onSelect={() => controls.update(area, { completed: !area.completed })}>
+    <Item onSelect={() => void toggleCompletion(area, controls)}>
       {area.completed ? <><RotateCcw />Открыть заново</> : <><CircleCheck />Завершить</>}
     </Item>
     <Item className="text-danger" onSelect={() => controls.manage({ type: 'delete', area })}><Trash2 />Удалить</Item>
@@ -65,7 +90,22 @@ export function AreaMenu({ area, controls, panel = false }: { area: Workspace; c
   </DropdownMenu.Root>
 }
 
+function ProgressNotice({ warning }: { warning?: ProgressWarning }) {
+  // An unreadable plan and a plan awaiting final sign-off both have zero counts in Core.
+  return <div role="alert" className="flex items-start gap-2 rounded-lg bg-amber-400/10 p-3 text-sm text-caution">
+    <CircleAlert className="mt-0.5 size-4 shrink-0" />
+    {!warning || warning.message?.startsWith('Workspace progress is unavailable.')
+      ? <p>Не удалось проверить план. В нём могут оставаться незавершённые шаги.</p>
+      : <div><b>План ещё не закрыт</b>
+        <p>{warning.remainingSteps ? <>Осталось шагов — {warning.remainingSteps}.
+          {warning.blockedSteps > 0 && <> Из них заблокировано или ждёт ответа — {warning.blockedSteps}.</>}</>
+          : 'Все шаги выполнены или пропущены.'}</p>
+      </div>}
+  </div>
+}
+
 type DeletePlan = {
+  progressWarning?: ProgressWarning
   localOnly?: boolean
   trees?: { id: string; branch: string; repository: string; changedFiles: string[]; untrackedFiles: string[]; unmergedCommits: number }[]
   resources?: { id: string; name: string }[]
@@ -126,6 +166,7 @@ function DeleteArea({ area, chats, close, done }: {
       {localOnly
         ? <p>Core не нашёл область «{area.title}». Вы навсегда удалите из этого Harness запись об области{chats.length ? ', её чаты и вложения' : ''}.</p>
         : <p>Область «{area.title}» и её данные будут удалены без возможности восстановления.</p>}
+      {plan.progressWarning && <ProgressNotice warning={plan.progressWarning} />}
       <div className="workspace-delete">
         {!!chats.length && <div><b>Чаты и вложения ({chats.length})</b><br />{chats.map(c => c.title).join(', ')}.
           {!!running.length && ' Работа агентов будет остановлена.'}</div>}
@@ -140,7 +181,7 @@ function DeleteArea({ area, chats, close, done }: {
             : <p key={target.key}>{target.name ? target.name + ' → ' + target.replacement : target.key}</p>)}
         </div>}
       </div>
-      {[...(plan.warnings ?? []), ...(plan.blockers ?? [])].map(message =>
+      {[...(plan.warnings ?? []).filter(message => message !== plan.progressWarning?.message), ...(plan.blockers ?? [])].map(message =>
         <p key={message} className="text-caution">{message}</p>)}
       {!localOnly && <p className="text-muted">Удалённые ветки на GitHub и pull requests сохранятся.</p>}
       <div className="flex flex-wrap justify-end gap-2">
@@ -162,6 +203,19 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
   const chat = 'chat' in action ? action.chat : undefined
   const [name, rename] = useState((area?.title ?? chat?.title ?? '').slice(0, 120))
   const [selected, select] = useState('')
+  if (action.type === 'complete') return <Modal title="Завершить рабочую область?" close={() => { if (!busy) close() }}>
+    <div className="fields wrap-anywhere">
+      <ProgressNotice warning={action.warning} />
+      <p>Завершение области «{action.area.title}» не закроет план. Область можно будет открыть заново.</p>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
+        <Button disabled={busy} onClick={() => run(async () => {
+          await api(workspacePath(action.area.id), 'PATCH', { completed: true })
+          done()
+        })}>Завершить область</Button>
+      </div>
+    </div>
+  </Modal>
   if (action.type === 'delete') return <DeleteArea area={action.area}
     chats={chats.filter(c => c.workspaceId === action.area.id)} close={close} done={() => deleted(action.area)} />
   const addChat = action.type === 'attach'

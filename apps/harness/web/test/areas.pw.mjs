@@ -95,6 +95,122 @@ async function mock(page, { missingInCore = false } = {}) {
   return calls
 }
 
+async function progressFixture(page) {
+  const calls = await mock(page)
+  const workspace = { id: 'w', title: 'История изменений', coreId: 'core' }
+  const chats = [
+    { ...target, id: 'tests', title: 'Проверка синхронизации', workspaceId: 'w', status: 'idle' },
+    { ...target, id: 'ui', title: 'Интерфейс сравнения', workspaceId: 'w', status: 'idle' },
+  ]
+  await page.route('**/api/chats', route => route.fulfill({ json: { workspaces: [workspace], chats } }))
+  await page.route('**/api/chats/*', route => route.fulfill({ json: {
+    chat: chats.find(chat => route.request().url().endsWith('/' + chat.id)), messages: [], queue: [],
+  } }))
+  const progress = {
+    goal: 'Сравнение версий документа', updatedAt: '2026-12-17T14:37:00Z',
+    steps: [
+      { id: 'a', title: 'Определить сценарии сравнения', phase: 'Подготовка', status: 'completed', result: 'Проверены три сценария' },
+      { id: 'b', title: 'Добавить историю версий', phase: 'Подготовка', status: 'completed', result: 'Версии сохраняются' },
+      { id: 'c', title: 'Подсветить правки в тексте', phase: 'Реализация', status: 'in_progress',
+        updatedAt: '2026-12-17T14:35:00Z', actor: { chatId: 'ui', chatTitle: chats[1].title, sessionId: 's1' } },
+      { id: 'd', title: 'Проверить слияние изменений', phase: 'Реализация', status: 'in_progress',
+        updatedAt: '2026-12-17T14:37:00Z', actor: { chatId: 'tests', chatTitle: chats[0].title, sessionId: 's2' } },
+      { id: 'e', title: 'Восстановить старую версию', phase: 'Реализация', status: 'waiting_for_input',
+        result: 'У документа есть несохранённые правки.', nextAction: 'Выбрать, сохранять ли черновик перед восстановлением.' },
+      { id: 'f', title: 'Проверить на телефоне', phase: 'Проверка', status: 'pending' },
+    ],
+  }
+  const state = { payload: { progress, allocation: 'one' }, failure: false }
+  await page.route('**/api/workspaces/w/progress', route => state.failure
+    ? route.fulfill({ status: 503, json: { error: 'Offline' } })
+    : route.fulfill({ json: state.payload }))
+  return { state, calls }
+}
+
+test('workspace progress shows parallel work and results without changing the workspace', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 920 })
+  const { calls } = await progressFixture(page)
+  await page.goto('/?chat=tests&panel=area')
+  const plan = page.getByRole('region', { name: 'Прогресс работы' })
+  await expect(plan.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '2')
+  await expect(plan.getByText('В работе · 2')).toBeVisible()
+  await expect(plan.locator('time')).toHaveAttribute('datetime', '2026-12-17T14:37:00Z')
+  await expect(plan.getByText('У документа есть несохранённые правки.')).toBeVisible()
+  await expect(plan.getByText(/Выбрать, сохранять ли черновик/)).toBeVisible()
+  await expect(plan.getByText('Определить сценарии сравнения')).toBeHidden()
+  await page.evaluate(() => document.fonts.ready)
+  await page.locator('.workspace-detail').screenshot({ path: testInfo.outputPath('progress.png') })
+  await plan.getByText('Подготовка').click()
+  await plan.getByText('Определить сценарии сравнения').click()
+  await expect(plan.getByText('Проверены три сценария')).toBeVisible()
+  await btn(plan, 'Открыть чат «Интерфейс сравнения»').click()
+  await expect(page.getByRole('heading', { name: 'Интерфейс сравнения' })).toBeVisible()
+  await expect(plan).toBeVisible()
+  await plan.getByRole('button', { name: /Прогресс/ }).click()
+  await expect(plan.getByText('Подсветить правки в тексте')).toBeHidden()
+  await expect(plan.getByRole('progressbar')).toBeVisible()
+  expect(calls).toEqual([])
+})
+
+test('progress reflects new and closed plans, recovers from errors and forgets absent plans', async ({ page }) => {
+  const { state } = await progressFixture(page)
+  const progress = state.payload.progress
+  state.payload.progress = null
+  await page.goto('/?chat=tests&panel=area')
+  const plan = page.getByRole('region', { name: 'Прогресс работы' })
+  await expect(page.getByText('Репозитории и PR')).toBeVisible()
+  await expect(plan).toHaveCount(0)
+  async function refresh() { await page.evaluate(() => window.dispatchEvent(new Event('online'))) }
+  progress.steps = [
+    { id: 'a', title: 'Проверить данные', status: 'blocked', result: 'Нет доступа', nextAction: 'Запросить права',
+      actor: { sessionId: '12345678-unknown' } },
+    { id: 'b', title: 'Экспорт', status: 'skipped', result: 'Вне задачи' },
+  ]
+  state.payload.progress = progress
+  await refresh()
+  await expect(plan.getByText('Сессия 12345678')).toBeVisible()
+  await expect(plan.getByText('Нет доступа')).toBeVisible()
+  await expect(plan.getByRole('button', { name: /Открыть чат/ })).toHaveCount(0)
+  await plan.getByText('Экспорт').click()
+  await expect(plan.getByText('Вне задачи')).toBeVisible()
+  state.failure = true
+  await refresh()
+  await expect(plan.getByRole('alert')).toBeVisible()
+  await expect(plan.getByText('Нет доступа')).toBeVisible()
+  state.failure = false
+  progress.steps[0] = { id: 'a', title: 'Проверить данные', status: 'completed', result: 'Проверено' }
+  await btn(plan, 'Обновить прогресс').click()
+  await expect(plan.getByText('Все шаги учтены · план открыт')).toBeVisible()
+  await expect(plan.getByText('Выполнено 1 из 2')).toBeVisible()
+  await expect(plan.getByText('Пропущено · 1')).toBeVisible()
+  progress.completedAt = '2026-12-17T00:00:00Z'
+  progress.summary = 'Сравнение версий готово'
+  await refresh()
+  await expect(plan.getByText('План закрыт')).toBeVisible()
+  await expect(plan.getByText(progress.summary)).toBeVisible()
+  state.payload.progress = null
+  await refresh()
+  await expect(plan).toHaveCount(0)
+})
+
+test('progress fits a narrow dark drawer and closes it when navigating to a session', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 340, height: 825 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const { state } = await progressFixture(page)
+  await page.goto('/?chat=tests&panel=area')
+  const drawer = page.getByRole('dialog', { name: 'Рабочая область' })
+  await expect(drawer.getByText('В работе · 2')).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  await drawer.screenshot({ path: testInfo.outputPath('mobile.png') })
+  state.payload.progress.steps[2].actor.chatTitle = 'LongTitle'.repeat(30)
+  state.payload.progress.goal = 'LongGoal'.repeat(30)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(drawer.getByText(state.payload.progress.goal)).toBeVisible()
+  expect(await drawer.locator('.workspace-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await btn(drawer, 'Открыть чат «Проверка синхронизации»').click()
+  await expect(drawer).toHaveCount(0)
+})
+
 test('promote a loose chat, attach a repository, start within the area and preserve standalone drafts', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/')

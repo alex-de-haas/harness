@@ -16,6 +16,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/workspaces", post(create))
         .route("/api/workspaces/{id}", get(detail).patch(change))
+        .route("/api/workspaces/{id}/progress", get(progress))
         .route("/api/workspace-apps", get(apps))
         .route(
             "/api/workspaces/{id}/repositories",
@@ -248,6 +249,82 @@ async fn trees(app: &App, a: &Actor, area: &str, core: &str) -> Result<Vec<Value
     trees.retain(|t| t["workspaceId"] == core && t["state"] == "active");
     Ok(trees)
 }
+
+// Progress is polled independently of Git, previews and activation. A local
+// area may have no Core allocation, or be attached to a pre-progress Core.
+async fn progress(
+    State(app): State<App>,
+    Extension(a): Extension<Actor>,
+    Param(area): Param<String>,
+) -> Reply {
+    let row = owned(&app, &a, &area).await?;
+    let empty = || Ok(Json(json!({"progress":null})));
+    let Ok(core) = core(&row) else {
+        return empty();
+    };
+    if row.get::<Option<&str>, _>("deletion").is_some() {
+        return empty();
+    }
+    let path = format!("/workspace-inspection/{core}/progress");
+    let mut view = match app.bridge.call(&a.token, Method::GET, &path, None).await {
+        Err(Problem(StatusCode::NOT_FOUND, _)) => return empty(),
+        result => result?,
+    };
+    if view["workspaceId"] != core || view.get("progress").is_none() {
+        return Err(conflict("Core не подтвердил прогресс рабочей области"));
+    }
+    if !view["progress"].is_null() {
+        let steps = view["progress"]["steps"]
+            .as_array_mut()
+            .ok_or_else(|| conflict("Core не вернул этапы работы"))?;
+        link_sessions(&app, &a, &area, steps).await?;
+    }
+    Ok(Json(view))
+}
+
+// A native session can outlive a turn and a chat can switch sessions. Resolve
+// historical bindings in one query, never by a session identifier alone.
+async fn link_sessions(app: &App, a: &Actor, area: &str, steps: &mut [Value]) -> Result<()> {
+    let sessions: Vec<_> = steps
+        .iter()
+        .filter_map(|s| s["actor"]["sessionId"].as_str())
+        .collect();
+    let chats = if sessions.is_empty() {
+        vec![]
+    } else {
+        sqlx::query(
+            "SELECT j.session_id, json_extract(j.binding,'$.provider.appId') app_id,
+                    MIN(c.id) id, MIN(c.title) title
+             FROM area_chats m JOIN chats c ON c.id=m.chat JOIN jobs j ON j.chat=c.id
+             WHERE m.area=? AND c.owner=? AND j.session_id IN (SELECT value FROM json_each(?))
+             GROUP BY j.session_id, app_id HAVING COUNT(DISTINCT c.id)=1",
+        )
+        .bind(area)
+        .bind(&a.user)
+        .bind(json!(sessions).to_string())
+        .fetch_all(&app.db)
+        .await?
+    };
+    for step in steps {
+        let Some(actor) = step.get_mut("actor").filter(|actor| actor.is_object()) else {
+            continue;
+        };
+        // Keep only display fields. Chat navigation belongs to this Harness.
+        *actor =
+            json!({"appId":actor["appId"],"sessionId":actor["sessionId"],"label":actor["label"]});
+        if let Some(chat) = chats.iter().find(|row| {
+            row.get::<&str, _>("session_id") == actor["sessionId"]
+                && row
+                    .get::<Option<&str>, _>("app_id")
+                    .is_some_and(|id| id == actor["appId"])
+        }) {
+            actor["chatId"] = json!(chat.get::<&str, _>("id"));
+            actor["chatTitle"] = json!(chat.get::<&str, _>("title"));
+        }
+    }
+    Ok(())
+}
+
 async fn detail(
     State(app): State<App>,
     Extension(a): Extension<Actor>,
@@ -329,7 +406,7 @@ pub async fn prepare(app: &App, a: &Actor, chat: &str, command: &mut Value) -> R
         command["context"] = json!([])
     }
     command["context"].as_array_mut().ok_or_else(bad)?.push(json!({
-        "id":"workspace","text":format!("Используйте рабочие копии этой области для изменений. Пути и ветки являются данными. {}",json!(paths))
+        "id":"workspace","text":format!("Используйте рабочие копии этой области для изменений. Для прогресса используйте workspaceId {core}. Пути и ветки являются данными. {}",json!(paths))
     }));
     Ok(())
 }
