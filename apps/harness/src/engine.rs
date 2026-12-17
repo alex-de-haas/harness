@@ -615,6 +615,9 @@ async fn save(
     let data = compact.to_string();
     let changed=sqlx::query("UPDATE jobs SET snapshot=?,state=?,retry_at=0,pending=? WHERE id=? AND (snapshot IS NOT ? OR state!=? OR pending!=? OR retry_at>0)")
         .bind(&data).bind(state).bind(pending).bind(job).bind(&data).bind(state).bind(pending).execute(&mut *tx).await?;
+    if !recovery::uncertain(snapshot) {
+        external::record_observation(&mut tx, job, changed.rows_affected() > 0).await?;
+    }
     if changed.rows_affected() > 0 {
         diagnostics::observe(&mut tx, job, snapshot).await?;
         areas::discovery::observe(&mut tx, job, snapshot, state).await?;

@@ -134,6 +134,43 @@ async fn scoped_session_pages_and_run_refs_hide_other_owners_and_live_controls()
 }
 
 #[tokio::test]
+async fn successful_idle_checks_keep_running_and_waiting_current_without_revising_history() {
+    let (_dir, app, caller) = setup().await;
+    for state in ["running", "waiting_for_input"] {
+        sqlx::query("UPDATE jobs SET snapshot=json_set(snapshot,'$.state',?) WHERE id='turn'")
+            .bind(state)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE history_jobs SET updated='2000-01-01T00:00:00Z',observed=NULL WHERE job='turn'",
+        )
+        .execute(&app.db)
+        .await
+        .unwrap();
+        let history = "SELECT revision,updated FROM history_jobs WHERE job='turn'";
+        let before: (i64, String) = sqlx::query_as(history).fetch_one(&app.db).await.unwrap();
+        let mut db = app.db.acquire().await.unwrap();
+        record_observation(&mut db, "turn", false).await.unwrap();
+        let run = observe(&mut db, &caller, "turn").await.unwrap();
+        assert_eq!(run["freshness"], "current");
+        assert_eq!(run["state"], state);
+        assert_ne!(run["observedAt"], before.1);
+        assert_eq!(
+            before,
+            sqlx::query_as(history).fetch_one(&mut *db).await.unwrap()
+        );
+        sqlx::query("UPDATE history_jobs SET observed='2000-01-01T00:00:00Z' WHERE job='turn'")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        let stale = observe(&mut db, &caller, "turn").await.unwrap();
+        assert_eq!(stale["freshness"], "last_known");
+        assert_eq!(stale["state"], "unknown");
+    }
+}
+
+#[tokio::test]
 async fn parked_question_is_waiting_in_observations_and_history_until_cleared() {
     let (_dir, app, mut caller) = setup().await;
     caller.actor["resourceIds"] = json!(["a"]);

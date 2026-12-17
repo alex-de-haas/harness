@@ -21,6 +21,7 @@ mod launch;
 mod sessions;
 use grants::schedule;
 pub(crate) use grants::{Grants, expire, expire_unsent, pending};
+pub(crate) use sessions::record_observation;
 
 const LIMIT: usize = 1024 * 1024;
 const HISTORY: &str = "conversation-history";

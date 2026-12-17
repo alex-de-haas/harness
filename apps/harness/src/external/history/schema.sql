@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS history_clock (
 INSERT OR IGNORE INTO history_clock VALUES (1,1);
 CREATE TABLE IF NOT EXISTS history_jobs (
     job TEXT PRIMARY KEY REFERENCES jobs(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    revision INTEGER NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL
+    revision INTEGER NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
+    observed TEXT
 );
 CREATE TABLE IF NOT EXISTS history_chats (
     chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
@@ -48,7 +49,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS history_job_insert AFTER INSERT ON jobs
 BEGIN
     UPDATE history_clock SET revision=revision+1;
-    INSERT INTO history_jobs SELECT NEW.id,revision,
+    INSERT INTO history_jobs(job,revision,created,updated) SELECT NEW.id,revision,
       strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM history_clock;
     UPDATE history_chats SET revision=(SELECT revision FROM history_clock),
       updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE chat=NEW.chat;

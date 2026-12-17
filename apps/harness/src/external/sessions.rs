@@ -161,16 +161,34 @@ async fn sessions(
     )
 }
 
+// Record successful checks even when the provider returns exactly the same
+// snapshot. Throttle idle writes without bumping any transcript revision.
+pub(crate) async fn record_observation(
+    db: &mut SqliteConnection,
+    id: &str,
+    changed: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE history_jobs SET observed=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE job=? AND (? OR observed IS NULL OR unixepoch(observed)<=unixepoch()-10)",
+    )
+    .bind(id)
+    .bind(changed)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 async fn row(db: &mut SqliteConnection, caller: &Caller, id: &str) -> Result<SqliteRow> {
     sqlx::query(
-        "SELECT j.chat,j.state,j.pending,h.revision,h.updated,
+        "SELECT j.chat,j.state,j.pending,h.revision,coalesce(h.observed,h.updated) AS updated,
          CASE WHEN j.command IS NOT NULL OR j.snapshot IS NOT NULL THEN j.session_id END AS native,
          (j.snapshot IS NULL AND (j.command IS NULL OR (j.state='cancelled' AND j.stop_id IS NULL))) AS local,
          j.snapshot->>'state' AS observed,
          j.snapshot->>'phase' AS phase,j.snapshot->>'freshness' AS freshness,
          j.snapshot->>'stopConfirmed' IS 1 AS stopped,
          j.snapshot->>'writerScopeClosed' IS 1 AS closed,
-         unixepoch(h.updated)<unixepoch()-90 AS stale
+         unixepoch(coalesce(h.observed,h.updated))<unixepoch()-90 AS stale
          FROM jobs j JOIN chats c ON c.id=j.chat JOIN history_jobs h ON h.job=j.id
          WHERE j.id=? AND c.owner=?
            AND NOT EXISTS (SELECT 1 FROM live_inputs WHERE job=j.id)
