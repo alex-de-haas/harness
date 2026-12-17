@@ -16,7 +16,7 @@
       "Cargo.toml",
       "Cargo.lock"
     ],
-    "commit": "a6ead1182bf7d6f654ea5dc80ca644db6d4a6e91"
+    "commit": "d74ba22c7bc59c5f53eaff9723153127fbc78ff7"
   },
   "runtimeProfiles": [
     {
@@ -49,8 +49,8 @@
         "release": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node scripts/install.mjs windows a6ead1182bf7d6f654ea5dc80ca644db6d4a6e91 x86_64-pc-windows-msvc:31326d74017c637ba7d79fc5f56057dbd6827ce6d977647a311bde1f22e53465",
-          "command": ".\\dist\\haas-codex-provider-a6ead1182bf7d6f654ea5dc80ca644db6d4a6e91.exe",
+          "setup": "node scripts/install.mjs windows d74ba22c7bc59c5f53eaff9723153127fbc78ff7 x86_64-pc-windows-msvc:82b3658aba3b1af367119679d2523351f721325da4bf4b3c8fda72a061b4673d",
+          "command": ".\\dist\\haas-codex-provider-d74ba22c7bc59c5f53eaff9723153127fbc78ff7.exe",
           "ports": [
             {
               "key": "http",
@@ -89,8 +89,8 @@
         "release-unix": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node scripts/install.mjs unix a6ead1182bf7d6f654ea5dc80ca644db6d4a6e91 x86_64-unknown-linux-gnu:4a7abcb9a7c330733a56dbc4074c8ff7ce742767a915374a047b7f2dc6460dc9 aarch64-unknown-linux-gnu:dc9fc6270cad5cb6332f899d829f8026130a7982ed4f57461db9c8e4d02c99b1",
-          "command": "./dist/haas-codex-provider-a6ead1182bf7d6f654ea5dc80ca644db6d4a6e91",
+          "setup": "node scripts/install.mjs unix d74ba22c7bc59c5f53eaff9723153127fbc78ff7 x86_64-unknown-linux-gnu:4a7abcb9a7c330733a56dbc4074c8ff7ce742767a915374a047b7f2dc6460dc9 aarch64-unknown-linux-gnu:dc9fc6270cad5cb6332f899d829f8026130a7982ed4f57461db9c8e4d02c99b1",
+          "command": "./dist/haas-codex-provider-d74ba22c7bc59c5f53eaff9723153127fbc78ff7",
           "ports": [
             {
               "key": "http",
