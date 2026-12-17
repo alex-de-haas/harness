@@ -1,5 +1,6 @@
 import { ArrowUpRight, CircleAlert, CircleCheck, MessageCircleQuestion, ShieldCheck, X } from 'lucide-react'
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { Dictation } from './Voice'
 import { api, requestId } from './api'
 import { requestMark, useAction, useData } from './data'
 import type { Chat, Decision, History, Question } from './model'
@@ -47,7 +48,12 @@ function answer(question: Question, data: FormData) {
   return question.multiple ? values : values[0]
 }
 
-function QuestionFields({ question, draft, busy }: { question: Question; draft?: FormData; busy: boolean }) {
+function QuestionFields({ question, draft, busy, recording, setRecording }: {
+  question: Question; draft?: FormData; busy: boolean
+  recording: string | null; setRecording: (id: string | null) => void
+}) {
+  const field = useRef<HTMLInputElement>(null)
+  const active = recording === question.id
   const name = 'option:' + question.id
   const textName = 'text:' + question.id
   const [selected, select] = useState(String(draft?.get(name) ?? ''))
@@ -66,11 +72,25 @@ function QuestionFields({ question, draft, busy }: { question: Question; draft?:
         {options}
       </RadioGroup>}
     {(question.allowText || !options?.length) &&
-      <Input value={text} name={textName} aria-label={'Ответ · ' + question.text} placeholder="Свой ответ"
-        onChange={event => {
-          edit(event.target.value)
-          if (!question.multiple && event.target.value) select('')
-        }} />}
+      <div className="relative">
+        <Input ref={field} value={text} name={textName} aria-label={'Ответ · ' + question.text} placeholder="Свой ответ"
+          className={active ? 'pr-28' : 'pr-10'}
+          onChange={event => {
+            edit(event.target.value)
+            if (!question.multiple && event.target.value) select('')
+          }} />
+        <div className="absolute inset-y-0 right-1 flex items-center">
+          <Dictation target={field} disabled={busy || recording !== null}
+            active={on => setRecording(on ? question.id : null)}
+            insert={(phrase, start, end) => {
+              const input = field.current!
+              input.setRangeText(phrase, start, end, 'end')
+              // Follow the same selection and draft updates as keyboard input.
+              input.dispatchEvent(new Event('input', { bubbles: true }))
+              input.focus()
+            }} />
+        </div>
+      </div>}
   </fieldset>
 }
 
@@ -90,6 +110,7 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
   const snapshot = inbox ? inboxStarted ?? 0 : started
   const attempt = next && prior?.state === 'submitted' && snapshot > prior.confirmed ? undefined : prior
   const [warning, setWarning] = useState('')
+  const [recording, setRecording] = useState<string | null>(null)
   const action = useAction()
   const busy = action.busy || attempt?.state === 'sending' || attempt?.state === 'dismissing'
   if (attempt?.state === 'dismissed') return inbox ? <p role="status">Вопрос закрыт без ответа</p> : null
@@ -175,6 +196,7 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
       drafts.set(key, new FormData(event.currentTarget))
     }} onSubmit={event => {
       event.preventDefault()
+      if (recording !== null) return
       const data = new FormData(event.currentTarget)
       const entries = decision.questions?.map(q => [q.id, answer(q, data)]) ?? []
       if (!entries.length || entries.some(([, value]) => value === null)) {
@@ -185,9 +207,10 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
       void send({ kind: 'question', answers: Object.fromEntries(entries) })
     }}>
       {decision.questions?.map(question =>
-        <QuestionFields key={question.id} question={question} draft={draft} busy={busy} />)}
+        <QuestionFields key={question.id} question={question} draft={draft} busy={busy}
+          recording={recording} setRecording={setRecording} />)}
       {warning && <p role="alert" className="text-caution">{warning}</p>}
-      <Button size="sm" type="submit" disabled={busy}>Ответить</Button>
+      <Button size="sm" type="submit" disabled={busy || recording !== null}>Ответить</Button>
     </form>}
   </section>
 }

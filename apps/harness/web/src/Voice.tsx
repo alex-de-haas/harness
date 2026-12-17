@@ -58,7 +58,7 @@ function release(job: Capture) {
 }
 
 type DictationProps = {
-  target: RefObject<HTMLTextAreaElement | null>
+  target: RefObject<HTMLTextAreaElement | HTMLInputElement | null>
   disabled?: boolean
   active: (on: boolean) => void
   insert: (text: string, start: number, end: number) => void
@@ -154,7 +154,9 @@ export function Dictation({ target, disabled, active, insert }: DictationProps) 
         if (signal.aborted) return
         const field = target.current
         if (field && result.text.trim()) {
-          const { value, selectionStart: start, selectionEnd: end } = field
+          const { value } = field
+          const start = field.selectionStart ?? value.length
+          const end = field.selectionEnd ?? start
           const prefix = /\S$/.test(value.slice(0, start)) ? ' ' : ''
           const suffix = /^\S/.test(value.slice(end)) ? ' ' : ''
           insert(prefix + result.text + suffix, start, end)
