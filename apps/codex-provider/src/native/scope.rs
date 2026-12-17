@@ -67,10 +67,16 @@ impl Scope {
         // SAFETY: only the verified group whose unreaped leader Rpc owns.
         // Do not wait for killpg(..., 0) to fail: zombies may outlive us.
         // A process that created another group is outside this guarantee.
-        if unsafe { libc::killpg(self.0, libc::SIGKILL) } != 0
-            && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-        {
-            return Err(FAILED);
+        if unsafe { libc::killpg(self.0, libc::SIGKILL) } != 0 {
+            let code = std::io::Error::last_os_error().raw_os_error();
+            // Darwin excludes zombies when signalling a process group and
+            // reports EPERM if none are live. Rpc::close verifies disappearance
+            // after reaping the leader, including this ambiguous case.
+            let empty_candidate =
+                cfg!(target_os = "macos") && code == Some(libc::EPERM) && self.exited()?;
+            if code != Some(libc::ESRCH) && !empty_candidate {
+                return Err(FAILED);
+            }
         }
         self.0 = 0;
         Ok(())
@@ -82,6 +88,26 @@ impl Scope {
             sleep(POLL).await;
         }
         self.terminate()
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn verify_closed(pid: u32) -> Result<()> {
+    let deadline = Instant::now() + GRACE;
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return Err(FAILED);
+    }
+    loop {
+        // SAFETY: query only. After wait(), the ID may be recycled.
+        if unsafe { libc::kill(-(pid as i32), 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(FAILED);
+        }
+        sleep(POLL).await;
     }
 }
 

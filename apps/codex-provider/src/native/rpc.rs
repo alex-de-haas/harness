@@ -253,6 +253,8 @@ impl Rpc {
     }
 
     pub async fn close(mut self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        let pid = self.process_id()?;
         drop(self.input);
         drop(self.output);
         let closed = self.scope.close().await;
@@ -262,6 +264,8 @@ impl Rpc {
             }
             Err(_) => self.process.kill().await?,
         }
+        #[cfg(target_os = "macos")]
+        scope::verify_closed(pid).await?;
         closed
     }
 }
