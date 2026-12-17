@@ -154,8 +154,7 @@ async fn native_preparation_requires_proof_before_moving_a_chat() {
 fn tree_id() -> String {
     "b".repeat(64)
 }
-fn platform() -> Router {
-    let attempts = Arc::new(AtomicUsize::new(0));
+fn sources() -> Router {
     Router::new()
     .route("/sessions/{id}/workspaces",post(async |Param(id):Param<String>,h:HeaderMap,Json(v):Json<Value>|{
         assert_eq!(h[header::AUTHORIZATION],"Bearer service");
@@ -164,6 +163,10 @@ fn platform() -> Router {
         assert_eq!(v["appId"],"example.app");
         Json(json!({"workspaceId":core_id(),"id":tree_id()}))
     }).get(async ||Json(json!({"workspaces":[{"workspaceId":core_id(),"id":tree_id(),"state":"active","path":"/example","branch":"feature"}]}))))
+}
+fn platform() -> Router {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    sources()
     .route("/workspace-inspection",get(async ||Json(json!({"workspaces":[{"id":core_id(),"worktrees":[{"id":tree_id(),"pullRequests":[{"url":"https://github.com/org/repo/pull/42","historical":true}]}]}]}))))
     .route("/workspace-inspection/{id}/participants",get(async ||Json(json!({"id":core_id(),"revision":7}))))
     .route("/workspace-inspection/{id}/worktrees/{tree}",get(async ||Json(json!({"id":tree_id(),"workspaceId":core_id(),
@@ -312,10 +315,9 @@ async fn ambiguous_preparation_reconciles_the_original_allocation_before_unlocki
     assert_eq!(ws["coreId"], core_id());
 }
 
-#[tokio::test]
-async fn real_worktree_revisions_and_recoverable_cleanup() {
-    let f = Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", platform()))
-        .await;
+async fn linked_area(routes: Router) -> (Fixture, String, String) {
+    let f =
+        Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", routes)).await;
     let (path, chat) = area(&f).await;
     f.post(
         &format!("{path}/repositories"),
@@ -324,6 +326,120 @@ async fn real_worktree_revisions_and_recoverable_cleanup() {
         StatusCode::OK,
     )
     .await;
+    (f, path, chat)
+}
+
+#[tokio::test]
+async fn missing_workspace_cleanup_is_local_confirmed_and_owner_scoped() {
+    let deletes = Arc::new(AtomicUsize::new(0));
+    let count = deletes.clone();
+    let routes = sources()
+        .route(
+            "/workspace-inspection/{id}/delete/details",
+            get(async |Param(ws): Param<String>| {
+                assert_eq!(ws, core_id());
+                StatusCode::NOT_FOUND
+            }),
+        )
+        .route(
+            "/workspace-inspection",
+            get(async || Json(json!({"workspaces":[{"id":tree_id()}]}))),
+        )
+        .route(
+            "/workspace-inspection/{id}/delete",
+            post(async move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                StatusCode::NOT_FOUND
+            }),
+        );
+    let (f, path, chat) = linked_area(routes).await;
+    let retained = f.new_chat("unrelated").await;
+    let delete = format!("{path}/delete");
+    let details = format!("{delete}/details");
+    f.get(&details, "other", StatusCode::NOT_FOUND).await;
+    assert_eq!(
+        f.get(&details, "owner", StatusCode::OK).await,
+        json!({"localOnly":true})
+    );
+    let mut command = json!({"requestId":id(),"localOnly":true});
+    f.post(&delete, "owner", &command, StatusCode::BAD_REQUEST)
+        .await;
+    command["confirmed"] = json!(true);
+    f.post(&delete, "other", &command, StatusCode::NOT_FOUND)
+        .await;
+    sqlx::query("UPDATE jobs SET state='running' WHERE chat=?")
+        .bind(&chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    f.post(&delete, "owner", &command, StatusCode::CONFLICT)
+        .await;
+    sqlx::query("UPDATE jobs SET state='cancelled' WHERE chat=?")
+        .bind(&chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    f.post(&delete, "owner", &command, StatusCode::OK).await;
+    assert_eq!(deletes.load(Ordering::SeqCst), 0);
+    f.get(&details, "owner", StatusCode::NOT_FOUND).await;
+    f.get(
+        &format!("/api/chats/{chat}"),
+        "owner",
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    f.get(&retained, "owner", StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn local_cleanup_rechecks_core_and_fails_closed_on_ambiguous_results() {
+    let status = Arc::new(Mutex::new(StatusCode::NOT_FOUND));
+    let details_status = status.clone();
+    let inventory = Arc::new(Mutex::new(json!({"workspaces":[]})));
+    let view = inventory.clone();
+    let routes = sources()
+        .route(
+            "/workspace-inspection/{id}/delete/details",
+            get(async move || (*details_status.lock().await, Json(json!({"trees":[]})))),
+        )
+        .route(
+            "/workspace-inspection",
+            get(async move || Json(view.lock().await.clone())),
+        );
+    let (f, path, chat) = linked_area(routes).await;
+    let delete = format!("{path}/delete");
+    let details = format!("{delete}/details");
+    let command = json!({"requestId":id(),"localOnly":true,"confirmed":true});
+    assert_eq!(
+        f.get(&details, "owner", StatusCode::OK).await["localOnly"],
+        true
+    );
+    for data in [json!({"workspaces":[{"id":core_id()}]}), json!({})] {
+        *inventory.lock().await = data;
+        f.post(&delete, "owner", &command, StatusCode::CONFLICT)
+            .await;
+        f.get(&details, "owner", StatusCode::CONFLICT).await;
+    }
+    *inventory.lock().await = json!({"workspaces":[]});
+    for code in [StatusCode::FORBIDDEN, StatusCode::BAD_GATEWAY] {
+        *status.lock().await = code;
+        f.get(&details, "owner", code).await;
+        f.post(&delete, "owner", &command, code).await;
+    }
+    *status.lock().await = StatusCode::OK;
+    f.post(&delete, "owner", &command, StatusCode::CONFLICT)
+        .await;
+    assert_eq!(
+        f.get(&details, "owner", StatusCode::OK).await,
+        json!({"trees":[]})
+    );
+    f.get(&format!("/api/chats/{chat}"), "owner", StatusCode::OK)
+        .await;
+}
+
+#[tokio::test]
+async fn real_worktree_revisions_and_recoverable_cleanup() {
+    let (f, path, chat) = linked_area(platform()).await;
     let details = f.get(&path, "owner", StatusCode::OK).await;
     assert_eq!(details["detail"]["id"], core_id());
     assert_eq!(
@@ -362,6 +478,13 @@ async fn real_worktree_revisions_and_recoverable_cleanup() {
     let confirm = json!({"confirmed":true,"requestId":id()});
     let pending = f.post(&delete, "owner", &confirm, StatusCode::OK).await;
     assert_eq!(pending["state"], "pending");
+    f.post(
+        &delete,
+        "owner",
+        &json!({"confirmed":true,"requestId":confirm["requestId"],"localOnly":true}),
+        StatusCode::CONFLICT,
+    )
+    .await;
     let summary = f.get("/api/chats", "owner", StatusCode::OK).await;
     assert_eq!(
         summary["workspaces"][0]["deleteRequestId"],
