@@ -77,6 +77,7 @@ echo '{"id":2,"result":{"type":"apiKey"}}'
 read -r thread
 echo '{"id":3,"result":{"thread":{"id":"private-thread"}}}'
 read -r turn
+case "$turn" in *'lost-ack'*) exit 0;; esac
 echo '{"id":4,"result":{"turn":{"id":"active"}}}'
 case "$thread" in
  *'thread/start'*)
@@ -167,6 +168,20 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
             .await
             .unwrap();
         assert_eq!(history.matches("\"type\":\"message.completed\"").count(), 1);
+        assert!(history.contains("event: agent"));
+        for line in history
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+        {
+            let event: Value = serde_json::from_str(line).unwrap();
+            if event["type"] == "run.updated" {
+                assert_eq!(event["data"]["snapshot"]["lastSequence"], event["sequence"]);
+                assert_eq!(event["data"]["snapshot"]["revision"], event["revision"]);
+            }
+            if event["type"] == "decision.requested" {
+                assert_eq!(event["data"]["decisionId"], question["id"]);
+            }
+        }
         assert!(!history.contains("private-thread"));
         let session = agent.session(&sid).await.unwrap();
         assert_eq!(session["nativeState"], "available");
@@ -184,6 +199,45 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         let late = agent.start_run(&sid, &cancelled, &resume).await.unwrap();
         assert_eq!(late["state"], "cancelled");
         assert_eq!(late["stopConfirmed"], true);
+        sqlx::query("UPDATE runs SET terminal=0,process_id=? WHERE id=?")
+            .bind(std::process::id())
+            .bind(&cancelled)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        journal::recover(&app).await.unwrap();
+        let interrupted = agent.run(&cancelled).await.unwrap();
+        assert_eq!(interrupted["stopConfirmed"], false);
+        assert_eq!(interrupted["state"], "unknown");
+        sqlx::query("UPDATE runs SET process_id=NULL WHERE id=?")
+            .bind(&cancelled)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        journal::reap(&app).await.unwrap();
+        let failed = agent.run(&cancelled).await.unwrap();
+        assert_eq!(failed["stopConfirmed"], true);
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["effects"]["certainty"], "unknown");
+        let session = agent.session(&sid).await.unwrap();
+        resume["expectedSessionRevision"] = session["revision"].clone();
+        resume["input"]["text"] = json!("lost-ack");
+        let lost = id();
+        agent.start_run(&sid, &lost, &resume).await.unwrap();
+        let unknown = wait(&agent, &lost, |s| s["phase"] == "interrupted").await;
+        assert_eq!(unknown["state"], "unknown");
+        assert_eq!(unknown["effects"]["certainty"], "unknown");
+        assert_eq!(unknown["stopConfirmed"], false);
+        assert_eq!(
+            agent.start_run(&sid, &lost, &resume).await.unwrap(),
+            unknown
+        );
+        journal::reap(&app).await.unwrap();
+        let closed = agent.run(&lost).await.unwrap();
+        assert_eq!(closed["deliveryOutcome"], "unknown");
+        assert_eq!(closed["stopConfirmed"], true);
+        assert_eq!(closed["effects"]["certainty"], "unknown");
+        assert_eq!(closed["result"]["error"]["retryable"], false);
         server.abort();
     }
 }

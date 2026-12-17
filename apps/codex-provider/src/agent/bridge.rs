@@ -211,6 +211,7 @@ pub async fn prepare(
         .to_owned(),
     };
     let turn = native::Turn {
+        tracking: Some((app.db.clone(), string(&job.snapshot["ref"]["id"])?.into())),
         thread: job.thread.clone(),
         model,
         effort: selected["reasoningEffort"].as_str().map(str::to_owned),

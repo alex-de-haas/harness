@@ -199,8 +199,8 @@ pub async fn start(
         "liveInput":false,"stopConfirmed":false,"freshness":"current","observedAt":now(),"configurationRevision":"1",
         "lastSequence":"0","cursor":"0","pending":[],"messages":[],"tools":[],"outputs":[],"agents":[],
         "effects":{"certainty":"known","unresolvedCallIds":[]}});
-    sqlx::query("INSERT INTO runs(id,owner,session,account,admission,digest,snapshot) VALUES(?,?,?,?,?,?,?)")
-        .bind(run).bind(&auth.owner).bind(sid).bind(string(&account["id"])?).bind(string(&auth.actor["admissionRef"])?).bind(&auth.hash).bind(snap.to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO runs(id,owner,session,account,admission,digest,snapshot,workspace) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(run).bind(&auth.owner).bind(sid).bind(string(&account["id"])?).bind(string(&auth.actor["admissionRef"])?).bind(&auth.hash).bind(snap.to_string()).bind(!array(&input["resources"]).is_empty()).execute(&mut *tx).await?;
     sqlx::query("UPDATE sessions SET revision=revision+1 WHERE id=?")
         .bind(sid)
         .execute(&mut *tx)

@@ -104,10 +104,17 @@ pub fn routes() -> Router<App> {
         .layer(DefaultBodyLimit::max(1 << 20))
 }
 pub async fn cleanup(app: App) {
+    let mut next_cleanup = std::time::Instant::now() + Duration::from_secs(3600);
     loop {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-        if delivery::expire(&app).await.is_err() {
-            eprintln!("delivery cleanup failed");
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        if journal::reap(&app).await.is_err() {
+            eprintln!("interrupted run check failed");
+        }
+        if std::time::Instant::now() >= next_cleanup {
+            if delivery::expire(&app).await.is_err() {
+                eprintln!("delivery cleanup failed");
+            }
+            next_cleanup = std::time::Instant::now() + Duration::from_secs(3600);
         }
     }
 }

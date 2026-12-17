@@ -13,6 +13,7 @@ pub struct Config {
 }
 
 pub struct Turn {
+    pub tracking: Option<(sqlx::SqlitePool, String)>,
     pub thread: Option<String>,
     pub model: String,
     pub effort: Option<String>,
@@ -162,6 +163,27 @@ async fn begin(
             .iter()
             .map(|path| json!({"type":"localImage","path":path})),
     );
+    // Admission may be interrupted between spawning app-server and sending
+    // the first prompt. Persist PID and thread before crossing that boundary.
+    if let Some((db, run)) = &turn.tracking {
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+        let saved = sqlx::query(
+            "UPDATE runs SET process_id=? WHERE id=? AND terminal=0 AND process_id IS NULL",
+        )
+        .bind(rpc.process_id()?)
+        .bind(run)
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() != 1 {
+            return Err(inactive());
+        }
+        sqlx::query("UPDATE sessions SET thread=? WHERE id=(SELECT session FROM runs WHERE id=?)")
+            .bind(&thread)
+            .bind(run)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
     let response = rpc.call("turn/start", json!({
         "threadId":thread, "input":input, "model":turn.model, "effort":turn.effort, "environments":[],
         "approvalPolicy":"on-request", "sandboxPolicy":{"type":"readOnly","networkAccess":false}

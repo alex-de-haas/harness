@@ -37,7 +37,20 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
         }
         match tokio::time::timeout(Duration::from_secs(14), &mut task).await {
             Ok(Ok(Ok(()))) => (),
-            Ok(Ok(Err(e))) if snap["phase"] == "preparing" => return Err(e),
+            Ok(Ok(Err(e))) => {
+                // Only absence of the durable send fence proves the prompt
+                // could not have reached Codex. The start reply can be lost.
+                let before_send =
+                    sqlx::query_scalar::<_, bool>("SELECT process_id IS NULL FROM runs WHERE id=?")
+                        .bind(&run)
+                        .fetch_one(&app.db)
+                        .await;
+                return if matches!(before_send, Ok(true)) {
+                    Err(e)
+                } else {
+                    Ok("unknown")
+                };
+            }
             Ok(_) => return Ok("unknown"),
             Err(_) => {
                 task.abort();
@@ -72,7 +85,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     if status != "unknown" && leases.is_empty() && snap["effects"]["certainty"] == "known" {
         snap["writerScopeClosed"] = true.into();
     }
-    if dir.parent() == Some(app.data.as_path()) && uuid(&run).is_ok() {
+    if status != "unknown" && dir.parent() == Some(app.data.as_path()) && uuid(&run).is_ok() {
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
     app.active.commands.lock().await.remove(&run);

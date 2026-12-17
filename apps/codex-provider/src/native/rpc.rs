@@ -135,8 +135,28 @@ fn process(config: &Config) -> Result<tokio::process::Command> {
 }
 
 impl Rpc {
+    pub fn process_id(&self) -> Result<u32> {
+        self.process.id().ok_or_else(protocol)
+    }
     pub async fn start(config: &Config) -> Result<Self> {
-        let mut process = process(config)?.spawn()?;
+        let mut command = process(config)?;
+        // A freshly installed Unix binary can still have a writer closing
+        // its descriptor. ETXTBSY proves exec did not run any user code.
+        #[cfg(unix)]
+        let mut process = {
+            let mut attempts = 0;
+            loop {
+                match command.spawn() {
+                    Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 3 => {
+                        attempts += 1;
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    result => break result?,
+                }
+            }
+        };
+        #[cfg(not(unix))]
+        let mut process = command.spawn()?;
         let mut rpc = Self {
             input: process.stdin.take().ok_or_else(protocol)?,
             output: BufReader::new(process.stdout.take().ok_or_else(protocol)?),

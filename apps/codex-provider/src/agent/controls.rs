@@ -53,7 +53,7 @@ pub async fn submit(
             let snapshot = json!({"ref":a.reference(run),"generation":generation,"revision":"1","state":"cancelled",
                 "phase":"terminal","sessionId":sid,"configurationRevision":session["configurationRevision"],
                 "stopConfirmed":true,"writerScopeClosed":true,"freshness":"current","observedAt":now(),
-                "effects":{"certainty":"known","unresolvedCallIds":[]},"lastSequence":"0","cursor":"0","pending":[]});
+                "effects":{"certainty":"known","unresolvedCallIds":[]},"lastSequence":"0","cursor":"0","pending":[],"messages":[],"outputs":[],"tools":[],"agents":[]});
             let inserted = sqlx::query(
                 "INSERT INTO runs(id,owner,session,account,admission,digest,terminal,snapshot)
                 VALUES(?,?,?,?,?,?,1,?) ON CONFLICT DO NOTHING",

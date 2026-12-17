@@ -128,6 +128,15 @@ pub async fn record(
     s["cursor"] = s["lastSequence"].clone();
     bump(s);
     project(s, kind, source, &data)?;
+    let snapshot = bounded(s)?;
+    let data = match kind {
+        "run.updated" => json!({"snapshot":serde_json::from_str::<Value>(&snapshot)?}),
+        "decision.requested" => {
+            json!({"decisionId":data["decision"]["id"],"decision":data["decision"]})
+        }
+        "extension" => json!({"namespace":"haas.codex-provider.output","output":data["output"]}),
+        _ => data,
+    };
     let event = json!({"schemaVersion":"agent-event.1","runId":s["ref"]["id"],"generation":s["generation"],
         "sequence":s["lastSequence"],"revision":s["revision"],"occurredAt":s["observedAt"],"type":kind,"source":source,"data":data});
     let run = string(&s["ref"]["id"])?;
@@ -138,7 +147,7 @@ pub async fn record(
         .execute(&mut *db)
         .await?;
     sqlx::query("UPDATE runs SET snapshot=? WHERE id=?")
-        .bind(bounded(s)?)
+        .bind(snapshot)
         .bind(run)
         .execute(db)
         .await?;
@@ -157,6 +166,7 @@ pub async fn finish(app: &App, s: &mut Value, state: &str) -> Result<()> {
     });
     s["stopConfirmed"] = json!(state != "unknown");
     if state == "unknown" {
+        s["writerScopeClosed"] = json!(false);
         s["effects"]["certainty"] = json!("unknown");
     }
     if state != "succeeded" {
@@ -204,7 +214,8 @@ pub async fn finish(app: &App, s: &mut Value, state: &str) -> Result<()> {
     let status = json!({"state":s["state"],"phase":s["phase"],"stopConfirmed":s["stopConfirmed"]});
     record(&mut tx, s, "run.updated", &root(), status).await?;
     let run = string(&s["ref"]["id"])?;
-    sqlx::query("UPDATE runs SET terminal=1 WHERE id=?")
+    sqlx::query("UPDATE runs SET terminal=? WHERE id=?")
+        .bind(state != "unknown")
         .bind(run)
         .execute(&mut *tx)
         .await?;
@@ -225,6 +236,68 @@ pub async fn recover(app: &App) -> Result<()> {
         // A restart is not evidence that the remote turn did or did not finish.
         let mut snapshot: Value = serde_json::from_str(&row)?;
         finish(app, &mut snapshot, "unknown").await?;
+    }
+    reap(app).await
+}
+
+// Check for exit only. Never signal or terminate an unrelated process when
+// a PID has been recycled or access is denied.
+#[cfg(unix)]
+fn gone(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: signal zero checks existence and sends no signal.
+    unsafe {
+        libc::kill(pid as i32, 0) == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+#[cfg(windows)]
+fn gone(pid: u32) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError},
+        System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: query-only handle, closed exactly once, exit code is local.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return GetLastError() == ERROR_INVALID_PARAMETER;
+        }
+        let mut status = 0;
+        let exited = GetExitCodeProcess(handle, &mut status) != 0 && status != 259;
+        CloseHandle(handle);
+        exited
+    }
+}
+pub async fn reap(app: &App) -> Result<()> {
+    let rows=sqlx::query("SELECT snapshot,process_id,workspace,admission FROM runs WHERE terminal=0 AND json_extract(snapshot,'$.phase')='interrupted'").fetch_all(&app.db).await?;
+    for row in rows {
+        if row
+            .get::<Option<u32>, _>("process_id")
+            .is_some_and(|pid| !gone(pid))
+        {
+            continue;
+        }
+        let mut s: Value = serde_json::from_str(row.get("snapshot"))?;
+        let run = uuid(string(&s["ref"]["id"])?)?;
+        if row.get::<bool, _>("workspace")
+            && bridge::release(app, row.get("admission"), &s["generation"])
+                .await
+                .is_err()
+        {
+            continue;
+        }
+        let _ = tokio::fs::remove_dir_all(app.data.join(format!("turn-{run}"))).await;
+        // The local worker has now demonstrably exited. Keep the delivery
+        // outcome explicitly unknown even when releasing its execution slot.
+        s["deliveryOutcome"] = json!("unknown");
+        s["result"] = json!({"status":"failed","error":{"code":"provider_interrupted","retryable":false,"message":"Процесс Codex завершился без подтверждения результата. Проверьте изменения перед повторной отправкой."}});
+        finish(app, &mut s, "failed").await?;
     }
     Ok(())
 }
@@ -248,7 +321,12 @@ pub async fn stream(app: App, s: Value, after: Option<&String>, auth: Value) -> 
                 if let Some(text) = row.get::<Option<String>, _>("event") {
                     pos += 1;
                     return Some((
-                        Ok::<_, Infallible>(Event::default().id(pos.to_string()).data(text)),
+                        Ok::<_, Infallible>(
+                            Event::default()
+                                .event("agent")
+                                .id(pos.to_string())
+                                .data(text),
+                        ),
                         (app, run, pos, checked, auth),
                     ));
                 }
