@@ -53,6 +53,10 @@ Each new run uses the approved names for available sources within the provider l
 
 ### Diagnostics and recovery
 
+During dictation startup, the spinner stays visible until Harness has the selected speech connection and receives input from a live microphone. The meter appears on the first nonzero PCM sample. If an active track supplies 1.5 seconds of digital silence, **Тихо** appears with the stop button until a signal arrives. Recording includes the first audio blocks even if the connection lookup is still pending.
+
+To investigate a slow start, enable debug messages in the browser console and filter for `[Harness] Dictation startup`. Times are milliseconds since the click. Compare `stream` (microphone access), `connected` (audio graph), `firstBlock`, `firstSignal`, `binding` (connection lookup) and `ready` or `failed`. A quiet start logs again when the signal arrives. These local messages contain timing only.
+
 Open the chart icon in a chat for a breakdown by turn, or switch to its workspace for a session summary. The table shows execution status, repeats and the size of each argument list and result. Scissors indicate that the diagnostic copy is incomplete. They do not tell you how much the agent saw. Expand a call to load its arguments and result. The analysis draft uses aggregate metrics and keeps these texts private.
 
 Harness stores tool text in separate SQLite tables. For each new input and output it retains up to 8 KiB. Larger values keep the first 6 KiB and last 2 KiB, shortened at UTF-8 character boundaries. Compatible providers measure the original bytes, SHA-256 digest and tokens before clipping. Older excerpts are preserved on upgrade and missing original measurements stay unknown. Backups can contain sensitive data.
