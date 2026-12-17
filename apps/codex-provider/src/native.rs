@@ -122,6 +122,7 @@ async fn begin(
     config: &Config,
     turn: &Turn,
     events: &mpsc::Sender<Value>,
+    start_attempted: &mut bool,
 ) -> Result<(Rpc, String, String)> {
     let mut rpc = Rpc::start(config).await?;
     let mut params = json!({
@@ -184,6 +185,7 @@ async fn begin(
             .await?;
         tx.commit().await?;
     }
+    *start_attempted = true;
     let response = rpc.call("turn/start", json!({
         "threadId":thread, "input":input, "model":turn.model, "effort":turn.effort, "environments":[],
         "approvalPolicy":"on-request", "sandboxPolicy":{"type":"readOnly","networkAccess":false}
@@ -205,8 +207,9 @@ pub async fn run(
 ) -> Result<()> {
     // Cancellation must also work during a slow login/start. Never send text
     // until Codex has assigned and confirmed the expected turn ID.
+    let mut start_attempted = false;
     let ready = {
-        let start = begin(&config, &turn, &events);
+        let start = begin(&config, &turn, &events, &mut start_attempted);
         tokio::pin!(start);
         loop {
             tokio::select! {
@@ -234,6 +237,10 @@ pub async fn run(
         .await;
         let _ = rpc.close().await;
         status?
+    } else if start_attempted {
+        // Cancellation interrupted turn/start before its acknowledgement.
+        // Let the worker check the durable send fence just like a lost reply.
+        return Err(protocol());
     } else {
         "cancelled"
     };

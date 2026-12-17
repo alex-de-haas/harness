@@ -62,6 +62,17 @@ mod end_to_end {
         }
         panic!("run did not reach expected state")
     }
+    async fn reap_after_exit(app: &App, agent: &hosty_app::Agent, run: &str) -> Value {
+        for _ in 0..200 {
+            journal::reap(app).await.unwrap();
+            let snapshot = agent.run(run).await.unwrap();
+            if snapshot["stopConfirmed"] == true {
+                return snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("native process did not exit")
+    }
     #[tokio::test]
     async fn real_sdk_session_stream_controls_replay_and_resume() {
         let dir = tempfile::tempdir().unwrap();
@@ -77,7 +88,10 @@ echo '{"id":2,"result":{"type":"apiKey"}}'
 read -r thread
 echo '{"id":3,"result":{"thread":{"id":"private-thread"}}}'
 read -r turn
-case "$turn" in *'lost-ack'*) exit 0;; esac
+case "$turn" in
+ *'lost-ack'*) exit 0;;
+ *'cancel-during-start'*) : > "${0%/*}/waiting-for-ack"; read -r unexpected; exit 33;;
+esac
 echo '{"id":4,"result":{"turn":{"id":"active"}}}'
 case "$thread" in
  *'thread/start'*)
@@ -232,12 +246,25 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
             agent.start_run(&sid, &lost, &resume).await.unwrap(),
             unknown
         );
-        journal::reap(&app).await.unwrap();
-        let closed = agent.run(&lost).await.unwrap();
+        let closed = reap_after_exit(&app, &agent, &lost).await;
         assert_eq!(closed["deliveryOutcome"], "unknown");
         assert_eq!(closed["stopConfirmed"], true);
         assert_eq!(closed["effects"]["certainty"], "unknown");
         assert_eq!(closed["result"]["error"]["retryable"], false);
+        let raced = id();
+        resume["expectedSessionRevision"] = agent.session(&sid).await.unwrap()["revision"].clone();
+        resume["input"]["text"] = json!("cancel-during-start");
+        let starting = agent.start_run(&sid, &raced, &resume).await.unwrap();
+        wait(&agent, &raced, |_| fs.join("waiting-for-ack").exists()).await;
+        let stop = json!({"requestId":id(),"expectedGeneration":starting["generation"]});
+        agent.cancel(&raced, &stop).await.unwrap();
+        let pending = wait(&agent, &raced, |s| s["phase"] == "interrupted").await;
+        assert_eq!(pending["state"], "unknown");
+        assert_eq!(pending["stopConfirmed"], false);
+        assert_eq!(pending["effects"]["certainty"], "unknown");
+        let after_exit = reap_after_exit(&app, &agent, &raced).await;
+        assert_eq!(after_exit["deliveryOutcome"], "unknown");
+        assert_eq!(after_exit["result"]["error"]["retryable"], false);
         let mut concurrent = end.clone();
         journal::effect(&app, &mut concurrent, "unconfirmed", true)
             .await
