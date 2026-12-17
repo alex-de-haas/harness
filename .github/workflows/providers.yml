@@ -1,0 +1,167 @@
+name: Native providers
+on:
+  workflow_call:
+    inputs:
+      provider:
+        type: string
+        required: true
+
+env:
+  PROVIDER: ${{ inputs.provider }}
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          # macOS arm64 builds are paused due to hosted runner capacity.
+          # Restore the matrix entry and scripts/install.mjs target together.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validate provider settings and package metadata
+        run: |
+          if [[ "$PROVIDER" == codex-provider ]]; then
+            node --check "apps/$PROVIDER/settings/settings.js"
+          else
+            node --check providers/runtime/settings.js
+          fi
+          shopt -s nullglob
+          node --test scripts/install.test.mjs "apps/$PROVIDER"/scripts/*.test.mjs
+          cargo +stable metadata --format-version 1 --no-deps --locked > metadata.json
+          node <<'JS'
+          const assert = require("node:assert/strict");
+          const provider = process.env.PROVIDER;
+          const path = "apps/" + provider + "/manifest.json";
+          const manifest = require("./" + path);
+          const pkg = require("./metadata.json").packages.find(p => p.name === "haas-" + provider);
+          assert.equal(manifest.id, "haas." + provider);
+          assert.equal(manifest.version, pkg.version);
+          assert.equal(manifest.source.manifestPath, path);
+          assert.equal(manifest.defaultRuntime, "release");
+          assert.equal(manifest.services[0].runtimes.release.type, "localCommand");
+          assert.deepEqual(manifest.backup, {mode: "settings-only", files: ["connections.json"]});
+          JS
+      - name: Check provider formatting and lints
+        run: |
+          cargo +stable fmt --check -p "haas-$PROVIDER"
+          cargo +stable clippy --locked -p "haas-$PROVIDER" --all-targets -- -D warnings
+      - name: Run native tests
+        run: cargo +stable test --locked -p "haas-$PROVIDER"
+      - name: Build native provider
+        run: cargo +stable build --release --locked -p "haas-$PROVIDER" --target ${{ matrix.target }}
+      - name: Package native binary
+        run: |
+          suffix=${{ runner.os == 'Windows' && '.exe' || '' }}
+          cp "target/${{ matrix.target }}/release/haas-$PROVIDER${suffix}" "haas-$PROVIDER-${{ matrix.target }}${suffix}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: haas-${{ inputs.provider }}-${{ matrix.target }}
+          path: haas-${{ inputs.provider }}-${{ matrix.target }}*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish reviewed provider binaries
+    needs: native
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alex-de-haas/harness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency: ${{ inputs.provider }}-preview
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check version before publishing any binaries
+        id: preview
+        run: |
+          branch="refs/remotes/origin/$PROVIDER-preview"
+          path="apps/$PROVIDER/manifest.json"
+          if git show-ref --verify --quiet "$branch"; then
+            git show "$branch:$path" > "$RUNNER_TEMP/live.json"
+            git merge-base --is-ancestor "$(jq -er .source.commit "$RUNNER_TEMP/live.json")" "$GITHUB_SHA"
+          fi
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import { readFileSync, existsSync } from 'node:fs';
+          import { shouldPublish } from './scripts/release.mjs';
+          const read = path => JSON.parse(readFileSync(path, 'utf8'));
+          const source = read('apps/' + process.env.PROVIDER + '/manifest.json');
+          const live = process.env.RUNNER_TEMP + '/live.json';
+          console.log("publish=" + shouldPublish(source, existsSync(live) ? read(live) : undefined));
+          JS
+      - uses: actions/download-artifact@v8.0.2
+        if: steps.preview.outputs.publish == 'true'
+        with:
+          pattern: haas-${{ inputs.provider }}-*
+          merge-multiple: true
+          path: binaries
+      - name: Pin source and binary digests in the preview manifest
+        if: steps.preview.outputs.publish == 'true'
+        run: |
+          node scripts/release.mjs "apps/$PROVIDER/manifest.json" binaries "$GITHUB_SHA" manifest.json
+          cp LICENSE "apps/$PROVIDER/assets/NOTICE.txt" binaries/
+      - name: Publish a commit-specific GitHub release
+        if: steps.preview.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$PROVIDER-$GITHUB_SHA"
+          version=$(jq -er .version manifest.json)
+          name=$(jq -er .name manifest.json)
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "$name $version (${GITHUB_SHA:0:8})" \
+              --notes "Native binaries for haas.$PROVIDER. See apps/$PROVIDER/README.md for installation." binaries/*
+          fi
+          # A retried build must never overwrite a release already in use.
+          for file in binaries/haas-"$PROVIDER"-*; do
+            curl --fail --silent --show-error --location --proto '=https' --retry 5 --retry-all-errors --max-time 120 \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/${file##*/}" -o "$RUNNER_TEMP/download"
+            cmp "$file" "$RUNNER_TEMP/download"
+          done
+      - name: Advance the separate provider manifest channel
+        if: steps.preview.outputs.publish == 'true'
+        run: |
+          set -eu
+          branch="$PROVIDER-preview"
+          path="apps/$PROVIDER/manifest.json"
+          parents=()
+          if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            parents=(-p "origin/$branch")
+          fi
+          cp manifest.json "$path"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/provider-index"
+          git read-tree --empty
+          git add "$path" "apps/$PROVIDER/assets"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          next=$(git commit-tree "$(git write-tree)" "${parents[@]}" -m "$PROVIDER preview $GITHUB_SHA")
+          git push origin "$next:refs/heads/$branch"

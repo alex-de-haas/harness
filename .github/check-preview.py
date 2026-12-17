@@ -6,20 +6,12 @@ import re
 import subprocess
 import tomllib
 
+from changes import changed
+
 
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
-
-
-def harness_lock(revision):
-    """Only the sibling app's own version is independent of the Harness release."""
-    data = subprocess.check_output(["git", "show", f"{revision}:Cargo.lock"])
-    lock = tomllib.loads(data.decode("utf-8"))
-    for package in lock["package"]:
-        if package["name"] == "haas-codex-provider" and "source" not in package:
-            del package["version"]
-    return lock
 
 
 app = Path("apps/harness")
@@ -47,9 +39,7 @@ publish = True
 if subprocess.run(["git", "show-ref", "--quiet", "--verify", ref]).returncode == 0:
     previous = json.loads(subprocess.check_output(["git", "show", f"{ref}:{manifest_path.as_posix()}"]))["version"]
     if previous == version:
-        diff = subprocess.run(["git", "diff", "--quiet", ref, "HEAD", "--",
-                               "apps/harness", "Cargo.toml", "Dockerfile", ".dockerignore"])
-        require(diff.returncode == 0 and harness_lock(ref) == harness_lock("HEAD"),
+        require("harness" not in changed(ref, runtime_only=True),
                 "Bump the Harness version before changing preview runtime files")
         publish = False
     else:

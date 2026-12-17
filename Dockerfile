@@ -11,7 +11,10 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY apps/harness/Cargo.toml apps/harness/Cargo.toml
 COPY apps/codex-provider/Cargo.toml apps/codex-provider/Cargo.toml
-RUN mkdir -p apps/codex-provider/src && touch apps/codex-provider/src/main.rs
+COPY apps/claude-code-provider/Cargo.toml apps/claude-code-provider/Cargo.toml
+COPY apps/ollama-provider/Cargo.toml apps/ollama-provider/Cargo.toml
+# Cargo resolves the whole workspace but only builds haas-harness.
+RUN for app in apps/*-provider; do mkdir -p "$app/src" && touch "$app/src/main.rs"; done
 COPY apps/harness/src/ apps/harness/src/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

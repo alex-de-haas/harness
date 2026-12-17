@@ -15,6 +15,9 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 mod backup;
+const COOKIE: &str = "haas_codex_session=";
+const REQUEST_HEADER: &str = "x-codex-request";
+#[path = "../../../providers/agent/browser.rs"]
 mod browser;
 mod credentials;
 mod login;
@@ -129,6 +132,8 @@ pub async fn init(app: &App) -> Result<()> {
     }
     Ok(())
 }
+const CSS: &str = include_str!("../settings/settings.css");
+const JS: &str = include_str!("../settings/settings.js");
 
 fn enabled(row: &SqliteRow, kind: &str) -> bool {
     match kind {

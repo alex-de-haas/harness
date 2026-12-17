@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "app-feeds.0.1",
+  "appId": "haas.ollama-provider",
+  "feeds": [
+    {
+      "id": "preview",
+      "manifestRef": "https://raw.githubusercontent.com/alex-de-haas/harness/ollama-provider-preview/apps/ollama-provider/manifest.json",
+      "default": true
+    }
+  ]
+}

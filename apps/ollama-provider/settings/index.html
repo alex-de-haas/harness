@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru" data-provider="haas.ollama-provider">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подключения · Ollama Provider</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/settings.css">
+  <script defer src="/settings.js"></script>
+</head>
+<body>
+  <header>
+    <div><img src="/icon.svg" width="28" height="28" alt="">Ollama Provider</div>
+    <button id="logout" hidden>Выйти</button>
+  </header>
+  <main>
+    <section id="welcome" class="card">
+      <h1>Подключения</h1>
+      <p id="status" role="status">Проверяем доступ…</p>
+      <button id="signin" class="primary" hidden>Войти через Core</button>
+    </section>
+    <section id="panel" hidden>
+      <div class="title">
+        <h1>Подключения <span id="count"></span></h1>
+        <button id="add" class="primary">＋ Добавить</button>
+      </div>
+      <p>Укажите адрес работающего сервера Ollama. Модели загружаются с этого сервера.</p>
+      <div class="card" id="rows"></div>
+    </section>
+    <p id="toast" role="alert" hidden></p>
+  </main>
+  <dialog id="dialog">
+    <form id="edit">
+      <h2 id="heading"></h2>
+      <label>Название<input id="name" required maxlength="100" autocomplete="off"></label>
+      <div id="credentials">
+        <label>Сервер Ollama<input id="endpoint" type="url" required value="http://127.0.0.1:11434"></label>
+        <label>Авторизация<select id="auth"><option value="none">Без авторизации</option><option value="api-key">Ключ API</option></select></label>
+        <label id="secretLabel">Секрет<input type="password" id="secret" autocomplete="new-password"></label>
+        <p id="hint"></p>
+      </div>
+
+      <p role="alert" id="validation" hidden></p>
+      <footer><button id="delete" type="button">Удалить</button><button type="button" id="cancel">Отмена</button><button class="primary" type="submit">Сохранить</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>

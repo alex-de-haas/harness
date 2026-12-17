@@ -61,7 +61,7 @@
   .resizer:hover, .resizer:active { background: linear-gradient(to right, transparent 3px, var(--color-active) 3px 5px, transparent 5px); }
   .modal { @apply fixed top-1/2 left-1/2 z-40 flex max-h-[90dvh] w-[min(94vw,480px)] -translate-1/2 flex-col overflow-hidden rounded-xl border bg-paper shadow-xl; }
   .menu { @apply z-50 min-w-44 rounded-lg border bg-paper p-1 shadow-lg; }
-  .menu [role=menuitem] { @apply flex cursor-pointer items-center gap-2 rounded-md p-2 outline-none data-highlighted:bg-soft; }
+  .menu :is([role=menuitem], [role=menuitemradio]) { @apply flex cursor-pointer items-center gap-2 rounded-md p-2 outline-none data-highlighted:bg-soft; }
   .fields { @apply flex flex-col gap-4; }
   .fields label { @apply flex min-w-0 flex-col gap-1.5 font-medium; }
   .user-message { @apply w-fit max-w-[84%] rounded-[14px] rounded-br-[5px] border bg-soft px-[17px] py-[13px] leading-[23px] whitespace-pre-wrap; }

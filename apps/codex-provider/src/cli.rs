@@ -62,7 +62,9 @@ impl Drop for ProbeHome {
 pub(crate) async fn check(codex: &Path, data: &Path, limit: Duration) -> Result<PathBuf> {
     let executable = binary(codex)?;
     let path = data.join(format!(".cli-check-{}", uuid::Uuid::new_v4()));
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&path).map_err(|_| {

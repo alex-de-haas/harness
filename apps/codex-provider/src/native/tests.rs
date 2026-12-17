@@ -75,6 +75,7 @@ expect '"method":"initialized"'
 
     fn turn() -> Turn {
         Turn {
+            native_tools: true,
             approval: ApprovalMode::User,
             roots: vec![],
             tracking: None,

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "app-feeds.0.1",
+  "appId": "haas.claude-code-provider",
+  "feeds": [
+    {
+      "id": "preview",
+      "manifestRef": "https://raw.githubusercontent.com/alex-de-haas/harness/claude-code-provider-preview/apps/claude-code-provider/manifest.json",
+      "default": true
+    }
+  ]
+}
