@@ -184,14 +184,22 @@ pub(super) async fn drive(
             {
                 child_turns.insert(id.to_owned(), child_turn.to_owned());
             }
-            if method == "turn/completed" {
+            if method == "turn/completed"
+                && child_turns
+                    .get(id)
+                    .is_some_and(|active| params["turn"]["id"] == *active)
+            {
                 child_turns.remove(id);
             }
         }
-        let child_tool = method == "item/tool/call"
-            && child
-                .and_then(|id| child_turns.get(id))
-                .is_some_and(|id| params["turnId"] == *id);
+        // A child may acquire its own worktree. Only the exact running
+        // child turn may use the same lease checks as the root.
+        let child_tool = matches!(
+            method,
+            "item/tool/call" | "item/permissions/requestApproval"
+        ) && child
+            .and_then(|id| child_turns.get(id))
+            .is_some_and(|id| params["turnId"] == *id);
         if let Some(id) = message.get("id").filter(|v| !v.is_null()) {
             let key = id.to_string();
             if requests.contains_key(&key) {

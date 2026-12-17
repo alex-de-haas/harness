@@ -109,6 +109,46 @@ echo '{"id":4,"result":{"data":[{"model":"c","isDefault":true,"supportedReasonin
     }
 
     #[tokio::test]
+    async fn only_current_child_turn_reaches_workspace_permission_checks() {
+        let (_dir, config) = fake(
+            r#"
+expect '"method":"thread/start"'
+echo '{"id":2,"result":{"thread":{"id":"thread"}}}'
+expect '"method":"turn/start"'
+echo '{"id":3,"result":{"turn":{"id":"turn"}}}'
+echo '{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"id":"a","type":"collabAgentToolCall","tool":"spawnAgent","senderThreadId":"thread","status":"completed","receiverThreadIds":["child"]}}}'
+echo '{"method":"turn/started","params":{"threadId":"child","turn":{"id":"active"}}}'
+echo '{"id":21,"method":"item/permissions/requestApproval","params":{"threadId":"unknown","turnId":"active"}}'
+expect '"permissions":{}'
+echo '{"id":22,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"stale"}}'
+expect '"permissions":{}'
+echo '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"stale"}}}'
+echo '{"id":23,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"active","permissions":{"fileSystem":{"write":["/tree"]}}}}'
+expect '"write":["/tree"]'
+echo '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"active"}}}'
+echo '{"id":24,"method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"active"}}'
+expect '"permissions":{}'
+echo '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}'
+"#,
+        );
+        let (tx, rx) = mpsc::channel(8);
+        let (events, mut out) = mpsc::channel(8);
+        let task = tokio::spawn(run(config, turn(), rx, events));
+        let mut routed = vec![];
+        while let Some(event) = out.recv().await {
+            if event["type"] == "request" {
+                let id = event["data"]["id"].clone();
+                routed.push(id.clone());
+                let (reply, result) = oneshot::channel();
+                tx.send(Command::Respond{id,result:json!({"permissions":{"fileSystem":{"write":["/tree"]}},"scope":"turn"}),reply}).await.unwrap();
+                result.await.unwrap().unwrap();
+            }
+        }
+        task.await.unwrap().unwrap();
+        assert_eq!(routed, vec![json!(23)]);
+    }
+
+    #[tokio::test]
     async fn full_duplex_steer_and_question_with_interleaved_notifications() {
         let (_dir, config) = fake(
             r#"
