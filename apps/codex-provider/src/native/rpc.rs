@@ -104,15 +104,15 @@ fn process(config: &Config) -> Result<tokio::process::Command> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // CLI read-only mode by itself does not restrict host reads. The
-    // workspace is accessed only through this run's approved MCP bridge.
+    // Code-mode-only models need the CLI's isolated JavaScript host even
+    // for dynamic tools. Leave code mode at its CLI defaults and restrict
+    // the actual host tools separately. Read-only alone permits host reads.
     for feature in [
         "apps",
         "hooks",
         "shell_tool",
         "unified_exec",
         "shell_snapshot",
-        "code_mode_host",
         "computer_use",
         "plugins",
         "remote_plugin",
@@ -132,6 +132,36 @@ fn process(config: &Config) -> Result<tokio::process::Command> {
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     Ok(cmd)
+}
+
+#[test]
+fn code_mode_remains_available_without_exposing_host_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let cmd = process(&Config {
+        codex: std::env::current_exe().unwrap(),
+        home: dir.path().to_owned(),
+        cwd: dir.path().to_owned(),
+        api_key: None,
+    })
+    .unwrap();
+    let args: Vec<_> = cmd
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(!args.iter().any(|arg| arg.starts_with("features.code_mode")));
+    for disabled in [
+        "shell_tool",
+        "unified_exec",
+        "computer_use",
+        "view_image",
+        "plugins",
+        "hooks",
+    ] {
+        let flag = format!("features.{disabled}=false");
+        assert!(args.windows(2).any(|pair| pair == ["-c", &flag]), "{flag}");
+    }
+    assert!(args.windows(2).any(|pair| pair == ["-c", "mcp_servers={}"]));
 }
 
 impl Rpc {

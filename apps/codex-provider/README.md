@@ -6,7 +6,7 @@ This native Rust app uses the ID `haas.codex-provider`. It can run alongside `ho
 
 1. Make Git, Node.js 22 or later and the native Codex CLI available to the OS account running Core. The first setup needs access to GitHub and its release asset hosts.
 2. Open Core's app installer and enter the [Codex Provider preview manifest](https://raw.githubusercontent.com/alex-de-haas/harness/codex-provider-preview/apps/codex-provider/manifest.json). On Windows x64 choose **release**. On Linux x64, Linux arm64 and macOS arm64 choose **release-unix**.
-3. Review the provider roles. If the CLI is outside the service's PATH, set `HAAS_CODEX_BIN` to the absolute path of the native executable. On Windows choose `codex.exe`. Restart after changing this setting.
+3. Review the provider roles. If the CLI is outside the service's PATH, set `HAAS_CODEX_BIN` to the absolute path of the native executable. On Windows choose `codex.exe`. Keep the CLI's bundled `codex-code-mode-host` helper available. Models with `tool_mode: code_mode_only` use it to call even a single MCP tool. Restart after changing this setting.
 4. Open **Codex Provider → Настройки** as a host administrator. Choose **Добавить** and give the connection a name. For ChatGPT, enable device-code authorization on the account and follow the sign-in link. For OpenAI API, enter a key. Enable the required roles and leave unused roles unchecked.
 5. In a new Harness chat, select the named connection and model. Verify an ordinary reply and resume the same chat. For voice, select the appropriate implementation in **Настройки → Голос**. Voice calls require API billing.
 
