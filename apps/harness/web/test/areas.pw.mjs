@@ -5,10 +5,10 @@ const item = (page, name) => page.getByRole('menuitem', { name, exact: true })
 const url = 'https://github.com/acme/demo/pull/42'
 const target = { model: 'one', effort: null, connectionId: 'conn', profileId: null }
 
-async function mock(page) {
+async function mock(page, { missingInCore = false } = {}) {
   const calls = []
   const chat = { ...target, id: 'c', title: 'Вопрос', status: 'idle' }
-  const main = { ...target, id: 'chat', title: 'Активная сессия', status: 'running', workspaceId: 'w', pendingCount: 2 }
+  const main = { ...target, id: 'chat', title: 'Активная сессия', status: missingInCore ? 'idle' : 'running', workspaceId: 'w', pendingCount: 2 }
   const area = { id: 'w', title: 'Редактор', pinned: true, completed: false, coreId: 'core' }
   const state = { chats: [chat, main], workspaces: [area] }
   const environments = [{ id: 'env', revision: 1, state: 'running', label: 'Staging', previewUrl: 'http://localhost:7890' }]
@@ -39,7 +39,7 @@ async function mock(page) {
     profiles: { profiles: [] }, pulls, 'pulls/events': { changed: false },
     'pulls/linked': { linked: [...pulls.linked, historical], linkedUnavailable: false },
     'workspaces/w': detail, 'workspace-apps': { apps: [{ id: 'app', name: 'Demo' }] },
-    'workspaces/w/delete/details': {
+    'workspaces/w/delete/details': missingInCore ? { localOnly: true } : {
       trees: [{ ...tree, changedFiles: ['a'], untrackedFiles: [], unmergedCommits: 1 }], resources: environments.map(e => ({ id: e.id, name: e.label })),
       returnTargets: [{ key: 'key', name: 'Demo', replacement: 'Release' }],
     },
@@ -86,7 +86,7 @@ async function mock(page) {
     if (path === 'workspaces/w/environments/env/finish') environments.length = 0
     if (path === 'chats/chat/stop') main.status = 'interrupted'
     if (path === 'workspaces/w/delete') {
-      if (calls.filter(call => call.path === path).length === 1) return send({ ok: false, state: 'pending', requestId: body.requestId })
+      if (!body.localOnly && calls.filter(call => call.path === path).length === 1) return send({ ok: false, state: 'pending', requestId: body.requestId })
       state.workspaces = []
       state.chats = [chat]
     }
@@ -178,6 +178,46 @@ test('switches all reviewed participants, accepts compatibility, controls test e
   expect(calls.slice(5).map(call => call.path)).toEqual(['chats/chat/stop', 'workspaces/w/delete', 'workspaces/w/delete'])
   expect(calls[6].body).toEqual(calls[7].body)
   expect(calls[6].body).toMatchObject({ confirmed: true, returnTargets: ['key'] })
+})
+
+test('a workspace deleted elsewhere can be removed from this Harness after explicit confirmation', async ({ page }) => {
+  const calls = await mock(page, { missingInCore: true })
+  await page.goto('/')
+  const nav = page.getByRole('navigation')
+  const folder = btn(nav, 'Редактор')
+  await folder.click({ button: 'right' })
+  await item(page, 'Удалить').click()
+  const dialog = page.getByRole('dialog', { name: 'Удалить область из Harness?' })
+  await expect(dialog).toContainText('Core не нашёл область «Редактор»')
+  await expect(dialog).toContainText('Чаты и вложения (1)')
+  await expect(dialog).toContainText('Активная сессия')
+  await btn(dialog, 'Отмена').click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls).toHaveLength(0)
+  await folder.press('Delete')
+  await btn(dialog, 'Удалить из Harness').click()
+  await expect(nav.getByText('Вопрос')).toBeVisible()
+  await expect(folder).toHaveCount(0)
+  expect(calls).toEqual([{ path: 'workspaces/w/delete',
+    body: { requestId: expect.any(String), confirmed: true, localOnly: true, returnTargets: [] } }])
+})
+
+test('a change of deletion scope requires a fresh confirmation', async ({ page }) => {
+  const calls = await mock(page, { missingInCore: true })
+  await page.route('**/api/workspaces/w/delete/details', route =>
+    route.fulfill({ json: { returnTargets: [{ key: 'key', name: 'Demo', replacement: 'Release' }] } }), { times: 1 })
+  await page.route('**/api/workspaces/w/delete', route =>
+    route.fulfill({ status: 404, json: { error: 'Запись не найдена' } }), { times: 1 })
+  await page.goto('/')
+  const folder = btn(page.getByRole('navigation'), 'Редактор')
+  await folder.press('Delete')
+  await expect(page.getByText('Demo → Release')).toBeVisible()
+  await btn(page, 'Удалить').click()
+  await expect(btn(page, 'Удалить из Harness')).toBeVisible()
+  await expect(page.getByText('Demo → Release')).toHaveCount(0)
+  await btn(page, 'Отмена').click()
+  await expect(folder).toBeVisible()
+  expect(calls).toHaveLength(0)
 })
 
 test('Pull requests fits on one line at the default and minimum sidebar widths, with and without a count', async ({ page }) => {
