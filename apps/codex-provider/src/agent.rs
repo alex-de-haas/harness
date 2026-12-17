@@ -23,6 +23,7 @@ mod sessions;
 mod tests;
 mod worker;
 mod workflow;
+mod worktree;
 
 #[derive(Default)]
 pub struct Runtime {

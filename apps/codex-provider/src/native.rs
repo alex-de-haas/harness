@@ -12,7 +12,13 @@ pub struct Config {
     pub api_key: Option<String>,
 }
 
+pub struct Worktree {
+    pub port: u16,
+    pub token: String,
+}
+
 pub struct Turn {
+    pub worktree: Option<Worktree>,
     pub tracking: Option<(sqlx::SqlitePool, String)>,
     pub thread: Option<String>,
     pub model: String,
@@ -124,7 +130,7 @@ async fn begin(
     events: &mpsc::Sender<Value>,
     start_attempted: &mut bool,
 ) -> Result<(Rpc, String, String)> {
-    let mut rpc = Rpc::start(config).await?;
+    let mut rpc = Rpc::start_turn(config, turn.worktree.as_ref()).await?;
     let mut params = json!({
         "cwd":config.cwd, "model":turn.model, "developerInstructions":turn.instructions,
         "sandbox":"read-only", "approvalPolicy":"on-request"

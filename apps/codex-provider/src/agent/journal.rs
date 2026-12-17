@@ -315,8 +315,11 @@ pub async fn reap(app: &App) -> Result<()> {
         }
         let mut s: Value = serde_json::from_str(row.get("snapshot"))?;
         let run = uuid(string(&s["ref"]["id"])?)?;
+        if worktree::cleanup(&s).await.is_err() {
+            continue;
+        }
         if row.get::<bool, _>("workspace")
-            && bridge::release(app, row.get("admission"), &s["generation"])
+            && bridge::release(app, row.get("admission"), &s["generation"], false)
                 .await
                 .is_err()
         {
