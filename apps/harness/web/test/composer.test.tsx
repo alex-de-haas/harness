@@ -2,12 +2,33 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Composer } from '../src/Composer'
-import type { Profile } from '../src/model'
+import type { History, Profile } from '../src/model'
 
 afterEach(() => {
   cleanup()
   sessionStorage.clear()
   vi.unstubAllGlobals()
+})
+
+it('offers immediate text only when the current run accepts it and there is no earlier turn', () => {
+  const history: History = {
+    chat: { id: 'chat', title: 'chat', status: 'running', updatedAt: '', connectionId: 'target', profileId: null, model: 'one', effort: null },
+    messages: [], queue: [],
+  }
+  const editor = (value: History) => <Composer user="user" history={value} incoming="" completed={vi.fn()} consume={vi.fn()}
+    inspect={vi.fn()} openSettings={vi.fn()} refreshCatalog={vi.fn()} catalog={{ profiles: [], connections: [
+      { id: 'target', name: 'Test', provider: 'Test', models: [{ id: 'one', name: 'One', efforts: [] }] },
+    ] }} />
+  const status = () => screen.getByRole('button', { name: 'Отправить' }).title
+  const view = render(editor(history))
+  expect(status()).toBe('Добавить в очередь')
+  view.rerender(editor({ ...history, liveInput: true }))
+  expect(status()).toBe('Отправить')
+  view.rerender(editor({ ...history, liveInput: true, queue: [{ ...history.chat, id: 'queued', reason: '', text: 'next' }] }))
+  expect(status()).toBe('Добавить в очередь')
+  view.rerender(editor({ ...history, delivering: 'update' }))
+  expect(screen.getByText(/Проверяем доставку/)).toBeTruthy()
+  expect(status()).toBe('Добавить в очередь')
 })
 
 it('keeps unsent analysis separate from other drafts, restores edits and replaces them on a new analysis', async () => {

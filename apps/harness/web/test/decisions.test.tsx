@@ -21,12 +21,13 @@ const question: Decision = {
 
 const dismissTitle = 'Закрыть вопрос без ответа'
 
-it('dismisses only the referenced next-turn question without validating or submitting its draft', async () => {
+it.each(['next_turn', 'continue_run'] as const)('dismisses the optional %s question without submitting its draft', async delivery => {
   let release!: (response: Response) => void
   const fetcher = vi.fn<typeof fetch>(() => new Promise<Response>(resolve => { release = resolve }))
   vi.stubGlobal('fetch', fetcher)
   const refresh = vi.fn()
-  render(<Respond decision={{ ...question, delivery: 'next_turn' }} path="chats/c" refresh={refresh} />)
+  render(<Respond decision={{ ...question, delivery, isBlocking: false }} path="chats/c" refresh={refresh} />)
+  if (delivery === 'continue_run') expect(screen.getByText(/Ответ отправится сразу/)).toBeTruthy()
   fireEvent.change(screen.getByLabelText('Ответ · Подробности'), { target: { value: 'Не отправлять' } })
   const close = screen.getByRole<HTMLButtonElement>('button', { name: dismissTitle })
   expect(close.title).toBe(dismissTitle)
@@ -70,6 +71,8 @@ it('preserves the answer draft and retry key if dismissal is not confirmed', asy
 it('keeps approvals and questions that block the current run actionable', () => {
   const card = (decision: Decision) => <Respond decision={decision} path="chats/c" refresh={() => {}} />
   const view = render(card({ ...question, delivery: 'continue_run' }))
+  expect(screen.queryByTitle(dismissTitle)).toBeNull()
+  view.rerender(card({ ...question, delivery: 'continue_run', isBlocking: true }))
   expect(screen.queryByTitle(dismissTitle)).toBeNull()
   expect(screen.getByText('Ответить')).toBeTruthy()
   view.rerender(card({ ...question, kind: 'approval', delivery: 'next_turn' }))

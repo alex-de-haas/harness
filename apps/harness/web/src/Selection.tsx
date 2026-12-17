@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChevronDown, Settings2 } from 'lucide-react'
 import { asSelection, manual, settingsOf } from './model'
-import type { Catalog, ContextMode, Selection } from './model'
+import type { Catalog, Connection, ContextMode, Selection } from './model'
 import { Select } from './controls'
 import { Button, Modal, ProviderIcon } from './ui'
 
@@ -11,23 +11,40 @@ type Props = {
   change: (value: Selection) => void
 }
 
+// Two apps can share a name, and a single app can publish named providers.
+function providerKey(c: Connection) { return JSON.stringify([c.appId, c.provider]) }
+
+function providerHint(catalog: Catalog, selected?: Connection) {
+  return selected?.appId && catalog.connections.some(c => c.provider === selected.provider && c.appId !== selected.appId)
+    ? selected.appId : undefined
+}
+
 export function TargetFields({ catalog, value, change }: Props) {
   const { connections } = catalog
   const { connection, model } = settingsOf(catalog, value)
-  const providers = [...new Set(connections.map(c => c.provider))]
-  const fromProvider = connections.filter(c => c.provider === connection?.provider)
+  const providers = new Map<string, Connection[]>()
+  for (const c of connections) {
+    const key = providerKey(c)
+    const rows = providers.get(key)
+    if (rows) rows.push(c)
+    else providers.set(key, [c])
+  }
+  const selected = connection ? providerKey(connection) : ''
+  const fromProvider = providers.get(selected) ?? []
   return <>
     <label>Провайдер
-      <Select value={connection?.provider ?? ''} placeholder="Выберите провайдера"
-        options={providers.map(name => ({ value: name, label: name }))}
+      <Select value={selected} placeholder="Выберите провайдера"
+        options={Array.from(providers, ([key, [row]]) => ({
+          value: key, label: [row.provider, providerHint(catalog, row)].filter(Boolean).join(' · '),
+        }))}
         onValueChange={provider => {
-          const rows = connections.filter(c => c.provider === provider)
+          const rows = providers.get(provider) ?? []
           change(manual(rows.find(c => c.ready !== false && c.models.length) ?? rows[0]))
         }} />
     </label>
     <label>Подключение
       <Select disabled={!connection} value={value.connectionId} placeholder="Выберите подключение"
-        onValueChange={id => change(manual(connections.find(c => c.id === id)))}
+        onValueChange={id => change(manual(fromProvider.find(c => c.id === id)))}
         options={fromProvider.map(c => ({ value: c.id, label: c.name + (c.ready === false ? ' · Недоступно' : '') }))} />
     </label>
     {connection?.ready === false && <p className="text-danger">{connection.reason || 'Подключение недоступно.'}</p>}
@@ -77,14 +94,15 @@ export function Picker({ catalog, value, change, openSettings, disabled, existin
   const close = () => setDialog(null)
   const profileName = profile?.name ?? (value.profileId ? 'Профиль недоступен' : 'Без профиля')
   const display = [connection?.provider, model?.name || value.model].filter(Boolean).join(' · ')
+  const title = [label, providerHint(catalog, connection)].filter(Boolean).join(' · ') || 'Выбрать модель'
   return <>
     <Button className="profile-picker" size="sm" variant="ghost" disabled={disabled} aria-haspopup="dialog"
       title={waiting ? 'Выбрать исполнителя для следующего сообщения' : 'Сменить исполнителя'} onClick={() => open('profile')}>
       <ProviderIcon appId={connection?.appId} className="size-[17px]" />
       <span className="truncate">{profileName}</span><ChevronDown />
     </Button>
-    <Button className="model-picker" variant="ghost" size="sm" title={label || 'Выбрать модель'}
-      aria-label={label || 'Выбрать модель'} aria-haspopup="dialog" disabled={disabled} onClick={() => open('model')}>
+    <Button className="model-picker" variant="ghost" size="sm" title={title}
+      aria-label={title} aria-haspopup="dialog" disabled={disabled} onClick={() => open('model')}>
       <span className="truncate">{display || 'Выбрать модель'}</span>
       {value.effort && <span className="effort truncate">· {localized(value.effort)}</span>}
       <ChevronDown />
@@ -100,7 +118,7 @@ export function Picker({ catalog, value, change, openSettings, disabled, existin
         {chosen ? <div className="flex items-center gap-2 rounded-lg border bg-panel p-3">
           <ProviderIcon appId={preview.connection?.appId} className="size-7" />
           <span className="min-w-0 wrap-anywhere">
-            {[preview.connection?.provider, preview.connection?.name, preview.model?.name || target.model,
+            {[preview.connection?.provider, providerHint(catalog, preview.connection), preview.connection?.name, preview.model?.name || target.model,
               target.effort && localized(target.effort)].filter(Boolean).join(' · ')}
             {!preview.valid && <span className="block text-danger">{preview.connection?.reason || 'Подключение или модель недоступны.'}</span>}
           </span>

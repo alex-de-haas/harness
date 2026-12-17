@@ -41,16 +41,22 @@ pub fn unavailable() -> Problem {
         "Не удалось получить данные поставщика",
     )
 }
-async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
-    let name = provider["displayName"]
+fn provider_name(provider: &Value) -> &str {
+    provider["displayName"]
         .as_str()
-        .unwrap_or_else(|| provider["appId"].as_str().unwrap_or("Провайдер"));
-    let unavailable = || {
-        vec![
-            json!({"provider":name,"id":fingerprint(&reference(&provider)),"name":name,
-        "ready":false,"models":[],"reason":"Провайдер недоступен"}),
-        ]
-    };
+        .or_else(|| provider["appId"].as_str())
+        .unwrap_or("Провайдер")
+}
+fn unavailable_row(provider: &Value, name: &str, reason: &str) -> Vec<Value> {
+    vec![json!({
+        "id":fingerprint(&reference(provider)), "appId":provider["appId"],
+        "provider":provider_name(provider), "name":name,
+        "ready":false, "models":[], "reason":reason
+    })]
+}
+async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
+    let name = provider_name(&provider);
+    let unavailable = || unavailable_row(&provider, name, "Провайдер недоступен");
     if provider["available"] != true {
         return unavailable();
     }
@@ -61,10 +67,11 @@ async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
         return unavailable();
     };
     if connections.is_empty() {
-        return vec![
-            json!({"provider":name,"id":fingerprint(&reference(&provider)),
-            "name":"Нет подключений","ready":false,"models":[],"reason":"Добавьте подключение в настройках провайдера"}),
-        ];
+        return unavailable_row(
+            &provider,
+            "Нет подключений",
+            "Добавьте подключение в настройках провайдера",
+        );
     }
     let mut out = vec![];
     for c in connections {
@@ -105,11 +112,11 @@ pub async fn catalog(app: &App, actor: Actor) -> Reply {
     for p in app.core.providers(&actor.token).await? {
         let (app, actor) = (app.clone(), actor.clone());
         tasks.spawn(async move {
-            match tokio::time::timeout(Duration::from_secs(10), options(app, actor, p.clone())).await {
+            match tokio::time::timeout(Duration::from_secs(10), options(app, actor, p.clone()))
+                .await
+            {
                 Ok(items) => items,
-                Err(_) => vec![json!({"provider":p["displayName"].as_str().unwrap_or("Провайдер"),
-                    "id":fingerprint(&reference(&p)), "name":"Нет ответа", "models":[], "ready":false,
-                    "reason":"Истекло время ожидания провайдера"})]
+                Err(_) => unavailable_row(&p, "Нет ответа", "Истекло время ожидания провайдера"),
             }
         });
     }
@@ -168,4 +175,18 @@ pub async fn resolve(app: &App, actor: &Actor, selection: &Value) -> Result<Valu
             "Подключение исчезло или изменилось. Выберите его заново.",
         ))
     }
+}
+
+#[test]
+fn unavailable_providers_keep_their_app_identity_when_names_collide() {
+    let rows = ["hosty.codex-provider", "haas.codex-provider"].map(|app_id| {
+        let provider = json!({"appId":app_id, "displayName":"Codex Provider",
+            "key":"default", "installationId":"installation"});
+        let row = unavailable_row(&provider, "Нет ответа", "Недоступно").remove(0);
+        assert_eq!(row["appId"], app_id);
+        assert_eq!(row["provider"], "Codex Provider");
+        assert_eq!(row["ready"], false);
+        row
+    });
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
 }

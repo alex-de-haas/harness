@@ -3,7 +3,7 @@
   "id": "haas.harness",
   "name": "Harness",
   "description": "Chat with installed agent providers using an administrator account.",
-  "version": "0.10.4",
+  "version": "0.11.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -23,7 +23,7 @@
       "runtimes": {
         "docker": {
           "type": "docker",
-          "image": "ghcr.io/alex-de-haas/harness:0.10.4",
+          "image": "ghcr.io/alex-de-haas/harness:0.11.0",
           "environment": { "PORT": "8080", "HOSTY_RUNTIME_TYPE": "docker" },
           "ports": [
             { "key": "http", "containerPort": 8080, "protocol": "http", "public": true }
