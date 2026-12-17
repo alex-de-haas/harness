@@ -3,13 +3,13 @@
   "id": "haas.codex-provider",
   "name": "Codex Provider",
   "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. Optional dictation and read-aloud use API keys.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
     "branch": "main",
     "manifestPath": "apps/codex-provider/manifest.json",
-    "paths": ["apps/codex-provider", "apps/harness/Cargo.toml", "apps/harness/src/main.rs", "Cargo.toml", "Cargo.lock"]
+    "paths": ["apps/codex-provider","Cargo.toml","Cargo.lock","scripts","providers/agent","apps/harness/Cargo.toml","apps/harness/src/main.rs","apps/claude-code-provider/Cargo.toml","apps/claude-code-provider/src/main.rs","apps/ollama-provider/Cargo.toml","apps/ollama-provider/src/main.rs"]
   },
   "runtimeProfiles": [
     { "key": "release", "type": "localCommand", "default": true },
