@@ -19,8 +19,7 @@ mod grants;
 mod history;
 mod launch;
 mod sessions;
-use grants::schedule;
-pub(crate) use grants::{Grants, expire, expire_unsent, pending};
+pub(crate) use grants::{Grants, expire_unsent, invalidate, pending, release_due, token};
 pub(crate) use sessions::record_observation;
 
 const LIMIT: usize = 1024 * 1024;

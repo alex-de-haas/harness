@@ -89,12 +89,12 @@ impl Feeds {
     }
 
     // The single scheduler owns all reservations, including error paths.
-    pub fn reserve(self: &Arc<Self>, chat: &str, actor: &Actor) -> Lease {
+    pub fn reserve(self: &Arc<Self>, chat: &str, actor: Option<&Actor>) -> Lease {
         let interrupt = Arc::new(Notify::new());
         self.active.lock().unwrap().insert(
             chat.into(),
             Entry {
-                token: actor.token.clone(),
+                token: actor.map(|a| a.token.clone()).unwrap_or_default(),
                 interrupt: interrupt.clone(),
                 feed: None,
             },
@@ -157,8 +157,8 @@ impl Feeds {
 }
 
 impl Lease {
-    pub async fn wait(&self, app: &App, actor: &Actor, job: &str, point: Checkpoint) {
-        if app.credentials.lock().await.get(&actor.user) != Some(&actor.token) {
+    pub async fn wait(&self, app: &App, actor: &Actor, job: &str, point: Checkpoint, scoped: bool) {
+        if !scoped && app.credentials.lock().await.get(&actor.user) != Some(&actor.token) {
             return;
         }
         tokio::select! {

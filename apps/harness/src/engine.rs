@@ -2,9 +2,13 @@ use super::*;
 use auth::Actor;
 use sqlx::{Row, sqlite::SqliteRow};
 
-// One scheduler per database. Jobs remain durable across restarts. A new process
-// only reconciles them after receiving a revalidated user grant.
+// Normal jobs use the owner's interactive grant. External openings survive
+// restarts with a renewable Core reference scoped to the one opening job.
 pub async fn serve(app: App) {
+    tokio::join!(external::release_due(&app), scheduler(&app));
+}
+
+async fn scheduler(app: &App) {
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         while tasks.try_join_next().is_some() {}
@@ -16,13 +20,14 @@ pub async fn serve(app: App) {
               SELECT MIN(seq) FROM jobs WHERE chat=c.id AND state IN ('starting','running','stopping','queued'))
               WHERE c.owner=? AND (j.state IN ('starting','running','stopping') OR (j.state='queued' AND
                   (c.paused=0 OR EXISTS(SELECT 1 FROM live_inputs WHERE job=j.id))))
-              AND j.retry_at<=unixepoch() ORDER BY j.seq")
+              AND j.retry_at<=unixepoch() AND (NOT EXISTS(SELECT 1 FROM external_launch_grants g WHERE g.job=j.id AND g.revoked=0)
+                   OR EXISTS(SELECT 1 FROM live_inputs l JOIN jobs q ON l.job=q.id WHERE q.chat=c.id AND q.state='queued' AND q.retry_at<=unixepoch())) ORDER BY j.seq")
                 .bind(&user).fetch_all(&app.db).await else {continue};
             rows.retain(|chat| !app.feeds.busy(chat));
             if rows.is_empty() {
                 continue;
             }
-            let actor = match auth::verify(&app, &token).await {
+            let actor = match auth::verify(app, &token).await {
                 Ok((actor, _)) if actor.user == user => actor,
                 Err(Problem(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _)) => {
                     let mut tokens = app.credentials.lock().await;
@@ -34,61 +39,90 @@ pub async fn serve(app: App) {
                 _ => continue,
             };
             for chat in rows {
-                schedule(app.clone(), actor.clone(), &chat, false, &mut tasks).await;
+                schedule(app.clone(), &user, Some(actor.clone()), &chat, &mut tasks).await;
             }
         }
         // Scoped authority can start one specific chat even when its owner
         // does not have a browser open. Never use it to pick up adjacent jobs.
-        for (chat, actor) in external::pending(&app).await {
-            if !app.feeds.busy(&chat) {
-                schedule(app.clone(), actor, &chat, true, &mut tasks).await;
+        if let Ok(pending) = external::pending(app).await {
+            for (chat, owner) in pending {
+                if !app.feeds.busy(&chat) {
+                    schedule(app.clone(), &owner, None, &chat, &mut tasks).await;
+                }
             }
         }
-        let _ = external::expire_unsent(&app).await;
+        let _ = external::expire_unsent(app).await;
         tokio::select! { _=tokio::time::sleep(Duration::from_millis(1100))=>{}, _=app.wake.notified()=>{} }
     }
 }
 
 async fn schedule(
     app: App,
-    actor: Actor,
+    owner: &str,
+    actor: Option<Actor>,
     chat: &str,
-    scoped: bool,
     tasks: &mut tokio::task::JoinSet<()>,
 ) {
     // Register before claim so a concurrent stop/check cannot be lost.
-    let lease = app.feeds.reserve(chat, &actor);
-    let Ok(result) = claim(&app, &actor, chat, scoped).await else {
+    let lease = app.feeds.reserve(chat, actor.as_ref());
+    let Ok(Some(row)) = claim(&app, owner, chat, actor.is_none()).await else {
         return;
     };
-    let Some(row) = result else {
-        if scoped && matches!(sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT 1 FROM jobs WHERE id=? AND state IN ('queued','starting','running','stopping'))")
-            .bind(chat).fetch_one(&app.db).await, Ok(true)) {
-            external::expire(&app,chat,&actor).await;
-        }
-        return;
-    };
+    let user = owner.to_owned();
     tasks.spawn(async move {
         let job: String = row.get("id");
+        let scoped = actor.is_none();
+        let actor = match actor {
+            Some(actor) => actor,
+            None => {
+                let status = row.get::<&str, _>("state");
+                if status == "stopping" && row.get::<Option<&str>, _>("command").is_none() {
+                    let _ = finish_stopped(&app, &job).await;
+                    return;
+                }
+                let reference = row.get::<&str, _>("launch_ref");
+                match external::token(&app, &job, reference, status == "queued").await {
+                    Ok(token) => Actor { user, token },
+                    Err(problem) => {
+                        if problem.0 == StatusCode::FORBIDDEN {
+                            return; // revoke() has already resolved this claim.
+                        }
+                        if status == "queued" {
+                            // No submission was attempted. Give the slot back
+                            // while Core is unavailable, even after provider_busy.
+                            let _ = sqlx::query("UPDATE jobs SET state='queued',retry_at=unixepoch()+5,reason=? WHERE id=? AND state='starting'")
+                                .bind("Нет связи с Core. Повторяем проверку доступа.").bind(&job)
+                                .execute(&app.db).await;
+                        } else {
+                            let _ = defer(&app, &job, problem).await;
+                        }
+                        return;
+                    }
+                }
+            }
+        };
         let result = advance(&app, &actor, &row, scoped).await;
         drop(row);
         match result {
-            Ok(Some(checkpoint)) if !scoped => {
-                lease.wait(&app, &actor, &job, checkpoint).await;
+            Ok(Some(checkpoint)) => {
+                lease.wait(&app, &actor, &job, checkpoint, scoped).await;
                 drop(lease);
                 app.wake.notify_one();
             }
             Ok(_) => {}
             Err(problem) => {
+                if scoped && matches!(problem.0, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
+                    external::invalidate(&app, &job).await;
+                }
                 let _ = defer(&app, &job, problem).await;
             }
         }
     });
 }
 
-async fn claim(app: &App, actor: &Actor, chat: &str, scoped: bool) -> Result<Option<SqliteRow>> {
+async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Option<SqliteRow>> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let Some(row)=sqlx::query("SELECT j.*,c.paused, EXISTS(SELECT 1 FROM external_launches l WHERE l.job=j.id AND l.owner=c.owner) AS external_start,c.selection AS current_selection,c.session_id AS current_session,
+    let Some(row)=sqlx::query("SELECT j.*,c.paused, g.launch_ref, EXISTS(SELECT 1 FROM external_launches l WHERE l.job=j.id AND l.owner=c.owner) AS external_start,c.selection AS current_selection,c.session_id AS current_session,
         c.binding AS current_binding, r.source,r.request,r.response,r.control,r.reserved,
         r.generation,r.decision,r.revision AS decision_rev,
         json_extract(original.snapshot,'$.configurationRevision') AS configuration,
@@ -96,16 +130,20 @@ async fn claim(app: &App, actor: &Actor, chat: &str, scoped: bool) -> Result<Opt
         l.source AS live_source,l.generation AS live_generation,l.revision AS live_revision,
         json_extract(src.binding,'$.provider') AS live_provider
         FROM jobs j JOIN chats c ON c.id=j.chat
+        LEFT JOIN external_launch_grants g ON g.job=j.id AND g.revoked=0
         LEFT JOIN decision_replies r ON r.job=j.id LEFT JOIN jobs original ON original.id=r.source
         LEFT JOIN live_inputs l ON l.job=j.id LEFT JOIN jobs src ON src.id=l.source
-        WHERE j.chat=? AND c.owner=? AND j.state IN ('queued','starting','running','stopping')
+        WHERE j.chat=? AND c.owner=? AND (?=0 OR j.id=j.chat) AND j.state IN ('queued','starting','running','stopping')
         AND (j.state!='queued' OR l.job IS NOT NULL OR NOT EXISTS(SELECT 1 FROM areas w JOIN area_chats m ON w.id=m.area
               WHERE m.chat=c.id AND (w.deletion IS NOT NULL OR w.preparing IS NOT NULL OR w.completed=1)))
         ORDER BY CASE WHEN j.state='stopping' THEN 0
           WHEN l.job IS NOT NULL AND j.retry_at<=unixepoch() THEN 1 ELSE 2 END,j.seq LIMIT 1")
-        .bind(chat).bind(&actor.user).fetch_optional(&mut *tx).await? else{return Ok(None)};
+        .bind(chat).bind(owner).bind(scoped).fetch_optional(&mut *tx).await? else{return Ok(None)};
     let opening = row.get::<bool, _>("external_start");
     let status = row.get::<&str, _>("state");
+    if scoped != row.get::<Option<&str>, _>("launch_ref").is_some() {
+        return Ok(None);
+    }
     if scoped {
         if !opening || row.get::<&str, _>("id") != chat {
             return Ok(None);
@@ -113,10 +151,7 @@ async fn claim(app: &App, actor: &Actor, chat: &str, scoped: bool) -> Result<Opt
     } else if opening && matches!(status, "queued" | "starting") {
         // A browser grant must never launch a queued external request, even
         // after a restart. Only observe an ambiguous submission by its run ID.
-        if status == "queued"
-            || row.get::<Option<&str>, _>("command").is_none()
-            || app.launches.lock().await.contains_key(chat)
-        {
+        if status == "queued" || row.get::<Option<&str>, _>("command").is_none() {
             return Ok(None);
         }
     }
@@ -131,7 +166,7 @@ async fn claim(app: &App, actor: &Actor, chat: &str, scoped: bool) -> Result<Opt
         }
         let full:bool=sqlx::query_scalar("SELECT COUNT(*)>=COALESCE((SELECT max_runs FROM settings WHERE owner=?),4)
           FROM jobs j JOIN chats c ON c.id=j.chat WHERE c.owner=? AND j.state IN ('starting','running','stopping')")
-          .bind(&actor.user).bind(&actor.user).fetch_one(&mut *tx).await?;
+          .bind(owner).bind(owner).fetch_one(&mut *tx).await?;
         let job = row.get::<&str, _>("id");
         if full {
             sqlx::query("UPDATE jobs SET reason='Достигнут лимит одновременных запусков',retry_at=unixepoch()+2 WHERE id=?")
@@ -255,7 +290,7 @@ async fn advance(
             _ => return Err(unconfirmed()),
         }
     }
-    if status == "stopping" && !scoped {
+    if status == "stopping" {
         let mut stop = saved(row, "stop_body")?;
         if stop.is_null() {
             stop = json!({"requestId":row.get::<&str, _>("stop_id")});
