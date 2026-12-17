@@ -3,7 +3,7 @@
   "id": "haas.codex-provider",
   "name": "Codex Provider",
   "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. Optional dictation and read-aloud use API keys.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -11,12 +11,18 @@
     "manifestPath": "apps/codex-provider/manifest.json",
     "paths": [
       "apps/codex-provider",
+      "Cargo.toml",
+      "Cargo.lock",
+      "scripts",
+      "providers/agent",
       "apps/harness/Cargo.toml",
       "apps/harness/src/main.rs",
-      "Cargo.toml",
-      "Cargo.lock"
+      "apps/claude-code-provider/Cargo.toml",
+      "apps/claude-code-provider/src/main.rs",
+      "apps/ollama-provider/Cargo.toml",
+      "apps/ollama-provider/src/main.rs"
     ],
-    "commit": "d74ba22c7bc59c5f53eaff9723153127fbc78ff7"
+    "commit": "00b537901c6a5f3f31cd28f6eea8d1adee9e373e"
   },
   "runtimeProfiles": [
     {
@@ -49,8 +55,8 @@
         "release": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node scripts/install.mjs windows d74ba22c7bc59c5f53eaff9723153127fbc78ff7 x86_64-pc-windows-msvc:82b3658aba3b1af367119679d2523351f721325da4bf4b3c8fda72a061b4673d",
-          "command": ".\\dist\\haas-codex-provider-d74ba22c7bc59c5f53eaff9723153127fbc78ff7.exe",
+          "setup": "node ../../scripts/install.mjs codex-provider windows 00b537901c6a5f3f31cd28f6eea8d1adee9e373e x86_64-pc-windows-msvc:1d7fcfe55e6f200e5299f602aa3dc97fddb5c49dd929510a5bb6a1a37a544300",
+          "command": ".\\dist\\haas-codex-provider-00b537901c6a5f3f31cd28f6eea8d1adee9e373e.exe",
           "ports": [
             {
               "key": "http",
@@ -89,8 +95,8 @@
         "release-unix": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node scripts/install.mjs unix d74ba22c7bc59c5f53eaff9723153127fbc78ff7 x86_64-unknown-linux-gnu:4a7abcb9a7c330733a56dbc4074c8ff7ce742767a915374a047b7f2dc6460dc9 aarch64-unknown-linux-gnu:dc9fc6270cad5cb6332f899d829f8026130a7982ed4f57461db9c8e4d02c99b1",
-          "command": "./dist/haas-codex-provider-d74ba22c7bc59c5f53eaff9723153127fbc78ff7",
+          "setup": "node ../../scripts/install.mjs codex-provider unix 00b537901c6a5f3f31cd28f6eea8d1adee9e373e x86_64-unknown-linux-gnu:af53ea2ecbdd33424e240fa0f61abaacf008bfb6129c1350d1daef8cf4ab048c aarch64-unknown-linux-gnu:618dd4f2a761b7d80711a2e8d713b801e37c529ab57143ebb2629531aeb79494",
+          "command": "./dist/haas-codex-provider-00b537901c6a5f3f31cd28f6eea8d1adee9e373e",
           "ports": [
             {
               "key": "http",
