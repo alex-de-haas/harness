@@ -51,6 +51,12 @@ Open **Настройки → Инструменты MCP → Новые**. Selec
 
 Each new run uses the approved names for available sources within the provider limits. Harness skips sources that exceed the request budget and checks saved revisions before replaying prepared requests. Core enforces current grants on each invocation. Unavailable sources keep their approved rules.
 
+### Workspace progress
+
+With Core 0.197.0 or later, open a workspace’s details to follow its optional plan. The inspector reads the shared checklist while open and refreshes it every six seconds in a visible tab. It shows parallel work, results, blockers and next actions. Expand completed phases to inspect earlier results. An active step shows its last reporter. A link opens the chat only when the session and provider identify a single chat in this workspace belonging to the current user. A saved assignment can outlive a session.
+
+The panel is read-only. Agents can use Core’s five `workspace_progress_*` tools according to their existing permissions. Review new tools in **Настройки → Инструменты MCP** before enabling them. Closing a plan leaves the workspace open. Harness warns about unfinished plans before marking a workspace complete or deleting it. Only deletion removes the stored checklist.
+
 ### Native Codex commands
 
 Starting with `haas.codex-provider` 0.2.0, shell commands and patches run through the host's Codex CLI. Set [command approvals](apps/codex-provider/README.md#command-approvals) on each connection in **Codex Provider → Настройки**. Core still controls MCP access. A command running with full access can use the service account's files and network directly, even when corresponding MCP tools are disabled.

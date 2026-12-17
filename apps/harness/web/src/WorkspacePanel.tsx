@@ -17,6 +17,7 @@ import {
   type Environment, type Inspection, type Tree, type Workspace,
 } from './workspaces'
 import { WorkspaceSwitch } from './WorkspaceSwitch'
+import { WorkspacePlan } from './WorkspaceProgress'
 
 function Pull({ pull }: { pull: InspectedPull }) {
   const row = inspectedPull(pull)
@@ -224,7 +225,7 @@ function CreateEnvironment({ path, refresh, close }: MutationProps & { close: ()
   </Modal>
 }
 
-function Inspector({ area, controls, close, overlay, changed }: PanelProps) {
+function Inspector({ area, controls, close, overlay, changed, openChat }: PanelProps) {
   const path = workspacePath(area.id)
   const { data, error, refresh } = useData<Inspection>(area.deleteRequestId ? null : path, 12_000)
   const [dialog, manage] = useState<'repo' | 'env'>()
@@ -239,6 +240,8 @@ function Inspector({ area, controls, close, overlay, changed }: PanelProps) {
       {overlay && <IconButton title="Закрыть панель" onClick={close}><X /></IconButton>}
     </header>
     <div className="workspace-body">
+      {!area.deleteRequestId && (area.coreId || data?.workspace.coreId) &&
+        <WorkspacePlan areaId={area.id} openChat={openChat} />}
       {area.deleteRequestId ? <Button variant="outline" onClick={() => controls.manage({ type: 'delete', area })}>
         Продолжить удаление
       </Button> : error ? <Retry error={error} refresh={refresh} /> : !data && <Loading />}
@@ -278,7 +281,7 @@ function Inspector({ area, controls, close, overlay, changed }: PanelProps) {
 }
 
 type PanelProps = {
-  area: Workspace; controls: AreaControls; overlay: boolean; close: () => void; changed: () => void
+  area: Workspace; controls: AreaControls; openChat: (id: string) => void; overlay: boolean; close: () => void; changed: () => void
 }
 
 export function ResizableInspector({ label, overlay, close, children }: {

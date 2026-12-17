@@ -330,6 +330,99 @@ async fn linked_area(routes: Router) -> (Fixture, String, String) {
 }
 
 #[tokio::test]
+async fn progress_uses_the_bound_workspace_and_only_unambiguous_local_chats() {
+    let routes = sources().route(
+        "/workspace-inspection/{id}/progress",
+        get(async |Param(ws): Param<String>, h: HeaderMap| {
+            assert_eq!(ws, core_id());
+            assert_eq!(h[header::AUTHORIZATION], "Bearer service");
+            assert_eq!(h["x-hosty-user-token"], "owner");
+            Json(json!({"workspaceId":ws,"allocation":"generation","revision":8,
+                "progress":{"goal":"Ship","steps":[
+                    {"id":"check","status":"in_progress","actor":{"id":"private","appId":"fixture.agent","sessionId":"s1"}},
+                    {"id":"build","status":"in_progress","actor":{"appId":"another.agent","sessionId":"s1","chatId":"forged"}},
+                    {"id":"review","status":"completed","actor":{"appId":"fixture.agent","sessionId":"s2"}},
+                    {"id":"external","status":"blocked","actor":{"id":"private","label":"External"}},
+                    {"id":"future","status":"pending"}
+                ]}}))
+        }),
+    );
+    let (f, path, chat) = linked_area(routes).await;
+    let endpoint = format!("{path}/progress");
+    f.get(&endpoint, "other", StatusCode::NOT_FOUND).await;
+    let outside = f.new_chat("outside").await;
+    let outside = outside.trim_start_matches("/api/chats/");
+    for (chat, session) in [(chat.as_str(), "s1"), (outside, "s2")] {
+        sqlx::query("UPDATE jobs SET session_id=?,binding=? WHERE chat=?")
+            .bind(session)
+            .bind(json!({"provider":provider_ref()}).to_string())
+            .bind(chat)
+            .execute(&f.app.db)
+            .await
+            .unwrap();
+    }
+    let view = f.get(&endpoint, "owner", StatusCode::OK).await;
+    assert_eq!(view["revision"], 8);
+    assert_eq!(view["allocation"], "generation");
+    let steps = &view["progress"]["steps"];
+    assert_eq!(steps[0]["actor"]["chatId"], chat);
+    assert_eq!(steps[0]["actor"]["chatTitle"], "start");
+    assert!(steps[0]["actor"]["id"].is_null());
+    assert!(steps[1]["actor"]["chatId"].is_null());
+    assert!(steps[2]["actor"]["chatId"].is_null());
+    assert_eq!(steps[2]["actor"]["sessionId"], "s2");
+    assert_eq!(steps[3]["actor"]["label"], "External");
+    assert!(steps[4].get("actor").is_none());
+
+    sqlx::query("INSERT INTO area_chats(area,chat) SELECT area,? FROM area_chats WHERE chat=?")
+        .bind(outside)
+        .bind(&chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jobs SET session_id='s1' WHERE chat=?")
+        .bind(outside)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let view = f.get(&endpoint, "owner", StatusCode::OK).await;
+    assert!(view["progress"]["steps"][0]["actor"]["chatId"].is_null());
+}
+
+#[tokio::test]
+async fn progress_is_optional_but_core_errors_and_mismatches_are_not_hidden() {
+    let status = Arc::new(Mutex::new(StatusCode::NOT_FOUND));
+    let current = status.clone();
+    let routes = sources().route(
+        "/workspace-inspection/{id}/progress",
+        get(async move || {
+            (
+                *current.lock().await,
+                Json(json!({"workspaceId":tree_id(),"progress":null})),
+            )
+        }),
+    );
+    let (f, path, _) = linked_area(routes).await;
+    let (local, _) = area(&f).await;
+    let endpoint = format!("{path}/progress");
+    assert_eq!(
+        f.get(&endpoint, "owner", StatusCode::OK).await,
+        json!({"progress":null})
+    );
+    for code in [StatusCode::FORBIDDEN, StatusCode::BAD_GATEWAY] {
+        *status.lock().await = code;
+        f.get(&endpoint, "owner", code).await;
+    }
+    *status.lock().await = StatusCode::OK;
+    f.get(&endpoint, "owner", StatusCode::CONFLICT).await;
+    assert_eq!(
+        f.get(&format!("{local}/progress"), "owner", StatusCode::OK)
+            .await,
+        json!({"progress":null})
+    );
+}
+
+#[tokio::test]
 async fn missing_workspace_cleanup_is_local_confirmed_and_owner_scoped() {
     let deletes = Arc::new(AtomicUsize::new(0));
     let count = deletes.clone();
@@ -473,6 +566,12 @@ async fn real_worktree_revisions_and_recoverable_cleanup() {
     assert_eq!(
         launch["resources"],
         json!([{"kind":"worktree","id":tree_id(),"revision":"7"}])
+    );
+    assert!(
+        launch["context"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&core_id())
     );
     let delete = format!("{path}/delete");
     let confirm = json!({"confirmed":true,"requestId":id()});

@@ -1,0 +1,74 @@
+.plan-toggle, .plan-phase > summary, .plan-row, .plan-actor {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+  text-align: left;
+}
+.plan-toggle, .plan-row { width: 100%; }
+.plan-toggle { min-height: 24px; text-transform: inherit; letter-spacing: inherit; }
+.plan-toggle:hover, .plan-phase > summary:hover, button.plan-row:hover { color: var(--color-active); }
+.plan-meter {
+  display: flex;
+  height: 6px;
+  margin: 10px 0 7px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.plan-meter > span { flex: 1; background: var(--color-input); }
+.plan-meter [data-state=completed] { background: var(--color-active); }
+.plan-meter [data-state=in_progress] { background: var(--color-link); }
+.plan-meter [data-state=blocked] { background: var(--color-danger); }
+.plan-meter [data-state=waiting_for_input] { background: var(--color-caution); }
+.plan-meter [data-state=skipped] {
+  background: repeating-linear-gradient(120deg, var(--color-muted) 0 2px, var(--color-line) 2px 4px);
+}
+.plan-state, .plan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--color-muted);
+}
+.plan-state { font-weight: 500; font-variant-numeric: tabular-nums; }
+.plan-state + ol, .plan-phase + ol { margin-top: 8px; }
+.plan-phase { margin-top: 10px; }
+.plan-phase > summary {
+  list-style: none;
+  padding: 4px 0;
+  font-weight: 600;
+  color: var(--color-nav);
+}
+.plan-phase > summary::-webkit-details-marker { display: none; }
+.plan-phase:not([open]) > summary svg { transform: rotate(-90deg); }
+.plan-step { position: relative; padding-block: 4px; }
+.plan-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 7.5px;
+  top: 24px;
+  bottom: -3px;
+  border-left: 1px solid var(--color-input);
+}
+.plan-row { align-items: flex-start; line-height: 20px; font-size: 13.5px; }
+.plan-meta { padding-left: 23px; margin-top: 2px; align-items: center; gap: 2px 10px; }
+.plan-actor { max-width: 100%; gap: 4px; }
+.plan-actor svg { width: 13px; height: 13px; }
+button.plan-actor:hover span { text-decoration: underline; }
+.plan-note {
+  margin: 6px 0 3px 23px;
+  border-left: 2px solid currentColor;
+  background: var(--color-card);
+  padding: 7px 10px;
+  border-radius: 0 6px 6px 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  white-space: pre-wrap;
+}
+.plan-note p + p, .plan-note p + time { display: block; margin-top: 5px; }
+@media (pointer: coarse) {
+  .plan-toggle, .plan-phase > summary, button.plan-actor { min-height: 32px; }
+  .plan-step { padding-block: 7px; }
+  .plan-step:not(:last-child)::after { top: 28px; bottom: -4px; }
+}
