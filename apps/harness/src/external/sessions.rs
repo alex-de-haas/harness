@@ -163,7 +163,7 @@ async fn sessions(
 
 async fn row(db: &mut SqliteConnection, caller: &Caller, id: &str) -> Result<SqliteRow> {
     sqlx::query(
-        "SELECT j.chat,j.state,h.revision,h.updated,
+        "SELECT j.chat,j.state,j.pending,h.revision,h.updated,
          CASE WHEN j.command IS NOT NULL OR j.snapshot IS NOT NULL THEN j.session_id END AS native,
          (j.snapshot IS NULL AND (j.command IS NULL OR (j.state='cancelled' AND j.stop_id IS NULL))) AS local,
          j.snapshot->>'state' AS observed,
@@ -207,7 +207,7 @@ fn project(caller: &Caller, id: &str, row: &SqliteRow) -> Value {
         _ if unknown => "unknown",
         "starting" => "queued",
         "stopping" => "unknown",
-        "running" if observed == Some("waiting_for_input") => "waiting_for_input",
+        _ if waiting_for_input(stored, observed, row.get("pending")) => "waiting_for_input",
         "running" if observed == Some("queued") => "queued",
         _ => stored,
     };

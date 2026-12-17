@@ -134,6 +134,43 @@ async fn scoped_session_pages_and_run_refs_hide_other_owners_and_live_controls()
 }
 
 #[tokio::test]
+async fn parked_question_is_waiting_in_observations_and_history_until_cleared() {
+    let (_dir, app, mut caller) = setup().await;
+    caller.actor["resourceIds"] = json!(["a"]);
+    let query = json!({"conversation":reference(&caller,"a"),"kinds":["run_state"]});
+    for (count, expected) in [(1, "waiting_for_input"), (0, "succeeded")] {
+        let pending = if count == 1 {
+            json!([{"delivery":"next_turn"}])
+        } else {
+            json!([])
+        };
+        let snapshot = json!({"state":"waiting_for_input","phase":"parked",
+                              "pending":pending,"stopConfirmed":true});
+        sqlx::query("UPDATE jobs SET pending=?,snapshot=? WHERE id='prior'")
+            .bind(count)
+            .bind(snapshot.to_string())
+            .execute(&app.db)
+            .await
+            .unwrap();
+        let run = observe(&mut app.db.acquire().await.unwrap(), &caller, "prior")
+            .await
+            .unwrap();
+        assert_eq!(run["state"], expected);
+        assert_eq!(run["stopConfirmed"], true);
+        let page = crate::external::history::dispatch(&app, &caller, "entries.query", &query)
+            .await
+            .unwrap();
+        let entry = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["run"]["id"] == "prior")
+            .unwrap();
+        assert_eq!(entry["data"]["state"], expected);
+    }
+}
+
+#[tokio::test]
 async fn stop_is_fenced_to_one_run_and_idempotent_across_confirmation() {
     let (_dir, app, caller) = setup().await;
     let mut db = app.db.acquire().await.unwrap();

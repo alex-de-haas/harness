@@ -106,6 +106,13 @@ impl IntoResponse for Fault {
     }
 }
 
+// A parked next-turn question releases its worker slot as "succeeded".
+// Answering or dismissing it clears pending without changing the last observed state.
+fn waiting_for_input(stored: &str, observed: Option<&str>, pending: i64) -> bool {
+    observed == Some("waiting_for_input")
+        && (stored == "running" || (stored == "succeeded" && pending > 0))
+}
+
 fn same_provider(a: &Value, b: &Value) -> bool {
     ["appId", "installationId", "key"]
         .iter()
