@@ -618,11 +618,14 @@ mod tests {
                 json!({"tools":[definition(m.changed.load(Ordering::SeqCst)),{"name":"disabled","inputSchema":{"type":"object"}}]})
             }
             "tools/call" => {
-                m.invoke.fetch_add(1, Ordering::SeqCst);
+                let previous = m.invoke.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(
                     body["params"],
                     json!({"name":"write","arguments":{"value":1}})
                 );
+                if previous == 2 {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
                 json!({"content":[]})
             }
             _ => panic!(),
@@ -678,5 +681,11 @@ mod tests {
         assert_eq!(m.ask.load(Ordering::SeqCst), 3);
         assert_eq!(m.dispatch.load(Ordering::SeqCst), 1);
         assert_eq!(m.invoke.load(Ordering::SeqCst), 2);
+        m.changed.store(false, Ordering::SeqCst);
+        let lost = core.call(&app, name, &args).await;
+        let response = bridge::Bridge::response(lost, false);
+        assert!(response.uncertain);
+        assert_eq!(response.result["success"], false);
+        assert_eq!(m.invoke.load(Ordering::SeqCst), 3);
     }
 }

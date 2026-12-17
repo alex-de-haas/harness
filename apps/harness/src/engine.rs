@@ -559,7 +559,9 @@ async fn save(
     if changed.rows_affected() > 0 {
         diagnostics::observe(&mut tx, job, snapshot).await?;
         areas::discovery::observe(&mut tx, job, snapshot, state).await?;
-        let problem = (state == "failed").then_some(if snapshot["deliveryOutcome"]=="unknown"{
+        let problem = (state == "failed").then_some(if snapshot["effects"]["unresolvedCallIds"].as_array().is_some_and(|ids|!ids.is_empty()){
+            "Результат вызова инструмента неизвестен. Очередь приостановлена. Проверьте изменения перед продолжением."
+        }else if snapshot["deliveryOutcome"]=="unknown"{
             "Провайдер остановился без подтверждения результата. Проверьте изменения перед повторной отправкой."
         }else{"Провайдер завершил запуск с ошибкой"});
         sqlx::query("UPDATE chats SET updated=?,session_id=?,binding=?,selection=?,problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END WHERE id=?")

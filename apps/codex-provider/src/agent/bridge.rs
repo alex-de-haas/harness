@@ -10,6 +10,10 @@ pub struct Bridge {
     admission: String,
     services: Vec<Value>,
 }
+pub struct ToolResponse {
+    pub result: Value,
+    pub uncertain: bool,
+}
 impl Bridge {
     fn contains(&self, name: &str) -> bool {
         self.services.iter().any(|v| v["name"] == name)
@@ -17,7 +21,7 @@ impl Bridge {
     pub fn approval(&self, name: &str) -> bool {
         self.contains(name) && workflow::needs_approval(&self.workflow, name)
     }
-    pub async fn dispatch(&self, app: &App, params: &Value, allow: bool) -> Value {
+    pub async fn dispatch(&self, app: &App, params: &Value, allow: bool) -> ToolResponse {
         let name = params["tool"].as_str().unwrap_or_default();
         let args = &params["arguments"];
         let result = if !allow || !args.is_object() {
@@ -27,6 +31,10 @@ impl Bridge {
         } else {
             self.mcp.call(app, name, args).await
         };
+        Self::response(result, self.contains(name))
+    }
+    pub(super) fn response(result: Result<Value>, workflow: bool) -> ToolResponse {
+        let uncertain = matches!(&result,Err(p) if p.1=="mcp_outcome_unknown" || (workflow && p.0.is_server_error()));
         let (success, text) = match result {
             Ok(v) => (v["isError"] != true, v.to_string()),
             Err(p) => (false, format!("{}: {}", p.1, p.2)),
@@ -39,7 +47,10 @@ impl Bridge {
         } else {
             text
         };
-        json!({"success":success,"contentItems":[{"type":"inputText","text":text}]})
+        ToolResponse {
+            result: json!({"success":success,"contentItems":[{"type":"inputText","text":text}]}),
+            uncertain,
+        }
     }
 }
 async fn workspace(app: &App, admission: &str, op: &str, input: Value) -> Result<Value> {

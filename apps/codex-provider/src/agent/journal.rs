@@ -134,7 +134,9 @@ pub async fn record(
         "decision.requested" => {
             json!({"decisionId":data["decision"]["id"],"decision":data["decision"]})
         }
-        "extension" => json!({"namespace":"haas.codex-provider.output","output":data["output"]}),
+        "extension" if data["output"].is_object() => {
+            json!({"namespace":"haas.codex-provider.output","output":data["output"]})
+        }
         _ => data,
     };
     let event = json!({"schemaVersion":"agent-event.1","runId":s["ref"]["id"],"generation":s["generation"],
@@ -156,7 +158,35 @@ pub async fn record(
 pub fn root() -> Value {
     json!({"agentId":"root"})
 }
+pub async fn effect(app: &App, s: &mut Value, key: &str, started: bool) -> Result<()> {
+    let active = s["effects"]["unresolvedCallIds"]
+        .as_array_mut()
+        .ok_or(INVALID)?;
+    if started {
+        if active.iter().any(|k| k == key) || active.len() >= 1024 {
+            return Err(CONFLICT);
+        }
+        active.push(json!(key));
+    } else {
+        active.retain(|v| v != key);
+    }
+    let unknown = !active.is_empty();
+    s["effects"]["certainty"] = json!(if unknown { "unknown" } else { "known" });
+    let data = json!({"namespace":"haas.codex-provider.effects","effects":s["effects"]});
+    append(app, s, "extension", &root(), data).await
+}
 pub async fn finish(app: &App, s: &mut Value, state: &str) -> Result<()> {
+    let unresolved = !array(&s["effects"]["unresolvedCallIds"]).is_empty();
+    if unresolved {
+        s["effects"]["certainty"] = json!("unknown");
+        s["writerScopeClosed"] = false.into();
+    }
+    let state = if unresolved && state != "unknown" {
+        s["result"] = json!({"status":"failed","error":{"code":"tool_outcome_unknown","retryable":false,"message":"Результат действия неизвестен. Проверьте изменения перед продолжением."}});
+        "failed"
+    } else {
+        state
+    };
     s["liveInput"] = false.into();
     s["state"] = json!(state);
     s["phase"] = json!(if state == "unknown" {

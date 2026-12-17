@@ -238,6 +238,31 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         assert_eq!(closed["stopConfirmed"], true);
         assert_eq!(closed["effects"]["certainty"], "unknown");
         assert_eq!(closed["result"]["error"]["retryable"], false);
+        let mut concurrent = end.clone();
+        journal::effect(&app, &mut concurrent, "unconfirmed", true)
+            .await
+            .unwrap();
+        journal::effect(&app, &mut concurrent, "confirmed", true)
+            .await
+            .unwrap();
+        journal::effect(&app, &mut concurrent, "confirmed", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            agent.run(&second).await.unwrap()["effects"]["unresolvedCallIds"],
+            json!(["unconfirmed"])
+        );
+        journal::finish(&app, &mut concurrent, "succeeded")
+            .await
+            .unwrap();
+        let interrupted = agent.run(&second).await.unwrap();
+        assert_eq!(interrupted["state"], "failed");
+        assert_eq!(
+            interrupted["result"]["error"]["code"],
+            "tool_outcome_unknown"
+        );
+        assert_eq!(interrupted["effects"]["certainty"], "unknown");
+        assert_eq!(interrupted["writerScopeClosed"], false);
         server.abort();
     }
 }

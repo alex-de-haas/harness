@@ -108,17 +108,25 @@ struct Driver<'a> {
     cmd: mpsc::Sender<native::Command>,
     requests: HashMap<String, Value>,
     workflow: HashMap<String, Value>,
-    calls: JoinSet<(Value, Value)>,
+    calls: JoinSet<(Value, String, bridge::ToolResponse)>,
     inflight: HashMap<String, controls::Input>,
 }
 impl Driver<'_> {
-    fn tool(&mut self, request: Value, allow: bool) {
+    async fn tool(&mut self, s: &mut Value, request: Value, allow: bool) -> Result<()> {
+        let key = match request["params"]["callId"].as_str() {
+            Some(raw) => format!("t_{}", digest(raw)),
+            None => format!("t_{}", digest(request["id"].to_string())),
+        };
+        // Record intent before dispatch. A crash or loss of the HTTP reply
+        // must never turn a possibly committed write into an ordinary error.
+        journal::effect(self.app, s, &key, true).await?;
         let bridge = self.tools.clone();
         let app = self.app.clone();
         self.calls.spawn(async move {
             let result = bridge.dispatch(&app, &request["params"], allow).await;
-            (request["id"].clone(), result)
+            (request["id"].clone(), key, result)
         });
+        Ok(())
     }
     async fn request(&mut self, s: &mut Value, data: Value) -> Result<()> {
         let method = string(&data["method"])?;
@@ -126,7 +134,7 @@ impl Driver<'_> {
         let mut d = if method == "item/tool/call" {
             let name = string(&params["tool"])?;
             if !self.tools.approval(name) {
-                self.tool(data, true);
+                self.tool(s, data, true).await?;
                 return Ok(());
             }
             json!({"id":id(),"revision":"1","kind":"approval","delivery":"continue_run","isBlocking":true,
@@ -289,7 +297,18 @@ impl Driver<'_> {
                 },
                 _=&mut deadline,if !stopping=>{stopping=true;let _=self.cmd.try_send(native::Command::Cancel);},
                 Some(call)=self.calls.join_next()=>{
-                    let (id,result)=call.map_err(|_|CONFLICT)?;
+                    let (id,key,response)=call.map_err(|_|CONFLICT)?;
+                    if response.uncertain {
+                        stopping=true;
+                        s["liveInput"]=false.into();
+                        s["phase"]=json!("cancelling");
+                        journal::append(self.app,s,"run.updated",&journal::root(),json!({})).await?;
+                        self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;
+                        continue;
+                    }
+                    journal::effect(self.app,s,&key,false).await?;
+                    if stopping{continue}
+                    let result=response.result;
                     let (reply,_)=oneshot::channel();
                     self.cmd.try_send(native::Command::Respond{id,result,reply}).map_err(|_|CONFLICT)?;
                 },
@@ -310,7 +329,7 @@ impl Driver<'_> {
                     }else if stopping||self.inflight.contains_key(&key)||input.op=="runs.respond"&&!array(&s["pending"]).iter().any(|d|d["id"]==key){
                         controls::settle(self.app,s,input,"rejected").await?;
                     }else if let Some(request)=self.workflow.remove(&key){
-                        self.tool(request,input.body["response"]["decision"]=="allow");
+                        self.tool(s,request,input.body["response"]["decision"]=="allow").await?;
                         controls::settle(self.app,s,input,"applied").await?;
                     }else{
                         let (reply,receiver)=oneshot::channel();
@@ -326,6 +345,7 @@ impl Driver<'_> {
                 },
                 event=events.recv(),if ended.is_none()=>{
                     let Some(event)=event else{return Ok("unknown")};
+                    if stopping && event["type"]=="request"{continue}
                     ended=self.event(s,event).await?;
                 }
             }
