@@ -1,0 +1,227 @@
+{
+  "schemaVersion": "app.0.2",
+  "id": "haas.codex-provider",
+  "name": "Codex Provider",
+  "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. Optional dictation and read-aloud use API keys.",
+  "version": "0.1.0",
+  "source": {
+    "type": "git",
+    "repository": "https://github.com/alex-de-haas/harness.git",
+    "branch": "main",
+    "manifestPath": "apps/codex-provider/manifest.json",
+    "paths": [
+      "apps/codex-provider",
+      "apps/harness/Cargo.toml",
+      "apps/harness/src/main.rs",
+      "Cargo.toml",
+      "Cargo.lock"
+    ],
+    "commit": "70050f71e3c2e1b18e6d13415f94bee067ab134c"
+  },
+  "runtimeProfiles": [
+    {
+      "key": "release",
+      "type": "localCommand",
+      "default": true
+    },
+    {
+      "key": "dev",
+      "type": "localCommand",
+      "development": true
+    },
+    {
+      "key": "release-unix",
+      "type": "localCommand"
+    }
+  ],
+  "defaultRuntime": "release",
+  "services": [
+    {
+      "key": "api",
+      "injection": {
+        "appServiceToken": true,
+        "appIdentityToken": false,
+        "settings": [
+          "HAAS_CODEX_BIN"
+        ]
+      },
+      "runtimes": {
+        "release": {
+          "type": "localCommand",
+          "workingDirectory": "apps/codex-provider",
+          "setup": "node scripts/install.mjs windows 70050f71e3c2e1b18e6d13415f94bee067ab134c x86_64-pc-windows-msvc:b75971f24661d463164f7e6cbe4884471e0f1a9e5d61ec00ecb30e98707d3ab2",
+          "command": ".\\dist\\haas-codex-provider-70050f71e3c2e1b18e6d13415f94bee067ab134c.exe",
+          "ports": [
+            {
+              "key": "http",
+              "containerPort": 3597,
+              "protocol": "http",
+              "public": true
+            }
+          ],
+          "healthcheck": {
+            "type": "http",
+            "port": 3597,
+            "path": "/health",
+            "timeoutSeconds": 5
+          }
+        },
+        "dev": {
+          "type": "localCommand",
+          "workingDirectory": ".",
+          "setup": "cargo build --locked -p haas-codex-provider",
+          "command": "cargo run --locked -p haas-codex-provider",
+          "ports": [
+            {
+              "key": "http",
+              "containerPort": 3597,
+              "protocol": "http",
+              "public": true
+            }
+          ],
+          "healthcheck": {
+            "type": "http",
+            "port": 3597,
+            "path": "/health",
+            "timeoutSeconds": 5
+          }
+        },
+        "release-unix": {
+          "type": "localCommand",
+          "workingDirectory": "apps/codex-provider",
+          "setup": "node scripts/install.mjs unix 70050f71e3c2e1b18e6d13415f94bee067ab134c x86_64-unknown-linux-gnu:119f3fabf5cbcded9e5427c7839764e7416497111275251cff73c99dd139ebb3 aarch64-unknown-linux-gnu:d0ca6febcf07776828a25b55803b3a260ac4f215656d9360e364e85312b428ed aarch64-apple-darwin:3102fdfac8faacbbeb28b49cfde38f920831ac31ba8a1adcc5274848383ccd68",
+          "command": "./dist/haas-codex-provider-70050f71e3c2e1b18e6d13415f94bee067ab134c",
+          "ports": [
+            {
+              "key": "http",
+              "containerPort": 3597,
+              "protocol": "http",
+              "public": true
+            }
+          ],
+          "healthcheck": {
+            "type": "http",
+            "port": 3597,
+            "path": "/health",
+            "timeoutSeconds": 5
+          }
+        }
+      }
+    }
+  ],
+  "data": {
+    "enabled": true,
+    "targets": [
+      {
+        "service": "api",
+        "runtime": "release",
+        "environment": "HOSTY_APP_DATA_DIR"
+      },
+      {
+        "service": "api",
+        "runtime": "dev",
+        "environment": "HOSTY_APP_DATA_DIR"
+      },
+      {
+        "service": "api",
+        "runtime": "release-unix",
+        "environment": "HOSTY_APP_DATA_DIR"
+      }
+    ]
+  },
+  "backup": {
+    "mode": "settings-only",
+    "files": [
+      "connections.json"
+    ]
+  },
+  "settings": [
+    {
+      "key": "HAAS_CODEX_BIN",
+      "type": "string",
+      "label": "Codex executable",
+      "description": "Absolute path to the native Codex executable, or codex to search PATH. Restart after changing this setting.",
+      "default": "codex"
+    }
+  ],
+  "endpoints": [
+    {
+      "key": "http",
+      "service": "api",
+      "port": "http",
+      "protocol": "http",
+      "public": true
+    }
+  ],
+  "ui": {
+    "entrypoint": {
+      "endpoint": "http",
+      "path": "/settings"
+    },
+    "settings": {
+      "endpoint": "http",
+      "path": "/settings"
+    }
+  },
+  "provides": [
+    "agent",
+    "speech-to-text",
+    "text-to-speech"
+  ],
+  "interfaces": {
+    "agent": [
+      {
+        "key": "default",
+        "endpoint": "http",
+        "path": "/api/agent/v2",
+        "version": 2,
+        "capabilities": [
+          "session.resume",
+          "subagents.native",
+          "output.images",
+          "mcp.core",
+          "mcp.apps",
+          "skills.catalog",
+          "skills.exclusive-selection",
+          "model.change-on-resume",
+          "decisions.questions",
+          "decisions.next-turn",
+          "connections.usage",
+          "workflow.consumer",
+          "workflow.subagents",
+          "workflow.profile-management"
+        ]
+      }
+    ],
+    "speech-to-text": [
+      {
+        "key": "default",
+        "endpoint": "http",
+        "path": "/api/speech-to-text/v1",
+        "version": 1,
+        "capabilities": [
+          "recording",
+          "implementations.named"
+        ]
+      }
+    ],
+    "text-to-speech": [
+      {
+        "key": "default",
+        "endpoint": "http",
+        "path": "/api/text-to-speech/v1",
+        "version": 1,
+        "capabilities": [
+          "streaming",
+          "implementations.named"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    "logs"
+  ],
+  "catalogMetadata": {
+    "icon": "assets/icon.svg"
+  }
+}
