@@ -21,12 +21,42 @@ mod login;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    #[default]
+    User,
+    AutoReview,
+    FullAccess,
+}
+
+impl ApprovalMode {
+    const ALL: [Self; 3] = [Self::User, Self::AutoReview, Self::FullAccess];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::AutoReview => "auto_review",
+            Self::FullAccess => "full_access",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == value)
+    }
+
+    fn read(row: &SqliteRow) -> Result<Self> {
+        Self::parse(row.try_get("approval_mode")?).ok_or(INVALID)
+    }
+}
+
 #[derive(Clone)]
 pub struct Account {
     pub id: String,
     pub name: String,
     pub revision: String,
     pub ready: bool,
+    pub approval_mode: ApprovalMode,
     pub home: PathBuf,
     pub api_key: Option<String>,
 }
@@ -69,7 +99,22 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS accounts (
 )";
 
 pub async fn init(app: &App) -> Result<()> {
-    sqlx::query(SCHEMA).execute(&app.db).await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(SCHEMA).execute(&mut *tx).await?;
+    let migrated: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='approval_mode')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !migrated {
+        sqlx::query(
+            "ALTER TABLE accounts ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'user'
+             CHECK (approval_mode IN ('user','auto_review','full_access'))",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     backup::load(app).await?;
     // A previous process may have stopped between Core and SQLite commits.
     sqlx::query("UPDATE accounts SET status='deleting' WHERE status IN ('pending','failed')")
@@ -102,12 +147,13 @@ fn metadata(app: &App, row: &SqliteRow, present: bool) -> Result<Account> {
         name: row.get("name"),
         revision: row.get::<i64, _>("revision").to_string(),
         ready: present && row.get::<&str, _>("status") == "ready",
+        approval_mode: ApprovalMode::read(row)?,
         api_key: None,
     })
 }
 
 pub async fn list(app: &App, kind: &str) -> Result<Vec<Account>> {
-    let rows = sqlx::query("SELECT * FROM accounts WHERE status='ready' ORDER BY rowid")
+    let rows = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts WHERE status='ready' ORDER BY rowid")
         .fetch_all(&app.db)
         .await?;
     let rows: Vec<_> = rows.iter().filter(|row| enabled(row, kind)).collect();
@@ -126,7 +172,7 @@ pub async fn get(app: &App, kind: &str, id: &str) -> Result<Account> {
     } else {
         None
     };
-    let row = sqlx::query("SELECT * FROM accounts WHERE id=? AND status='ready'")
+    let row = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts WHERE id=? AND status='ready'")
         .bind(id)
         .fetch_optional(&app.db)
         .await?
@@ -149,7 +195,7 @@ pub async fn get(app: &App, kind: &str, id: &str) -> Result<Account> {
 pub async fn sync_auth(app: &App, id: &str) -> Result<()> {
     let _guard = MUTATION.lock().await;
     if let Some(row) =
-        sqlx::query("SELECT * FROM accounts WHERE id=? AND auth='chatgpt' AND status='ready'")
+        sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts WHERE id=? AND auth='chatgpt' AND status='ready'")
             .bind(id)
             .fetch_optional(&app.db)
             .await?
@@ -161,7 +207,7 @@ pub async fn sync_auth(app: &App, id: &str) -> Result<()> {
 }
 
 async fn inventory(_: browser::Admin, State(app): State<App>) -> Reply {
-    let rows = sqlx::query("SELECT * FROM accounts ORDER BY rowid")
+    let rows = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts ORDER BY rowid")
         .fetch_all(&app.db)
         .await?;
     let ids = if rows
@@ -178,11 +224,13 @@ async fn inventory(_: browser::Admin, State(app): State<App>) -> Reply {
         items.push(json!({
             "id":item.id, "name":item.name, "revision":row.get::<i64,_>("settings_revision").to_string(),
             "auth":row.get::<&str,_>("auth"),"status":row.get::<&str,_>("status"),
-            "ready":item.ready, "agent":enabled(&row, "agent"),
+            "ready":item.ready, "agent":enabled(&row, "agent"),"approvalMode":item.approval_mode,
             "stt":enabled(&row,"speech-to-text"),"tts":enabled(&row,"text-to-speech")
         }));
     }
-    Ok(Json(json!({"connections":items})))
+    Ok(Json(
+        json!({"connections":items,"approvalModes":ApprovalMode::ALL}),
+    ))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -192,6 +240,23 @@ struct Settings {
     agent: bool,
     stt: bool,
     tts: bool,
+    // Missing in legacy backups and older settings clients. Explicit null
+    // must not be interpreted as permission to change the current policy.
+    #[serde(
+        rename = "approvalMode",
+        default,
+        deserialize_with = "present_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    approval_mode: Option<ApprovalMode>,
+}
+
+fn present_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<ApprovalMode>, D::Error> {
+    ApprovalMode::parse(&String::deserialize(deserializer)?)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid approval mode"))
 }
 
 impl Settings {
@@ -243,8 +308,8 @@ async fn create(
     }
     let id = Uuid::new_v4().to_string();
     let inserted = sqlx::query(
-        "INSERT INTO accounts (id,name,revision,auth,agent,stt,tts,status)
-        SELECT ?,?,1,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM accounts)<256",
+        "INSERT INTO accounts (id,name,revision,auth,agent,stt,tts,approval_mode,status)
+        SELECT ?,?,1,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM accounts)<256",
     )
     .bind(&id)
     .bind(name)
@@ -252,6 +317,7 @@ async fn create(
     .bind(roles.agent)
     .bind(roles.stt)
     .bind(roles.tts)
+    .bind(roles.approval_mode.unwrap_or_default().key())
     .execute(&app.db)
     .await?;
     if inserted.rows_affected() != 1 {
@@ -316,10 +382,11 @@ struct Revision {
     settings: Settings,
 }
 
-// Renaming a connection or changing its speech roles must not invalidate the
-// credential revision pinned to a chat. Settings have their own edit fence.
+// The credential pinned to a chat is unchanged. Current settings are read
+// at run admission, and cannot be changed while any run uses this account.
 const EDIT: &str =
-    "UPDATE accounts SET name=?, agent=?, stt=?, tts=?, settings_revision=settings_revision+1
+    "UPDATE accounts SET name=?, agent=?, stt=?, tts=?, approval_mode=COALESCE(?,approval_mode),
+    settings_revision=settings_revision+1
     WHERE id=? AND settings_revision=? AND status='ready'
     AND NOT EXISTS (SELECT 1 FROM runs WHERE account=accounts.id AND terminal=0)";
 
@@ -342,6 +409,7 @@ async fn update(
         .bind(roles.agent)
         .bind(roles.stt)
         .bind(roles.tts)
+        .bind(roles.approval_mode.map(ApprovalMode::key))
         .bind(id)
         .bind(input.revision)
         .execute(&mut *tx)

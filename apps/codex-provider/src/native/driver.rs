@@ -7,6 +7,7 @@ use tokio::time::{Duration, Instant};
 #[derive(Clone, Copy)]
 enum Request {
     Approval,
+    Permissions,
     Question,
     Tool,
 }
@@ -17,6 +18,7 @@ impl Request {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 Some(Self::Approval)
             }
+            "item/permissions/requestApproval" => Some(Self::Permissions),
             "item/tool/requestUserInput" => {
                 let questions = params["questions"].as_array()?;
                 if !(1..=4).contains(&questions.len())
@@ -47,6 +49,7 @@ impl Request {
                 result["decision"].as_str(),
                 Some("accept" | "decline" | "cancel")
             ),
+            Self::Permissions => result["permissions"].is_object() && result["scope"] == "turn",
             Self::Question => result["answers"].is_object(),
             Self::Tool => result["success"].is_boolean() && result["contentItems"].is_array(),
         }

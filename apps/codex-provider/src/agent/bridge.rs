@@ -1,5 +1,6 @@
 //! Only Core can grant resources to a run. Native tools receive public
 //! schemas and bounded results, never admission references or service tokens.
+mod acquired;
 use super::*;
 use sessions::Job;
 use std::path::Path;
@@ -17,10 +18,38 @@ pub struct Bridge {
 pub struct ToolResponse {
     pub result: Value,
     pub uncertain: bool,
+    pub leases: Vec<Value>,
 }
 impl Bridge {
     fn contains(&self, name: &str) -> bool {
         self.services.iter().any(|v| v["name"] == name)
+    }
+    pub async fn permissions(&self, app: &App, leases: &[Value], params: &Value) -> Value {
+        // A newly prepared tree was not known at turn/start. Grant only the
+        // exact Core-confirmed roots for this turn. Never echo other rules.
+        let requested = array(&params["permissions"]["fileSystem"]["write"]);
+        let selected: Vec<_> = leases
+            .iter()
+            .filter(|l| l["path"].is_string() && requested.contains(&l["path"]))
+            .cloned()
+            .collect();
+        if selected.is_empty()
+            || !matches!(
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    check_activity(app, &self.admission, &selected, "running")
+                )
+                .await,
+                Ok(Ok(()))
+            )
+        {
+            return json!({"permissions":{},"scope":"turn"});
+        }
+        let paths: Vec<_> = selected.iter().map(|l| &l["path"]).collect();
+        json!({"permissions":{"fileSystem":{"write":paths}},"scope":"turn"})
+    }
+    pub fn acquires(&self, alias: &str) -> bool {
+        !self.contains(alias) && self.mcp.acquisition(alias).is_some()
     }
     pub fn approval(&self, name: &str) -> bool {
         self.contains(name) && workflow::needs_approval(&self.workflow, name)
@@ -35,6 +64,21 @@ impl Bridge {
         } else {
             self.mcp.call(app, name, args).await
         };
+        if let Ok(answer) = &result
+            && !self.contains(name)
+            && let Some(tool) = self.mcp.acquisition(name)
+        {
+            return match acquired::confirm(app, &self.admission, tool, args, answer).await {
+                Ok(leases) => ToolResponse {
+                    leases,
+                    ..Self::response(result, false)
+                },
+                Err(e) => ToolResponse {
+                    uncertain: true,
+                    ..Self::response(Err(e), false)
+                },
+            };
+        }
         Self::response(result, self.contains(name))
     }
     pub(super) fn response(result: Result<Value>, workflow: bool) -> ToolResponse {
@@ -54,6 +98,7 @@ impl Bridge {
         ToolResponse {
             result: json!({"success":success,"contentItems":[{"type":"inputText","text":text}]}),
             uncertain,
+            leases: vec![],
         }
     }
 }
@@ -78,7 +123,7 @@ pub(super) fn local_path(path: &Path) -> Result<PathBuf> {
     {
         use std::path::{Component, Prefix};
         // Check before touching the filesystem as well as after resolving
-        // junctions. Docker needs ordinary drive paths, never UNC or devices.
+        // junctions. Require ordinary drive paths, never UNC or devices.
         let Some(Component::Prefix(prefix)) = path.components().next() else {
             return Err(DENIED);
         };
@@ -239,7 +284,7 @@ async fn instructions(app: &App, job: &Job) -> Result<Vec<String>> {
     }
     for i in array(&job.input["context"]) {
         // Harness's legacy workspace context includes host paths. Replace
-        // those with the exact, leased container selection below.
+        // those with the exact, leased worktree selection below.
         if i["id"] != "workspace" {
             parts.push(string(&i["text"])?.into())
         }
@@ -251,7 +296,7 @@ pub async fn prepare(
     job: &Job,
     dir: &Path,
     leases: &mut Vec<Value>,
-) -> Result<(native::Config, native::Turn, Arc<Bridge>, Vec<PathBuf>)> {
+) -> Result<(native::Config, native::Turn, Arc<Bridge>)> {
     let admission = string(&job.auth["admissionRef"])?;
     let admitted = app
         .service(
@@ -295,22 +340,23 @@ pub async fn prepare(
         confirm_lease(&data, &lease, &receipt).await?;
         roots.push(path);
         leases.push(lease);
-        selection.push(json!({"worktree":roots.len(),"id":r["id"],"revision":rev}));
+        selection.push(json!({"path":roots.last(),"id":r["id"],"revision":rev}));
     }
     if !roots.is_empty() {
         parts.push(format!(
-            "Use the harness_worktree.exec MCP tool for local file access and commands. \
-             Pass script (a Bash script) and worktree (the one-based integer below). \
-             Each call runs in an isolated container in /workspace with the selected worktree's real files. \
-             Edits take effect immediately. Available tools include bash, python3, patch, git diff --no-index, node and npm. \
-             There is no network or host Git metadata. Use Core for version control operations. \
-             Authorized worktrees: {}",
+            "Use native commands and apply_patch in the following leased worktrees. Use Core for version control. Authorized worktrees: {}",
             json!(selection)
         ));
     }
     let workflow = admitted["ceiling"]["workflow"].clone();
     let services = workflow::definitions(&workflow);
     let mcp = mcp::Mcp::load(app, admission, &job.input["mcp"]).await?;
+    if mcp.can_acquire() {
+        parts.push("For edits without a leased worktree, use the available Core workspace preparation or lease acquisition tools with fresh requestId and leaseId UUIDs. Use the returned absolute worktree path as workdir and absolute patch paths. The provider handles lease renewal and release at the end of the run.".into());
+        if !matches!(account.approval_mode, accounts::ApprovalMode::FullAccess) {
+            parts.push("For a newly acquired worktree, request_permissions with file_system.write containing exactly that absolute directory for this turn before editing.".into());
+        }
+    }
     let mut tools = mcp.definitions();
     tools.extend(services.iter().cloned());
     let bridge = Arc::new(Bridge {
@@ -331,7 +377,7 @@ pub async fn prepare(
     let config = native::Config {
         home: account.home,
         api_key: account.api_key,
-        cwd: dir.to_owned(),
+        cwd: local_path(dir)?,
         codex: app.codex.clone(),
     };
     let selected = &job.input["selection"];
@@ -349,7 +395,8 @@ pub async fn prepare(
         .to_owned(),
     };
     let turn = native::Turn {
-        worktree: None,
+        approval: account.approval_mode,
+        roots,
         tracking: Some((app.db.clone(), string(&job.snapshot["ref"]["id"])?.into())),
         thread: job.thread.clone(),
         model,
@@ -359,7 +406,7 @@ pub async fn prepare(
         images,
         tools,
     };
-    Ok((config, turn, bridge, roots))
+    Ok((config, turn, bridge))
 }
 
 #[cfg(test)]

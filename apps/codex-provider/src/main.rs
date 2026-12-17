@@ -1,5 +1,6 @@
 mod accounts;
 mod agent;
+mod cli;
 mod native;
 mod speech;
 
@@ -189,14 +190,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .write(true)
         .open(data.join(".provider.lock"))?;
     lock.try_lock()?;
+    let command = env::var_os("HAAS_CODEX_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "codex".into());
+    let codex = cli::check(&command, &data, Duration::from_secs(8))
+        .await
+        .map_err(|p| p.2)?;
     let app = App::open(
         &data,
         &env::var("HOSTY_CORE_ORIGIN")?,
         &env::var("HOSTY_APP_SERVICE_TOKEN")?,
         env::var("HOSTY_APP_INSTALLATION_ID")?,
-        env::var_os("HAAS_CODEX_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "codex".into()),
+        codex,
     )
     .await
     .map_err(|p| p.1)?;

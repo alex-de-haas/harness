@@ -2,7 +2,7 @@
 
 A self-hosted chat client for agents installed through Hosty. The app ID is `haas.harness`. It can run alongside the original Harness with an independent database. It does not import data, account secrets, or native sessions from other installations.
 
-This repository contains the new application. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/df1073bbb2e095b1ac87da3e57e6106f4cfd0330/packages/app-sdk-rust). Agent providers run independently and own their connections.
+This repository contains Harness and the [native Codex Provider](apps/codex-provider/README.md) (`haas.codex-provider`). They install and update independently. The provider owns its connections and runs the local Codex CLI. The Rust client for the platform interfaces lives [beside the other Core SDKs](https://github.com/alex-de-haas/docker-host/tree/df1073bbb2e095b1ac87da3e57e6106f4cfd0330/packages/app-sdk-rust).
 
 ## Chat and development
 
@@ -17,7 +17,7 @@ This repository contains the new application. The Rust client for the platform i
 - Use Ctrl+K or Cmd+K to search chat and workspace titles and visible prompts and replies. Message search returns one match per chat, up to 50 chats. Opening an older result or pin reveals the earlier turns.
 - Drag either sidebar, use its keyboard arrows or double-click the divider to reset it. Workspace details and pinned messages share one inspector. Small windows use drawers.
 - Start an analysis from session diagnostics to prepare a separate, editable draft with the selected profile. The summary includes aggregate usage and tool counts. Arguments and results stay in diagnostics.
-- View native agent outputs in the chat. The Codex provider can return generated images when supported by the selected connection and model. This needs Core 0.195.0 or later and Codex Provider 0.16.0 or later.
+- View native agent outputs in the chat. Both Codex providers can return generated images when supported by the connection and model. Image delivery requires Core 0.195.0 or later. For the original `hosty.codex-provider`, use version 0.16.0 or later.
 
 - Use the plus menu to attach files, include installed app metadata (`@`) and insert saved prompts (`!`). Paste screenshots directly into the composer. The app keeps files in its own SQLite database. Each file can be up to 25 MiB. A message accepts up to 20 files, subject to provider limits. Unsent uploads expire after 24 hours and have a combined 128 MiB limit per user. Deleting the chat removes its local attachments. Provider-owned history follows the provider's retention policy.
 - In **Настройки → Голос**, select an installed speech provider. Dictation requires a secure browser context and microphone access. Stop recording to insert the transcript for editing. A recording can last up to ten minutes. Click the speaker in a reply header to read the reply aloud. Pause, resume or stop above the message field. Long replies use the selected provider’s limit of up to 4,000 UTF-16 units per request. Stopping cancels the remaining parts. A change of connection stops the next part from being sent.
@@ -43,6 +43,12 @@ Upgrade Core to 0.196.0 and agent providers to releases with reviewed tool suppo
 Open **Настройки → Инструменты MCP → Новые**. Select tools individually or in groups and review the exact changes in the separate Core confirmation window. Explicitly choosing **Отключено** acknowledges a new tool. Simply opening the list leaves it new. **Спрашивать** requires a separate Core notification and confirmation for each invocation. The prompt expires after two minutes. The catalog refreshes on startup, when opening MCP settings, after review and on manual refresh.
 
 Each new run uses the approved names for available sources within the provider limits. Harness skips sources that exceed the request budget and checks saved revisions before replaying prepared requests. Core enforces current grants on each invocation. Unavailable sources keep their approved rules.
+
+### Native Codex commands
+
+Starting with `haas.codex-provider` 0.2.0, shell commands and patches run through the host's Codex CLI. Set [command approvals](apps/codex-provider/README.md#command-approvals) on each connection in **Codex Provider → Настройки**. Core still controls MCP access. A command running with full access can use the service account's files and network directly, even when corresponding MCP tools are disabled.
+
+Attach repositories to the workspace before sending a prompt to give Codex a stable working directory. Core grants worktree leases for each run. See [working directories and resume](apps/codex-provider/README.md#working-directories-and-resume) for worktrees acquired during a turn.
 
 ### Collaboration
 
@@ -114,7 +120,7 @@ On a runtime change, bump the version in the app manifest, image tag, Cargo pack
 
 ## Runtime
 
-Build from the repository root with Docker BuildKit.
+Build Harness from the repository root with Docker BuildKit. The [Codex Provider build](apps/codex-provider/README.md#build) is separate.
 
 ```sh
 docker build -t harness:local .

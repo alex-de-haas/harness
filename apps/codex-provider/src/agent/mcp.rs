@@ -155,9 +155,6 @@ impl Mcp {
             };
             for rule in array(&route.initial["toolRules"]) {
                 let name = string(&rule["name"])?;
-                if core && matches!(name, "prepare_workspace" | "acquire_workspace_lease") {
-                    continue;
-                }
                 if let Some(selected) = route.request["tools"].as_array()
                     && !selected.iter().any(|n| n == name)
                 {
@@ -211,6 +208,20 @@ impl Mcp {
         Ok(Self { routes, tools })
     }
 
+    pub(super) fn acquisition(&self, alias: &str) -> Option<&str> {
+        let tool = self.tools.get(alias)?;
+        (self.routes[tool.index].core()
+            && matches!(
+                tool.name.as_str(),
+                "prepare_workspace" | "acquire_workspace_lease"
+            ))
+        .then_some(tool.name.as_str())
+    }
+    pub(super) fn can_acquire(&self) -> bool {
+        self.tools
+            .keys()
+            .any(|name| self.acquisition(name).is_some())
+    }
     pub fn definitions(&self) -> Vec<Value> {
         self.tools.values().map(|t| t.definition.clone()).collect()
     }

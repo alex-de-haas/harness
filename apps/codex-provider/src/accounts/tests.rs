@@ -15,6 +15,7 @@ fn permissions_and_device_challenge_are_validated() {
         agent: true,
         stt: true,
         tts: false,
+        approval_mode: None,
     };
     assert_eq!(settings.validate("api").unwrap(), "Test");
     assert!(settings.validate("chatgpt").is_err());
@@ -167,11 +168,17 @@ async fn api_role_changes_revoke_access_and_never_switch_credentials() {
     let account = get(&app, "agent", id).await.unwrap();
     assert_eq!(account.revision, "1");
     assert_eq!(account.name, "B");
+    assert_eq!(account.approval_mode, ApprovalMode::User);
     assert!(!account.home.join("auth.json").exists());
     let (status, view) = call(&app, "GET", "", "admin", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["connections"][0]["id"], id);
     assert_eq!(view["connections"][0]["revision"], "2");
+    assert_eq!(view["connections"][0]["approvalMode"], "user");
+    assert_eq!(
+        view["approvalModes"],
+        json!(["user", "auto_review", "full_access"])
+    );
     let backup = tokio::fs::read_to_string(app.data.join("connections.json"))
         .await
         .unwrap();
@@ -191,6 +198,15 @@ async fn api_role_changes_revoke_access_and_never_switch_credentials() {
     .await
     .unwrap();
     sqlx::query("INSERT INTO runs(id,owner,session,account,admission,digest,snapshot) VALUES('r','o','s',?,'grant','d','{}')").bind(id).execute(&app.db).await.unwrap();
+    let update = json!({"revision":"2","settings":{"name":"B","agent":true,"stt":false,"tts":false,"approvalMode":"full_access"}});
+    assert_eq!(
+        call(&app, "PUT", &path, "admin", update).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        get(&app, "agent", id).await.unwrap().approval_mode,
+        ApprovalMode::User
+    );
     let delete = json!({"revision":"2"});
     assert_eq!(
         call(&app, "DELETE", &path, "admin", delete.clone()).await.0,
@@ -207,6 +223,102 @@ async fn api_role_changes_revoke_access_and_never_switch_credentials() {
     );
     assert!(vault.lock().await.is_empty());
     assert!(list(&app, "agent").await.unwrap().is_empty());
+}
+
+#[test]
+fn approval_settings_accept_only_documented_strings() {
+    let mut settings = json!({"name":"A","agent":true,"stt":false,"tts":false});
+    for bad in [
+        json!("allow"),
+        json!("FullAccess"),
+        json!(true),
+        json!({"full_access":null}),
+        Value::Null,
+    ] {
+        settings["approvalMode"] = bad;
+        assert!(serde_json::from_value::<Settings>(settings.clone()).is_err());
+    }
+}
+
+#[tokio::test]
+async fn admin_edits_apply_on_next_run_and_survive_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, _vault) = core().await;
+    let app = crate::test_app(dir.path(), &origin).await;
+    let settings =
+        json!({"name":"A","agent":true,"stt":false,"tts":false,"approvalMode":"auto_review"});
+    let body = json!({"auth":"api","apiKey":"sk-private","settings":settings});
+    let (status, response) = call(&app, "POST", "", "admin", body).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = response["id"].as_str().unwrap();
+    let path = format!("/{id}");
+    let mut edit = json!({"revision":"1","settings":settings});
+    edit["settings"]["approvalMode"] = json!("full_access");
+    assert_eq!(
+        call(&app, "PUT", &path, "member", edit.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&app, "agent", id).await.unwrap().approval_mode,
+        ApprovalMode::AutoReview
+    );
+    assert_eq!(
+        call(&app, "PUT", &path, "admin", edit.clone()).await.0,
+        StatusCode::OK
+    );
+    edit["settings"]["approvalMode"] = json!("user");
+    assert_eq!(
+        call(&app, "PUT", &path, "admin", edit).await.0,
+        StatusCode::CONFLICT
+    );
+    let legacy =
+        json!({"revision":"2","settings":{"name":"B","agent":true,"stt":false,"tts":false}});
+    assert_eq!(
+        call(&app, "PUT", &path, "admin", legacy).await.0,
+        StatusCode::OK
+    );
+    init(&app).await.unwrap();
+    let account = get(&app, "agent", id).await.unwrap();
+    assert_eq!(account.approval_mode, ApprovalMode::FullAccess);
+    assert_eq!(account.revision, "1");
+    let (_, info) = call(&app, "GET", "", "admin", Value::Null).await;
+    assert_eq!(info["connections"][0]["revision"], "3");
+    assert_eq!(info["connections"][0]["approvalMode"], "full_access");
+}
+
+#[tokio::test]
+async fn preexisting_database_and_legacy_settings_restore_require_user_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = crate::test_app(dir.path(), "http://127.0.0.1:1").await;
+    // Recreate the pre-migration table in an isolated test database.
+    sqlx::query("DROP TABLE accounts")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query(SCHEMA).execute(&app.db).await.unwrap();
+    let id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO accounts(id,name,revision,auth,agent,stt,tts,status) VALUES(?,'Test',1,'api',1,0,0,'ready')")
+        .bind(&id).execute(&app.db).await.unwrap();
+    let file = app.data.join("connections.json");
+    tokio::fs::remove_file(&file).await.unwrap();
+    init(&app).await.unwrap();
+    let mut stored: Value = serde_json::from_slice(&tokio::fs::read(&file).await.unwrap()).unwrap();
+    let settings = stored["connections"][0]["settings"]
+        .as_object_mut()
+        .unwrap();
+    assert_eq!(settings.remove("approvalMode"), Some(json!("user")));
+    tokio::fs::write(&file, stored.to_string()).await.unwrap();
+    sqlx::query("UPDATE accounts SET approval_mode='full_access'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    init(&app).await.unwrap();
+    let mode: String = sqlx::query_scalar("SELECT approval_mode FROM accounts WHERE id=?")
+        .bind(&id)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(mode, "user");
 }
 
 #[tokio::test]

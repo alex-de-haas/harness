@@ -1,5 +1,5 @@
 //! One provider run owns one Codex app-server process and one turn.
-use crate::{Problem, Result};
+use crate::{Problem, Result, accounts::ApprovalMode};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -12,13 +12,9 @@ pub struct Config {
     pub api_key: Option<String>,
 }
 
-pub struct Worktree {
-    pub port: u16,
-    pub token: String,
-}
-
 pub struct Turn {
-    pub worktree: Option<Worktree>,
+    pub approval: ApprovalMode,
+    pub roots: Vec<PathBuf>,
     pub tracking: Option<(sqlx::SqlitePool, String)>,
     pub thread: Option<String>,
     pub model: String,
@@ -45,6 +41,7 @@ pub enum Command {
 mod driver;
 mod project;
 pub(crate) mod rpc;
+mod scope;
 mod usage;
 pub use usage::usage;
 #[cfg(test)]
@@ -124,16 +121,49 @@ async fn publish(events: &mpsc::Sender<Value>, event: Value) -> Result<()> {
     events.send(event).await.map_err(|_| inactive())
 }
 
+// Bind the administrator's selection on both start/resume and turn/start.
+// A resumed thread may remember a less restrictive setting.
+struct Access {
+    sandbox: &'static str,
+    policy: &'static str,
+    reviewer: &'static str,
+    turn_policy: Value,
+}
+impl Access {
+    fn new(mode: ApprovalMode, roots: &[PathBuf]) -> Self {
+        match mode {
+            ApprovalMode::FullAccess => Self {
+                sandbox: "danger-full-access",
+                policy: "never",
+                reviewer: "user",
+                turn_policy: json!({"type":"dangerFullAccess"}),
+            },
+            ApprovalMode::User | ApprovalMode::AutoReview => Self {
+                sandbox: "workspace-write",
+                policy: "on-request",
+                reviewer: match mode {
+                    ApprovalMode::AutoReview => "auto_review",
+                    _ => "user",
+                },
+                turn_policy: json!({"type":"workspaceWrite","writableRoots":roots,"networkAccess":false,
+                                    "excludeSlashTmp":true,"excludeTmpdirEnvVar":true}),
+            },
+        }
+    }
+}
+
 async fn begin(
     config: &Config,
     turn: &Turn,
     events: &mpsc::Sender<Value>,
     start_attempted: &mut bool,
 ) -> Result<(Rpc, String, String)> {
-    let mut rpc = Rpc::start_turn(config, turn.worktree.as_ref()).await?;
+    let mut rpc = Rpc::start(config).await?;
+    let cwd = turn.roots.first().unwrap_or(&config.cwd);
+    let access = Access::new(turn.approval, &turn.roots);
     let mut params = json!({
-        "cwd":config.cwd, "model":turn.model, "developerInstructions":turn.instructions,
-        "sandbox":"read-only", "approvalPolicy":"on-request"
+        "cwd":cwd, "model":turn.model, "developerInstructions":turn.instructions,
+        "sandbox":access.sandbox, "approvalPolicy":access.policy, "approvalsReviewer":access.reviewer
     });
     if let Some(effort) = &turn.effort {
         params["config"] = json!({"model_reasoning_effort":effort});
@@ -143,7 +173,6 @@ async fn begin(
         "thread/resume"
     } else {
         params["ephemeral"] = json!(false);
-        params["environments"] = json!([]);
         params["dynamicTools"] = json!(turn.tools);
         "thread/start"
     };
@@ -193,8 +222,8 @@ async fn begin(
     }
     *start_attempted = true;
     let response = rpc.call("turn/start", json!({
-        "threadId":thread, "input":input, "model":turn.model, "effort":turn.effort, "environments":[],
-        "approvalPolicy":"on-request", "sandboxPolicy":{"type":"readOnly","networkAccess":false}
+        "threadId":thread, "input":input, "model":turn.model, "effort":turn.effort, "cwd":cwd,
+        "approvalPolicy":access.policy, "approvalsReviewer":access.reviewer, "sandboxPolicy":access.turn_policy
     })).await?;
     let id = response["turn"]["id"]
         .as_str()
@@ -241,7 +270,7 @@ pub async fn run(
             &events,
         )
         .await;
-        let _ = rpc.close().await;
+        rpc.close().await?;
         status?
     } else if start_attempted {
         // Cancellation interrupted turn/start before its acknowledgement.

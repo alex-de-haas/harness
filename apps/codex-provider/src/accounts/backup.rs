@@ -1,7 +1,7 @@
 //! Core's settings-only backup accepts one root JSON file. Keep the durable
 //! settings there and project them into SQLite for atomic run admission. Never
 //! include secrets, pending login challenges, thread data, or agent output.
-use super::{App, INVALID, Result, Settings, Uuid, credentials};
+use super::{App, ApprovalMode, INVALID, Result, Settings, Uuid, credentials};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, Sqlite, Transaction};
 use std::io::ErrorKind;
@@ -49,9 +49,9 @@ pub(super) async fn load(app: &App) -> Result<()> {
         let roles = entry.settings;
         let name = roles.validate(&entry.auth)?;
         sqlx::query(
-            "INSERT INTO accounts(id,name,revision,settings_revision,auth,agent,stt,tts,status)
-            VALUES(?,?,?,?,?,?,?,?,'ready')
-            ON CONFLICT(id) DO UPDATE SET status='ready'
+            "INSERT INTO accounts(id,name,revision,settings_revision,auth,agent,stt,tts,approval_mode,status)
+            VALUES(?,?,?,?,?,?,?,?,?,'ready')
+            ON CONFLICT(id) DO UPDATE SET status='ready',approval_mode=excluded.approval_mode
             WHERE accounts.status='pending' AND accounts.auth=excluded.auth",
         )
         .bind(entry.id)
@@ -62,6 +62,7 @@ pub(super) async fn load(app: &App) -> Result<()> {
         .bind(roles.agent)
         .bind(roles.stt)
         .bind(roles.tts)
+        .bind(roles.approval_mode.unwrap_or_default().key())
         .execute(&mut *tx)
         .await?;
     }
@@ -70,23 +71,26 @@ pub(super) async fn load(app: &App) -> Result<()> {
 }
 
 pub(super) async fn save(app: &App, mut tx: Transaction<'_, Sqlite>) -> Result<()> {
-    let connections = sqlx::query("SELECT * FROM accounts WHERE status='ready' ORDER BY rowid")
+    let connections = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts WHERE status='ready' ORDER BY rowid")
         .fetch_all(&mut *tx)
         .await?
         .iter()
-        .map(|row| Connection {
-            id: row.get("id"),
-            revision: row.get("revision"),
-            settings_revision: row.get("settings_revision"),
-            auth: row.get("auth"),
-            settings: Settings {
-                name: row.get("name"),
-                agent: row.get("agent"),
-                stt: row.get("stt"),
-                tts: row.get("tts"),
-            },
+        .map(|row| {
+            Ok(Connection {
+                id: row.get("id"),
+                revision: row.get("revision"),
+                settings_revision: row.get("settings_revision"),
+                auth: row.get("auth"),
+                settings: Settings {
+                    name: row.get("name"),
+                    agent: row.get("agent"),
+                    stt: row.get("stt"),
+                    tts: row.get("tts"),
+                    approval_mode: Some(ApprovalMode::read(row)?),
+                },
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let bytes = serde_json::to_vec(&Backup {
         version: 1,
         connections,

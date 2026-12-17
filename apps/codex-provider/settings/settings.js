@@ -12,6 +12,11 @@ applyTheme();
 
 const dialog = byId("dialog");
 const roles = { agent: "Агент", stt: "Диктовка", tts: "Озвучивание" };
+const approvalHints = {
+  user: "Вы увидите запрос, только если Codex потребуется разрешение на команду.",
+  auto_review: "Отдельный агент Codex проверит запрос и решит, разрешить ли команду.",
+  full_access: "Команды выполняются без подтверждения с правами службы Codex Provider. Агент получает доступ к сети и может читать, изменять и удалять все доступные службе файлы. Правила MCP в Core сохраняются.",
+};
 let selected, waiting, timer, toast, grant;
 const embedded = self !== top;
 const key = "haas.codex.session";
@@ -122,8 +127,8 @@ function element(tag, text, className = "") {
 }
 
 function settings(item) {
-  const { name, agent, stt, tts } = item;
-  return { name, agent, stt, tts };
+  const { name, agent, stt, tts, approvalMode } = item;
+  return { name, agent, stt, tts, approvalMode };
 }
 
 function row(item) {
@@ -135,6 +140,9 @@ function row(item) {
   const detail = element("small", label + " · ");
   detail.append(element("span", state, item.ready ? "ready" : "wait"));
   caption.append(element("strong", item.name), detail);
+  if (item.agent && item.approvalMode === "full_access") {
+    caption.append(element("small", "Команды без подтверждения · Полный доступ", "access"));
+  }
   row.append(caption);
   for (const [role, title] of Object.entries(roles)) {
     const field = element("label", "", "toggle");
@@ -144,6 +152,11 @@ function row(item) {
     control.disabled = !item.ready || (role !== "agent" && item.auth !== "api");
     control.setAttribute("aria-label", title + " · " + item.name);
     control.onchange = async () => {
+      if (role === "agent" && control.checked && item.approvalMode === "full_access") {
+        control.checked = false;
+        show(item, false, true);
+        return;
+      }
       row.inert = true;
       const next = { ...settings(item), [role]: control.checked };
       try {
@@ -189,6 +202,22 @@ function dismiss() {
   dialog.close();
 }
 
+function needsConfirmation() {
+  return byId("agent").checked && byId("approvalMode").value === "full_access" &&
+    !(selected?.agent && selected.approvalMode === "full_access");
+}
+
+function approvalChanged() {
+  const mode = byId("approvalMode").value;
+  const confirm = needsConfirmation();
+  byId("approval").hidden = !byId("agent").checked;
+  byId("approvalHint").textContent = approvalHints[mode];
+  byId("approvalHint").className = mode === "full_access" ? "danger" : "";
+  byId("confirmAccess").hidden = !confirm;
+  byId("fullAccess").checked = false;
+  byId("fullAccess").required = confirm;
+}
+
 function authChanged() {
   const chat = byId("auth").value === "chatgpt";
   byId("keyField").hidden = chat || !!selected;
@@ -199,9 +228,10 @@ function authChanged() {
   }
   byId("hint").textContent = chat ? "Вход по коду устройства. Голосовые функции доступны с ключом API." : "Использование OpenAI API оплачивается отдельно от подписки ChatGPT.";
   byId("save").textContent = selected ? "Сохранить" : chat ? "Получить код" : "Добавить";
+  approvalChanged();
 }
 
-function show(item, deleting = false) {
+function show(item, deleting = false, enableAgent = false) {
   selected = item;
   byId("edit").reset();
   byId("heading").textContent = deleting ? "Удалить подключение?" : item ? "Настройки подключения" : "Новое подключение";
@@ -216,6 +246,8 @@ function show(item, deleting = false) {
       for (const id of ["name", "auth"]) byId(id).value = item[id];
       for (const id in roles) byId(id).checked = item[id];
     }
+    if (enableAgent) byId("agent").checked = true;
+    byId("approvalMode").value = item?.approvalMode ?? "user";
     authChanged();
   }
   dialog.showModal();
@@ -251,6 +283,10 @@ byId("edit").onsubmit = event => {
     const next = { name: byId("name").value.trim() };
     if (!next.name) throw new Error("Введите название подключения.");
     for (const id in roles) next[id] = byId(id).checked;
+    if (needsConfirmation() && !byId("fullAccess").checked) {
+      throw new Error("Подтвердите полный доступ или выберите другой режим.");
+    }
+    next.approvalMode = next.agent ? byId("approvalMode").value : selected?.approvalMode ?? "user";
     if (selected) {
       await request("connections/" + selected.id, "PUT", { revision: selected.revision, settings: next });
     } else {
@@ -291,6 +327,7 @@ function cancel() {
 dialog.oncancel = event => { event.preventDefault(); cancel(); };
 byId("cancel").onclick = cancel;
 byId("auth").onchange = authChanged;
+byId("agent").onchange = byId("approvalMode").onchange = approvalChanged;
 byId("add").onclick = () => show();
 byId("signin").onclick = async () => {
   byId("signin").disabled = true;

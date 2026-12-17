@@ -75,7 +75,8 @@ expect '"method":"initialized"'
 
     fn turn() -> Turn {
         Turn {
-            worktree: None,
+            approval: ApprovalMode::User,
+            roots: vec![],
             tracking: None,
             thread: None,
             model: "astra".into(),
@@ -280,4 +281,23 @@ echo '{"id":2,"result":{"thread":{"id":"wrong"}}}'
         assert_eq!(err.1, "codex_protocol");
         assert!(out.recv().await.is_none());
     }
+}
+#[test]
+fn only_explicit_full_access_removes_the_native_sandbox() {
+    let roots = vec![PathBuf::from("checked-tree")];
+    for (mode, reviewer) in [
+        (ApprovalMode::User, "user"),
+        (ApprovalMode::AutoReview, "auto_review"),
+    ] {
+        let access = Access::new(mode, &roots);
+        assert_eq!(access.sandbox, "workspace-write");
+        assert_eq!(access.reviewer, reviewer);
+        assert_eq!(access.policy, "on-request");
+        assert_eq!(access.turn_policy["writableRoots"], json!(roots));
+        assert_eq!(access.turn_policy["networkAccess"], false);
+    }
+    let full = Access::new(ApprovalMode::FullAccess, &roots);
+    assert_eq!(full.sandbox, "danger-full-access");
+    assert_eq!(full.turn_policy["type"], "dangerFullAccess");
+    assert_eq!(full.policy, "never");
 }

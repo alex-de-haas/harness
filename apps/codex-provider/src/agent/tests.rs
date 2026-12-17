@@ -68,7 +68,7 @@ mod end_to_end {
                 uuid(input["leaseId"].as_str().unwrap()).unwrap();
                 assert!(input.get("path").is_none());
                 Json(json!({"id":input["workspaceId"],"revision":8,"path":m.tree,
-                    "leaseId":input["leaseId"],"stopRequested":body["operation"]=="activity","state":"running"}))
+                    "leaseId":input["leaseId"],"stopRequested":false,"state":"running"}))
             }
             "release_all" => Json(json!({"id":"private","state":"released"})),
             _ => panic!("unexpected workspace operation"),
@@ -103,8 +103,17 @@ mod end_to_end {
         let workspace_calls = Arc::new(Mutex::new(Vec::new()));
         let fs = dir.path();
         let cli = fs.join("fake-codex");
+        let root = tree.path().canonicalize().unwrap();
+        let outside = fs.canonicalize().unwrap();
+        let permissions = json!({"id":43,"method":"item/permissions/requestApproval","params":{
+            "threadId":"private-thread","turnId":"active","itemId":"permission-check",
+            "permissions":{"fileSystem":{"write":[root,outside],"read":[outside]},"network":{"enabled":true}}
+        }});
+        std::fs::write(fs.join("permissions-request"), format!("{permissions}\n")).unwrap();
         std::fs::write(&cli,r#"#!/bin/sh
 set -eu
+test -z "${HAAS_WORKTREE_TOKEN+x}"
+case "$*" in *'harness_worktree'*|*'features.shell_tool=false'*) exit 35;; esac
 read -r init
 echo '{"id":1,"result":{}}'
 read -r initialized
@@ -114,33 +123,6 @@ read -r thread
 echo '{"id":3,"result":{"thread":{"id":"private-thread"}}}'
 read -r turn
 case "$turn" in
- *'worktree-resume'*)
-    test -n "$HAAS_WORKTREE_TOKEN"
-    case "$*" in
-     *"$HAAS_WORKTREE_TOKEN"*) exit 35;;
-     *'mcp_servers={harness_worktree={url="http://127.0.0.1:'*'/mcp",bearer_token_env_var="HAAS_WORKTREE_TOKEN"'*) ;;
-     *) exit 36;;
-    esac
-    case "$thread" in
-     *'host-path-must-not-leak'*|*"$HAAS_WORKTREE_TOKEN"*) exit 37;;
-     *'harness_worktree.exec'*) ;;
-     *) exit 38;;
-    esac
-    case "$PWD" in *'/turn-'*) ;; *) exit 39;; esac
-    ;;
- *)
-    test -z "${HAAS_WORKTREE_TOKEN+x}"
-    case "$*" in *'harness_worktree'*) exit 40;; esac
-    ;;
-esac
-case "$turn" in
- *'worktree-resume-denied'*)
-    printf '%s\n%s\n' "$HAAS_WORKTREE_TOKEN" "$*" > "${0%/*}/test-endpoint"
-    echo '{"id":4,"result":{"turn":{"id":"active"}}}'
-    read -r interrupt
-    case "$interrupt" in *'turn/interrupt'*) ;; *) exit 41;; esac
-    echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"id":"active","status":"interrupted"}}}'
-    exit 0;;
  *'lost-ack'*) exit 0;;
  *'cancel-during-start'*) : > "${0%/*}/waiting-for-ack"; read -r unexpected; exit 33;;
 esac
@@ -156,7 +138,16 @@ case "$thread" in
     echo '{"id":6,"result":{"turnId":"active"}}'
     ;;
  *'thread/resume'*'private-thread'*)
-    case "$turn" in *'withdraw-and-steer'*)
+    case "$turn" in
+    *'worktree-resume'*)
+      printf '%s\n' "$thread" > "${0%/*}/thread-resume"
+      printf '%s\n' "$turn" > "${0%/*}/turn-start"
+      IFS= read -r request < "${0%/*}/permissions-request"
+      printf '%s\n' "$request"
+      IFS= read -r answer
+      printf '%s\n' "$answer" > "${0%/*}/permissions-response"
+    ;;
+    *'withdraw-and-steer'*)
       echo '{"id":42,"method":"item/tool/call","params":{"threadId":"private-thread","turnId":"active","tool":"subagent_spawn","arguments":{},"callId":"revoked"}}'
       echo '{"method":"serverRequest/resolved","params":{"requestId":42,"threadId":"private-thread"}}'
       echo '{"method":"item/completed","params":{"threadId":"private-thread","turnId":"active","item":{"id":"ask","delivery":"async","type":"agentMessage","questions":[{"title":"Choose","options":["Yes","No"]}]}}}'
@@ -278,48 +269,58 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         let end = wait(&agent, &second, |s| s["phase"] == "terminal").await;
         assert_eq!(end["state"], "succeeded");
         assert_eq!(end["writerScopeClosed"], true);
+        let frame = |name| -> Value {
+            serde_json::from_slice(&std::fs::read(fs.join(name)).unwrap()).unwrap()
+        };
+        let thread = frame("thread-resume");
+        let turn = frame("turn-start");
+        assert_eq!(thread["method"], "thread/resume");
+        assert_eq!(turn["method"], "turn/start");
+        for request in [&thread, &turn] {
+            let params = &request["params"];
+            assert_eq!(params["cwd"], json!(root));
+            assert_eq!(params["approvalPolicy"], "on-request");
+            assert_eq!(params["approvalsReviewer"], "user");
+            assert!(params.get("environments").is_none());
+            assert!(!params.to_string().contains("harness_worktree"));
+            assert!(!params.to_string().contains("host-path-must-not-leak"));
+        }
+        assert_eq!(thread["params"]["sandbox"], "workspace-write");
+        assert_eq!(
+            turn["params"]["sandboxPolicy"],
+            json!({
+                "type":"workspaceWrite","writableRoots":[root],"networkAccess":false,
+                "excludeSlashTmp":true,"excludeTmpdirEnvVar":true
+            })
+        );
+        // A broad permissions request may only extend this turn to the
+        // exact leased worktree. No access to provider data or the network.
+        let response = frame("permissions-response");
+        assert_eq!(response["id"], 43);
+        assert_eq!(
+            response["result"],
+            json!({
+                "permissions":{"fileSystem":{"write":[root]}},"scope":"turn"
+            })
+        );
         {
             let calls = workspace_calls.lock().await;
             assert_eq!(calls[0]["operation"], "resolve");
             assert_eq!(calls[0]["input"]["workspaceId"], tree_id);
             assert_eq!(calls[1]["operation"], "lease");
             assert_eq!(calls[1]["input"]["workspaceId"], tree_id);
+            assert!(calls.iter().any(|call| {
+                call["operation"] == "activity"
+                    && call["input"]["workspaceId"] == tree_id
+                    && call["input"]["leaseId"] == calls[1]["input"]["leaseId"]
+                    && call["input"]["status"] == "running"
+            }));
             let release = calls.last().unwrap();
             assert_eq!(release["operation"], "release_all");
             assert_eq!(release["input"]["generation"], end["generation"]);
             assert_eq!(release["input"]["writerScopeClosed"], true);
             uuid(release["input"]["requestId"].as_str().unwrap()).unwrap();
         }
-        // Core accepts the lease but withdraws it at the first command.
-        // The native CLI must be interrupted without claiming a write.
-        let denied = id();
-        resume["expectedSessionRevision"] = agent.session(&sid).await.unwrap()["revision"].clone();
-        resume["input"]["text"] = json!("worktree-resume-denied");
-        agent.start_run(&sid, &denied, &resume).await.unwrap();
-        wait(&agent, &denied, |s| s["phase"] == "executing").await;
-        let info = std::fs::read_to_string(fs.join("test-endpoint")).unwrap();
-        let (token, args) = info.split_once('\n').unwrap();
-        let port = args
-            .split_once("http://127.0.0.1:")
-            .unwrap()
-            .1
-            .split_once("/mcp")
-            .unwrap()
-            .0
-            .parse::<u16>()
-            .unwrap();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap();
-        let _ = client.post(format!("http://127.0.0.1:{port}/mcp")).bearer_auth(token)
-            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"script":"pwd"}}}))
-            .send().await;
-        let rejected = wait(&agent, &denied, |s| s["phase"] == "terminal").await;
-        assert_eq!(rejected["result"]["error"]["code"], "worktree_unavailable");
-        assert_eq!(rejected["effects"]["certainty"], "known");
-        assert_eq!(rejected["writerScopeClosed"], true);
         resume.as_object_mut().unwrap().remove("resources");
         resume.as_object_mut().unwrap().remove("context");
         let third = id();
