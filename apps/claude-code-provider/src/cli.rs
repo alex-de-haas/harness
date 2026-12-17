@@ -116,7 +116,9 @@ pub(crate) fn isolated(exe: &Path, home: &Path) -> Result<Command> {
 pub async fn check(executable: &Path, data: &Path, limit: Duration) -> Result<PathBuf> {
     let exe = resolve(executable)?;
     let dir = data.join(format!(".claude-check-{}", uuid::Uuid::new_v4()));
-    let mut folder = std::fs::DirBuilder::new();
+    let folder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut folder = folder;
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
     folder.create(&dir).map_err(|_| INVALID)?;

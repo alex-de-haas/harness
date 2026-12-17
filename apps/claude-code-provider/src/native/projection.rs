@@ -194,12 +194,23 @@ impl Projection {
                     self.index = 0;
                 }
                 for (i, block) in array(&message["content"]).iter().enumerate() {
-                    if i > 0 {
-                        self.index += 1;
-                    }
+                    self.index = i as u64;
                     match block["type"].as_str() {
                         Some("text") => {
                             if let Some(t) = block["text"].as_str().filter(|t| !t.is_empty()) {
+                                // A final frame can replay earlier blocks while the last
+                                // streamed text is still active. Never close it with a sibling's text.
+                                let id = key("m", &format!("{}:{}", self.message, self.index));
+                                if self.completed.contains(&id) {
+                                    continue;
+                                }
+                                if self
+                                    .active
+                                    .as_ref()
+                                    .is_some_and(|(active, _)| active != &id)
+                                {
+                                    self.finish(&mut out, None);
+                                }
                                 self.start(&mut out);
                                 self.finish(&mut out, Some(t));
                             }

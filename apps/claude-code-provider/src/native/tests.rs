@@ -331,3 +331,29 @@ IFS= read -r interrupt
     handle.await.unwrap().unwrap();
     assert!(cancelled);
 }
+#[test]
+fn streamed_thinking_and_text_keep_block_ids_when_final_frame_replays() {
+    for stopped in [false, true] {
+        let mut p = projection::Projection::default();
+        let mut items = p.observe(
+            &json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}}),
+        );
+        for (index, text) in [(1, "one"), (2, "tw")] {
+            items.extend(p.observe(&json!({"type":"stream_event","event":{"type":"content_block_start","index":index}})));
+            items.extend(p.observe(&json!({"type":"stream_event","event":{"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}})));
+        }
+        if stopped {
+            items
+                .extend(p.observe(&json!({"type":"stream_event","event":{"type":"message_stop"}})));
+        }
+        let frame = json!({"type":"assistant","message":{"id":"m","content":[{"type":"thinking"},{"type":"text","text":"one"},{"type":"text","text":"two"}]}});
+        items.extend(p.observe(&frame));
+        items.extend(p.observe(&frame));
+        let texts: Vec<_> = items
+            .iter()
+            .filter(|e| e["type"] == "message.completed")
+            .map(|e| e["data"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["one", if stopped { "tw" } else { "two" }]);
+    }
+}
