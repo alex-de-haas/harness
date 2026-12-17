@@ -175,24 +175,72 @@ async fn parked_question_is_waiting_in_observations_and_history_until_cleared() 
     let (_dir, app, mut caller) = setup().await;
     caller.actor["resourceIds"] = json!(["a"]);
     let query = json!({"conversation":reference(&caller,"a"),"kinds":["run_state"]});
-    for (count, expected) in [(1, "waiting_for_input"), (0, "succeeded")] {
-        let pending = if count == 1 {
-            json!([{"delivery":"next_turn"}])
-        } else {
-            json!([])
-        };
-        let snapshot = json!({"state":"waiting_for_input","phase":"parked",
-                              "pending":pending,"stopConfirmed":true});
-        sqlx::query("UPDATE jobs SET pending=?,snapshot=? WHERE id='prior'")
-            .bind(count)
-            .bind(snapshot.to_string())
-            .execute(&app.db)
-            .await
-            .unwrap();
+    let snapshot = json!({"state":"waiting_for_input","phase":"parked","generation":"one",
+        "pending":[{"id":"q","revision":"v1","kind":"question","delivery":"next_turn"}],"stopConfirmed":true});
+    sqlx::query("UPDATE chats SET session_id='first',binding='{}' WHERE id='a'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jobs SET pending=1,snapshot=?,binding='{}' WHERE id='prior'")
+        .bind(snapshot.to_string())
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let mut revision = Value::Null;
+    let mut history_revision = Value::Null;
+    for (action, expected) in [
+        ("open", "waiting_for_input"),
+        ("answer", "succeeded"),
+        ("withdraw", "waiting_for_input"),
+        ("switch", "succeeded"),
+        ("restore", "waiting_for_input"),
+        ("dismiss", "succeeded"),
+    ] {
+        match action {
+            "answer" => {
+                sqlx::query("INSERT INTO decision_replies(job,source,decision,revision,generation,request,response)
+                 VALUES('queued','prior','q','v1','one','request','{}')").execute(&app.db).await.unwrap();
+            }
+            "withdraw" => {
+                sqlx::query("DELETE FROM decision_replies WHERE job='queued'")
+                    .execute(&app.db)
+                    .await
+                    .unwrap();
+            }
+            "switch" | "restore" => {
+                sqlx::query("UPDATE chats SET session_id=? WHERE id='a'")
+                    .bind(if action == "switch" {
+                        "second"
+                    } else {
+                        "first"
+                    })
+                    .execute(&app.db)
+                    .await
+                    .unwrap();
+            }
+            "dismiss" => {
+                let actor = crate::auth::Actor {
+                    user: caller.user.clone(),
+                    token: String::new(),
+                };
+                crate::decisions::dismiss(
+                    &app.db,
+                    &actor,
+                    "a",
+                    &json!({"runId":"prior","generation":"one",
+                    "decisionId":"q","decisionRevision":"v1"}),
+                )
+                .await
+                .unwrap();
+            }
+            _ => {}
+        }
         let run = observe(&mut app.db.acquire().await.unwrap(), &caller, "prior")
             .await
             .unwrap();
-        assert_eq!(run["state"], expected);
+        assert_eq!(run["state"], expected, "{action}");
+        assert_ne!(run["revision"], revision, "{action}");
+        revision = run["revision"].clone();
         assert_eq!(run["stopConfirmed"], true);
         let page = crate::external::history::dispatch(&app, &caller, "entries.query", &query)
             .await
@@ -203,7 +251,9 @@ async fn parked_question_is_waiting_in_observations_and_history_until_cleared() 
             .iter()
             .find(|e| e["run"]["id"] == "prior")
             .unwrap();
-        assert_eq!(entry["data"]["state"], expected);
+        assert_eq!(entry["data"]["state"], expected, "{action}");
+        assert_ne!(entry["revision"], history_revision, "{action}");
+        history_revision = entry["revision"].clone();
     }
 }
 

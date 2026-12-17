@@ -108,10 +108,11 @@ impl IntoResponse for Fault {
 }
 
 // A parked next-turn question releases its worker slot as "succeeded".
-// Answering or dismissing it clears pending without changing the last observed state.
-fn waiting_for_input(stored: &str, observed: Option<&str>, pending: i64) -> bool {
+// Like the inbox, use open_decisions: dismissing or queuing an answer
+// can hide the last pending question without changing the provider snapshot.
+fn waiting_for_input(stored: &str, observed: Option<&str>, question_open: bool) -> bool {
     observed == Some("waiting_for_input")
-        && (stored == "running" || (stored == "succeeded" && pending > 0))
+        && (stored == "running" || (stored == "succeeded" && question_open))
 }
 
 fn same_provider(a: &Value, b: &Value) -> bool {

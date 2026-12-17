@@ -171,7 +171,8 @@ async fn list(
 
 // Only bound, publicly visible input and output metadata. Input BLOBs, tool
 // arguments/results and storage paths never enter the response projection.
-const FIELDS:&str="SELECT c.id AS chat,c.title,j.id,j.seq,j.text,j.state,j.pending,j.snapshot,h.created,h.updated,h.revision,
+const FIELDS:&str="SELECT c.id AS chat,c.title,j.id,j.seq,j.text,j.state,CASE WHEN j.state='succeeded' AND j.pending>0 THEN
+         EXISTS(SELECT 1 FROM open_decisions d WHERE d.id=j.id) ELSE 0 END AS question_open,j.snapshot,h.created,h.updated,h.revision,
     (SELECT json_group_array(json_array(f.id,f.name,f.mime,length(f.data)) ORDER BY f.rowid)
      FROM input_files f WHERE f.job=j.id AND f.owner=c.owner) AS inputs,
     (SELECT json_group_array(json_array(o.id,o.name,o.mime,o.size) ORDER BY o.rowid)

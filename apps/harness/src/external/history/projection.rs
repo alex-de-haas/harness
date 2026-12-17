@@ -223,7 +223,7 @@ pub(super) fn entries(caller: &Caller, row: &SqliteRow) -> Result<Vec<Value>> {
         }
         turn.push(&format!("{job}:usage"), "system", usage);
     }
-    let state = if waiting_for_input(state, s["state"].as_str(), row.get("pending")) {
+    let state = if waiting_for_input(state, s["state"].as_str(), row.get("question_open")) {
         "waiting_for_input"
     } else {
         state

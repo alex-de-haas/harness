@@ -181,7 +181,8 @@ pub(crate) async fn record_observation(
 
 async fn row(db: &mut SqliteConnection, caller: &Caller, id: &str) -> Result<SqliteRow> {
     sqlx::query(
-        "SELECT j.chat,j.state,j.pending,h.revision,coalesce(h.observed,h.updated) AS updated,
+        "SELECT j.chat,j.state,CASE WHEN j.state='succeeded' AND j.pending>0 THEN
+         EXISTS(SELECT 1 FROM open_decisions d WHERE d.id=j.id) ELSE 0 END AS question_open,h.revision,coalesce(h.observed,h.updated) AS updated,
          CASE WHEN j.command IS NOT NULL OR j.snapshot IS NOT NULL THEN j.session_id END AS native,
          (j.snapshot IS NULL AND (j.command IS NULL OR (j.state='cancelled' AND j.stop_id IS NULL))) AS local,
          j.snapshot->>'state' AS observed,
@@ -225,7 +226,7 @@ fn project(caller: &Caller, id: &str, row: &SqliteRow) -> Value {
         _ if unknown => "unknown",
         "starting" => "queued",
         "stopping" => "unknown",
-        _ if waiting_for_input(stored, observed, row.get("pending")) => "waiting_for_input",
+        _ if waiting_for_input(stored, observed, row.get("question_open")) => "waiting_for_input",
         "running" if observed == Some("queued") => "queued",
         _ => stored,
     };

@@ -54,8 +54,9 @@ BEGIN
     UPDATE history_chats SET revision=(SELECT revision FROM history_clock),
       updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE chat=NEW.chat;
 END;
-CREATE TRIGGER IF NOT EXISTS history_job_update AFTER UPDATE OF id,text,state,session_id,snapshot,command ON jobs
+CREATE TRIGGER IF NOT EXISTS history_job_update AFTER UPDATE OF id,text,state,session_id,snapshot,command,pending,binding ON jobs
 WHEN OLD.id IS NOT NEW.id OR OLD.text IS NOT NEW.text OR OLD.state IS NOT NEW.state
+  OR OLD.pending IS NOT NEW.pending OR OLD.binding IS NOT NEW.binding
   OR OLD.session_id IS NOT NEW.session_id OR OLD.snapshot IS NOT NEW.snapshot OR OLD.command IS NOT NEW.command
 BEGIN
     UPDATE history_clock SET revision=revision+1;
@@ -81,4 +82,35 @@ BEGIN
       updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE job=NEW.job;
     UPDATE history_chats SET revision=(SELECT revision FROM history_clock),
       updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE chat=(SELECT chat FROM jobs WHERE id=NEW.job);
+END;
+
+-- Parked runs can change their visible state without a new provider snapshot.
+-- Invalidate run and history cursors in the same transaction as the inbox.
+CREATE VIEW IF NOT EXISTS history_question_refresh AS SELECT id FROM jobs WHERE 0;
+CREATE TRIGGER IF NOT EXISTS history_question_refresh_job
+INSTEAD OF INSERT ON history_question_refresh
+BEGIN
+    UPDATE history_clock SET revision=revision+1;
+    UPDATE history_jobs SET revision=(SELECT revision FROM history_clock),
+      updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE job=NEW.id;
+    UPDATE history_chats SET revision=(SELECT revision FROM history_clock),
+      updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE chat=(SELECT chat FROM jobs WHERE id=NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS history_dismiss AFTER INSERT ON dismissed_questions
+BEGIN
+    INSERT INTO history_question_refresh VALUES (NEW.source);
+END;
+CREATE TRIGGER IF NOT EXISTS history_reply_queue AFTER INSERT ON decision_replies
+BEGIN
+    INSERT INTO history_question_refresh VALUES (NEW.source);
+END;
+CREATE TRIGGER IF NOT EXISTS history_reply_cancel AFTER DELETE ON decision_replies
+BEGIN
+    INSERT INTO history_question_refresh VALUES (OLD.source);
+END;
+CREATE TRIGGER IF NOT EXISTS history_binding AFTER UPDATE OF session_id,binding ON chats
+WHEN OLD.session_id IS NOT NEW.session_id OR OLD.binding IS NOT NEW.binding
+BEGIN
+    INSERT INTO history_question_refresh
+      SELECT id FROM jobs WHERE chat=NEW.id AND state='succeeded' AND pending>0;
 END;
