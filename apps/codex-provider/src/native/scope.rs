@@ -242,7 +242,12 @@ mod tests {
                 } else {
                     scope.close().await.unwrap();
                 }
-                assert!(!child.wait().await.unwrap().success());
+                // KILL_ON_JOB_CLOSE may report exit code 0 on Windows.
+                // Bounded completion and EOF prove that both processes stopped.
+                let status = child.wait().await.unwrap();
+                if !cfg!(windows) || !cancel {
+                    assert!(!status.success());
+                }
                 // The helper inherits the pipe. Killing only the parent
                 // would leave this read blocked until the helper exits.
                 while lines.next_line().await.unwrap().is_some() {}

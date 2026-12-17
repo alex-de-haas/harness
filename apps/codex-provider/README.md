@@ -2,7 +2,7 @@
 
 This native Rust app uses the ID `haas.codex-provider`. It can run alongside `hosty.codex-provider`. Both appear as **Codex Provider**. Check the ID in Core and give each connection a distinct name in the provider's settings. Existing chats, credentials and accounts remain with their original provider.
 
-**Upgrading to 0.2.0** moves worktree commands from Docker to the local Codex CLI. The provider no longer needs Docker. Install the build tools your projects use on the provider host. Review [command approvals](#command-approvals) before running code. Existing connections start in **Спрашивать меня** mode.
+**Upgrading to 0.2.0** moves worktree commands from Docker to the local Codex CLI. The provider no longer needs Docker. Finish all runs on earlier releases before updating. The new provider cannot clean up unfinished Docker commands from the previous release. Install the build tools your projects use on the provider host. Review [command approvals](#command-approvals) before running code. Existing connections start in **Спрашивать меня** mode.
 
 ## Install a native preview
 
