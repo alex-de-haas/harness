@@ -44,7 +44,7 @@ jobs:
       - name: Validate provider settings and package metadata
         run: |
           node --check apps/codex-provider/settings/settings.js
-          node --test apps/codex-provider/scripts/install.test.mjs
+          node --test apps/codex-provider/scripts/*.test.mjs
           cargo +stable metadata --format-version 1 --no-deps --locked > metadata.json
           node <<'JS'
           const assert = require("node:assert/strict");
