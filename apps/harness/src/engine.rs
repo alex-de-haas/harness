@@ -14,7 +14,8 @@ pub async fn serve(app: App) {
             // retry deadline or cause a Core revalidation on every tick.
             let Ok(mut rows)=sqlx::query_scalar::<_,String>("SELECT c.id FROM chats c JOIN jobs j ON j.seq=(
               SELECT MIN(seq) FROM jobs WHERE chat=c.id AND state IN ('starting','running','stopping','queued'))
-              WHERE c.owner=? AND (j.state IN ('starting','running','stopping') OR (j.state='queued' AND c.paused=0))
+              WHERE c.owner=? AND (j.state IN ('starting','running','stopping') OR (j.state='queued' AND
+                  (c.paused=0 OR EXISTS(SELECT 1 FROM live_inputs WHERE job=j.id))))
               AND j.retry_at<=unixepoch() ORDER BY j.seq")
                 .bind(&user).fetch_all(&app.db).await else {continue};
             rows.retain(|chat| !app.feeds.busy(chat));
@@ -68,18 +69,24 @@ async fn claim(app: &App, actor: &Actor, chat: &str) -> Result<Option<SqliteRow>
         c.binding AS current_binding, r.source,r.request,r.response,r.control,r.reserved,
         r.generation,r.decision,r.revision AS decision_rev,
         json_extract(original.snapshot,'$.configurationRevision') AS configuration,
-        json_extract(original.command,'$.resources') AS original_resources
+        json_extract(original.command,'$.resources') AS original_resources,
+        l.source AS live_source,l.generation AS live_generation,l.revision AS live_revision,
+        json_extract(src.binding,'$.provider') AS live_provider
         FROM jobs j JOIN chats c ON c.id=j.chat
         LEFT JOIN decision_replies r ON r.job=j.id LEFT JOIN jobs original ON original.id=r.source
+        LEFT JOIN live_inputs l ON l.job=j.id LEFT JOIN jobs src ON src.id=l.source
         WHERE j.chat=? AND c.owner=? AND j.state IN ('queued','starting','running','stopping')
-        AND (j.state!='queued' OR NOT EXISTS(SELECT 1 FROM areas w JOIN area_chats m ON w.id=m.area
+        AND (j.state!='queued' OR l.job IS NOT NULL OR NOT EXISTS(SELECT 1 FROM areas w JOIN area_chats m ON w.id=m.area
               WHERE m.chat=c.id AND (w.deletion IS NOT NULL OR w.preparing IS NOT NULL OR w.completed=1)))
-        ORDER BY j.seq LIMIT 1")
+        ORDER BY CASE WHEN j.state='stopping' THEN 0
+          WHEN l.job IS NOT NULL AND j.retry_at<=unixepoch() THEN 1 ELSE 2 END,j.seq LIMIT 1")
         .bind(chat).bind(&actor.user).fetch_optional(&mut *tx).await? else{return Ok(None)};
     if row.get::<i64, _>("retry_at") > time::OffsetDateTime::now_utc().unix_timestamp() {
         return Ok(None);
     }
-    if row.get::<&str, _>("state") == "queued" {
+    if row.get::<&str, _>("state") == "queued"
+        && row.get::<Option<&str>, _>("live_source").is_none()
+    {
         if row.get::<bool, _>("paused") {
             return Ok(None);
         }
@@ -115,6 +122,9 @@ async fn advance(
     let job = row.get::<&str, _>("id");
     let chat = row.get::<&str, _>("chat");
     let status = row.get::<&str, _>("state");
+    if row.get::<Option<&str>, _>("live_source").is_some() {
+        return steering::deliver(app, actor, row).await.map(|()| None);
+    }
     let selection = saved(row, "selection")?;
     let transfer = row.get::<&str, _>("context").strip_prefix("fresh:");
     let mut binding = saved(row, "binding")?;
@@ -405,16 +415,58 @@ async fn build_context(
     if mode != "none" {
         let mut history = vec![];
         let mut size = 0;
+        let mut updates = Vec::new();
+        let mut update_bytes = 0;
+        let too_large =
+            || conflict("История слишком велика для переноса. Выберите последнее сообщение.");
         let mut rows = sqlx::query(
-            "SELECT text,snapshot FROM jobs WHERE chat=? AND state='succeeded' ORDER BY seq DESC",
+            "SELECT j.id,j.text,j.snapshot,l.source,l.anchor FROM jobs j
+             LEFT JOIN live_inputs l ON l.job=j.id
+             WHERE j.chat=? AND j.state='succeeded'
+             AND (l.job IS NULL OR EXISTS(SELECT 1 FROM jobs r WHERE r.id=l.source AND r.state='succeeded'))
+             ORDER BY j.seq DESC",
         )
         .bind(chat)
         .fetch(&app.db);
         use futures_util::TryStreamExt;
         while let Some(row) = rows.try_next().await? {
             let snapshot = saved(&row, "snapshot")?;
+            let text = row.get::<&str, _>("text");
+            if let Some(source) = row.get::<Option<String>, _>("source") {
+                if mode != "last" {
+                    update_bytes += text.len();
+                    if size + update_bytes > 240_000 {
+                        return Err(too_large());
+                    }
+                    updates.push((
+                        source,
+                        row.get::<String, _>("anchor"),
+                        json!({"role":"user","text":text}),
+                    ));
+                }
+                continue;
+            }
             let block = if mode == "last" {
                 api::answer(&snapshot)
+            } else if !updates.is_empty() {
+                let id = row.get::<&str, _>("id");
+                let mut messages = vec![json!({"role":"user","id":id,"text":text})];
+                api::transcript(&mut messages, id, &snapshot);
+                updates.reverse();
+                steering::interleave(&mut messages, std::mem::take(&mut updates));
+                update_bytes = 0;
+                messages
+                    .iter()
+                    .filter_map(|m| {
+                        let label = match m["role"].as_str()? {
+                            "user" => "Пользователь",
+                            "assistant" => "Ассистент",
+                            _ => return None,
+                        };
+                        Some(format!("{label}: {}", m["text"].as_str()?))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
             } else {
                 format!(
                     "Пользователь: {}\nАссистент: {}",
@@ -424,9 +476,7 @@ async fn build_context(
             };
             size += block.len() + 2;
             if size > 240_000 {
-                return Err(conflict(
-                    "История слишком велика для переноса. Выберите последнее сообщение.",
-                ));
+                return Err(too_large());
             }
             if !block.trim().is_empty() {
                 history.push(block)
@@ -509,13 +559,31 @@ async fn save(
     if changed.rows_affected() > 0 {
         diagnostics::observe(&mut tx, job, snapshot).await?;
         areas::discovery::observe(&mut tx, job, snapshot, state).await?;
-        let problem = (state == "failed").then_some("Провайдер завершил запуск с ошибкой");
+        let problem = (state == "failed").then_some(if snapshot["effects"]["unresolvedCallIds"].as_array().is_some_and(|ids|!ids.is_empty()){
+            "Результат вызова инструмента неизвестен. Очередь приостановлена. Проверьте изменения перед продолжением."
+        }else if snapshot["deliveryOutcome"]=="unknown"{
+            "Провайдер остановился без подтверждения результата. Проверьте изменения перед повторной отправкой."
+        }else{"Провайдер завершил запуск с ошибкой"});
         sqlx::query("UPDATE chats SET updated=?,session_id=?,binding=?,selection=?,problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END WHERE id=?")
             .bind(now()).bind(sid).bind(binding.to_string()).bind(selection.to_string()).bind(problem)
             .bind(matches!(state,"failed"|"cancelled")).bind(chat).execute(&mut *tx).await?;
     }
+    // A provider can remain silent while a control receipt needs retry.
+    // Keep observing the run until the delivery outcome has been resolved.
+    let checking = state == "running"
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM jobs j JOIN live_inputs l ON l.job=j.id
+        WHERE j.chat=? AND j.state='queued')",
+        )
+        .bind(chat)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(recovery::Checkpoint::new(state, binding, snapshot))
+    Ok(if checking {
+        None
+    } else {
+        recovery::Checkpoint::new(state, binding, snapshot)
+    })
 }
 async fn finish_stopped(app: &App, job: &str) -> Result<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -539,6 +607,16 @@ async fn defer(app: &App, job: &str, problem: Problem) -> Result<()> {
             .bind(job)
             .fetch_one(&mut *tx)
             .await?;
+    if status == "queued" {
+        // A pending control has a dedicated delivery status. Do not mask
+        // the source run's own error or mark the whole chat as interrupted.
+        sqlx::query("UPDATE jobs SET retry_at=unixepoch()+5 WHERE id=?")
+            .bind(job)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     // Unknown delivery must retain the exact run identity and its slot. Only
     // an explicit admission refusal before the first snapshot is conclusive.
     let refused = matches!(problem.0.as_u16(), 400 | 404 | 409 | 413 | 422);

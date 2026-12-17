@@ -1,0 +1,76 @@
+:root {
+  color-scheme: light;
+  --bg: #f6f8fb; --surface: #fff; --text: #101e34; --muted: #566a87;
+  --border: #d7e1ed; --hover: #edf2f8; --accent: #a3e635; --ink: #102100;
+  --link: #164bec; --good: #317100; --warn: #a75300; --danger: #b6192a;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101a2a; --surface: #152337; --text: #eff4fc; --muted: #9dafc8;
+  --border: #30425a; --hover: #203047; --link: #8db4ff;
+  --good: #b7ee65; --warn: #ffc062; --danger: #ff9399;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif }
+header, header div, footer, .title, fieldset label, .toggle { display: flex; align-items: center; gap: 10px }
+header, .title { justify-content: space-between }
+header { border-bottom: 1px solid var(--border); padding: 0 clamp(16px,4vw,36px); height: 64px; font-size: 18px; font-weight: 650 }
+header img { background: white; border-radius: 8px; padding: 3px }
+main { width: min(940px,100%); padding: 0 18px; margin: clamp(24px,6vh,64px) auto }
+h1, h2 { margin: 0; font-size: 22px; line-height: 1.25; letter-spacing: -.4px }
+h2 { font-size: 20px; margin-bottom: 20px }
+#count { color: var(--muted); font-size: 16px; margin-inline-start: 4px }
+p { color: var(--muted); margin: 12px 0 22px }
+.note, small, #hint, .labels { color: var(--muted); font-size: 13px }
+a { color: var(--link); font-weight: 600 }
+input, select, button { font: inherit; color: var(--text); background: transparent }
+input:not([type=checkbox]), select, button { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px }
+input:not([type=checkbox]), select { display: block; width: 100%; margin-top: 6px; background: var(--bg); font-weight: 400 }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 3px }
+button { font-size: 14px; cursor: pointer; font-weight: 550; white-space: nowrap }
+button:hover { background: var(--hover) }
+button.primary { background: var(--accent); color: var(--ink); border-color: var(--accent) }
+button.primary:hover { filter: brightness(.94) }
+.danger, #validation { color: var(--danger) }
+button:disabled, input:disabled { opacity: .5; cursor: default }
+.card, dialog { color: var(--text); background: var(--surface); border-radius: 14px; border: 1px solid var(--border); overflow: hidden }
+#welcome { max-width: 470px; margin: auto; padding: 26px }
+.grid { display: grid; grid-template-columns: minmax(0,1fr) repeat(3,110px) 202px; align-items: center; text-align: center; padding: 17px 20px }
+.labels { padding-block: 12px; font-weight: 550 }
+.grid > :first-child { text-align: left; overflow-wrap: anywhere }
+#rows .grid { border-top: 1px solid var(--border) }
+#rows p { margin: 24px; text-align: center }
+.grid strong { display: block; font-weight: 600 }
+.ready { color: var(--good) }
+.wait { color: var(--warn) }
+.toggle { justify-content: center }
+.toggle span { display: none }
+input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); cursor: pointer }
+.actions { display: flex; justify-content: end; gap: 6px }
+.actions button { font-size: 13px; padding: 7px 10px }
+dialog { width: min(450px,94vw); overflow: auto; padding: 24px }
+dialog::backdrop { background: #07132388 }
+form > label { display: block; margin-top: 16px; font-weight: 550 }
+fieldset { display: flex; flex-wrap: wrap; border: none; padding: 8px 0; gap: 12px; margin: 16px 0 0 }
+legend { font-weight: 550; padding: 0 }
+fieldset label { gap: 6px; font-size: 14px }
+footer { justify-content: flex-end; margin-top: 20px }
+output { display: block; text-align: center; font: bold 24px monospace; letter-spacing: 3px; user-select: all; padding: 16px; background: var(--hover); border-radius: 8px }
+#toast { position: fixed; bottom: 20px; right: 20px; max-width: min(420px,90vw); border-radius: 10px; padding: 14px 18px; background: var(--text); color: var(--surface); box-shadow: 0 6px 24px #0002 }
+@media (max-width: 785px) {
+  .grid { display: flex; flex-wrap: wrap; gap: 16px }
+  .grid > :first-child { width: 100% }
+  .labels { display: none }
+  #rows .grid:first-child { border-top: none }
+  .toggle { font-size: 13px; gap: 5px }
+  .toggle span { display: inline }
+  .actions { margin-left: auto }
+}
+@media (max-width: 540px) {
+  .grid { padding: 16px; gap: 12px }
+  .actions { width: 100% }
+  h1 { font-size: 18px }
+  #count { display: none }
+  dialog { padding: 18px }
+}

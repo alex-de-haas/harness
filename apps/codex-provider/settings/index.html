@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подключения · Codex Provider</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/settings.css">
+  <script defer src="/settings.js"></script>
+</head>
+<body>
+  <header>
+    <div><img src="/icon.svg" width="28" height="28" alt="">Codex Provider</div>
+    <button id="logout" hidden>Выйти</button>
+  </header>
+  <main>
+    <section id="welcome" class="card">
+      <h1>Подключения</h1>
+      <p id="status" role="status">Проверяем доступ…</p>
+      <button id="signin" class="primary" hidden>Войти через Core</button>
+    </section>
+    <section id="panel" hidden>
+      <div class="title">
+        <h1>Подключения <span id="count"></span></h1>
+        <button id="add" class="primary">＋ Добавить</button>
+      </div>
+      <p>Выберите, какие функции доступны каждому подключению. Диктовка и озвучивание используют ключ OpenAI API.</p>
+      <div class="card">
+        <div class="grid labels">
+          <span>Подключение</span><span>Агент</span><span>Диктовка</span><span>Озвучивание</span>
+        </div>
+        <div id="rows"></div>
+      </div>
+      <p class="note">Чтобы сменить аккаунт или ключ, добавьте новое подключение. Старые чаты сохранят привязку к прежнему подключению.</p>
+    </section>
+  </main>
+  <dialog id="dialog" aria-labelledby="heading">
+    <h2 id="heading"></h2>
+    <form id="edit" autocomplete="off">
+      <label>Название<input id="name" type="text" required maxlength="160" placeholder="Например, Рабочий"></label>
+      <label>Способ входа<select id="auth"><option value="chatgpt">ChatGPT</option><option value="api">OpenAI API</option></select></label>
+      <label id="keyField" hidden>Ключ OpenAI API<input id="key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>
+      <fieldset><legend>Назначение</legend>
+        <label><input id="agent" type="checkbox" checked>Агент</label>
+        <label><input id="stt" type="checkbox">Диктовка</label>
+        <label><input id="tts" type="checkbox">Озвучивание</label>
+      </fieldset>
+      <p id="hint"></p>
+    </form>
+    <section id="device" hidden>
+      <p>Войдите в ChatGPT и введите одноразовый код на странице OpenAI. Никому не передавайте этот код.</p>
+      <output id="code"></output>
+      <p><a id="url" target="_blank" rel="noopener noreferrer">Открыть страницу входа ↗</a></p>
+      <p role="status">Ожидаем подтверждения…</p>
+    </section>
+    <p id="warning" hidden></p>
+    <p id="validation" role="alert" hidden></p>
+    <footer>
+      <button id="cancel">Отмена</button>
+      <button id="delete" class="danger" hidden>Удалить</button>
+      <button id="save" class="primary" form="edit" type="submit">Добавить</button>
+    </footer>
+  </dialog>
+  <div id="toast" role="alert" hidden></div>
+</body>
+</html>
