@@ -94,20 +94,87 @@ test('settings save presets and speech connection independently', async ({ page 
   const { data } = await fixture(page)
   await button(page, 'Настройки').click()
   await button(page, 'Промпты').click()
+  await expect(page.getByText('!Ревью', { exact: true })).toBeVisible()
+  await expect(page.locator('.pref-card').getByRole('textbox')).toHaveCount(0)
   await button(page, 'Добавить промпт').click()
-  await page.getByLabel('Название промпта').last().fill('Статус')
-  await page.getByLabel('Текст промпта').last().fill('Проверь статус')
+  await page.getByLabel('Название промпта').fill('Статус')
+  await page.getByLabel('Текст промпта').fill('Проверь статус')
   await button(page, 'Сохранить').click()
   await expect.poll(() => data['inputs/prompts'].prompts.at(-1)).toEqual({ name: 'Статус', text: 'Проверь статус' })
+  await expect(button(page, 'Редактировать !Статус')).toBeVisible()
   await button(page, 'Настройки').click()
   await button(page, 'Голос').click()
-  await page.getByRole('combobox', { name: 'Диктовка' }).selectOption('mic')
+  const dictation = page.getByRole('combobox', { name: 'Диктовка' })
+  await expect(dictation).toHaveText('Не выбрано')
+  await dictation.click()
+  await page.getByRole('option', { name: 'Codex · Personal', exact: true }).click()
   await button(page, 'Сохранить').click()
   await expect.poll(() => data['inputs/voice']['speech-to-text'].chosen).toBe('mic')
+  await expect(dictation).toHaveText('Codex · Personal')
+  await dictation.click()
+  await page.getByRole('option', { name: 'Не выбрано' }).click()
+  await button(page, 'Сохранить').click()
+  await expect.poll(() => data['inputs/voice']['speech-to-text'].chosen).toBeNull()
 })
 
-test('inline dictation stops the microphone and transcribes PCM16 only into the draft', async ({ page }) => {
-  const { submitted, recordings } = await fixture(page)
+test('prompt rows open a single draft and preserve the original list on cancel or failed save', async ({ page }) => {
+  const { data } = await fixture(page)
+  const original = [{ name: '!pr', text: 'Собери PR' }, { name: 'Ревью', text: 'Проверь код' }]
+  data['inputs/prompts'].prompts = original
+  await page.goto('/?screen=profiles&section=prompts')
+  await expect(page.getByText('!pr', { exact: true })).toBeVisible()
+  await page.getByText('Собери PR').click()
+  const name = page.getByLabel('Название промпта')
+  const text = page.getByLabel('Текст промпта')
+  const save = button(page, 'Сохранить')
+  await expect(name).toHaveValue('!pr')
+  await expect(save).toBeDisabled()
+  await name.fill('  !ревью ')
+  await expect(page.getByText('Промпт с таким названием уже есть.')).toBeVisible()
+  await expect(save).toBeDisabled()
+  await name.fill('Новый')
+  await text.fill('  ')
+  await expect(save).toBeDisabled()
+  await text.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(button(page, 'Редактировать !pr')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(name).toHaveValue('!pr')
+  await expect(text).toHaveValue('Собери PR')
+  const updated = 'Проверь CI.\nЗатем подготовь PR.'
+  await text.fill(updated)
+  await page.route('**/api/inputs/prompts', route => route.fulfill({ status: 500, json: { error: 'Ошибка сохранения' } }), { times: 1 })
+  await save.click()
+  await expect(page.getByText('Ошибка сохранения')).toBeVisible()
+  await expect(text).toHaveValue(updated)
+  expect(data['inputs/prompts'].prompts).toEqual(original)
+  await save.click()
+  await expect(button(page, 'Редактировать !pr')).toContainText('Проверь CI.')
+  expect(data['inputs/prompts'].prompts).toEqual([{ name: '!pr', text: updated }, original[1]])
+})
+
+test('long prompt rows fit narrow screens and require confirmation before deleting', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 })
+  const { data } = await fixture(page)
+  const name = 'Я'.repeat(80)
+  data['inputs/prompts'].prompts = [{ name, text: 'А'.repeat(16000) }]
+  await page.goto('/?screen=profiles&section=prompts')
+  const card = page.locator('.pref-card')
+  const remove = button(page, 'Удалить !' + name)
+  await expect(remove).toBeVisible()
+  expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+  await remove.click()
+  await expect(page.getByRole('dialog')).toContainText('!' + name)
+  await button(page, 'Отмена').click()
+  expect(data['inputs/prompts'].prompts).toHaveLength(1)
+  await remove.click()
+  await button(page, 'Удалить').click()
+  await expect(page.getByText('Пока нет промптов')).toBeVisible()
+  expect(data['inputs/prompts'].prompts).toEqual([])
+  await expect(button(page, 'Добавить промпт')).toBeFocused()
+})
+
+async function startDictation(page) {
   await page.evaluate(() => {
     // Use a generated sine wave to exercise the real AudioWorklet. Never open a device.
     navigator.mediaDevices.getUserMedia = async () => {
@@ -124,6 +191,11 @@ test('inline dictation stops the microphone and transcribes PCM16 only into the 
   await expect(button(page, 'Завершить диктовку')).toBeVisible()
   await expect.poll(() => page.locator('[aria-label="Идёт запись"] span').evaluateAll(nodes =>
     nodes.some(n => parseFloat(n.style.height) > 3))).toBe(true)
+}
+
+test('inline dictation stops the microphone and transcribes PCM16 only into the draft', async ({ page }) => {
+  const { submitted, recordings } = await fixture(page)
+  await startDictation(page)
   await button(page, 'Завершить диктовку').click()
   await expect(editor(page)).toHaveValue('Проверить сборку')
   expect(recordings[0].toString('ascii', 0, 4)).toBe('RIFF')
@@ -132,6 +204,174 @@ test('inline dictation stops the microphone and transcribes PCM16 only into the 
   expect(await page.evaluate(() => window.fixtureAudio.stream.getTracks()[0].readyState)).toBe('ended')
   expect(submitted).toHaveLength(0)
   await page.evaluate(() => window.fixtureAudio.audio.close())
+})
+
+async function analysisFixture(page) {
+  const { data, recordings, submitted } = await fixture(page)
+  data.profiles.profiles.push({ ...target, id: 'review', name: 'Аналитик' })
+  data['chats/c1/diagnostics'] = { title: 'Отчёт', turns: [{ id: 'turn', input: 5, output: 7, calls: [] }] }
+  await page.goto('/?chat=c1&screen=diagnostics')
+  await button(page, 'Анализ профилем').click()
+  await page.getByRole('combobox', { name: 'Профиль' }).click()
+  await page.getByRole('option', { name: 'Аналитик' }).click()
+  const task = page.getByRole('textbox', { name: 'Задание' })
+  return { task, recordings, submitted }
+}
+
+test('diagnostic dictation appends to the suggested task and closing stops further capture', async ({ page }) => {
+  const { task, recordings } = await analysisFixture(page)
+  const initial = await task.inputValue()
+  await startDictation(page)
+  await button(page, 'Завершить диктовку').click()
+  await expect(task).toHaveValue(initial + ' Проверить сборку')
+  await page.evaluate(() => window.fixtureAudio.audio.close())
+  await startDictation(page)
+  await page.keyboard.press('Escape')
+  await expect(task).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => window.fixtureAudio.stream.getTracks()[0].readyState)).toBe('ended')
+  expect(recordings).toHaveLength(1)
+  await page.evaluate(() => window.fixtureAudio.audio.close())
+})
+
+test('diagnostic dictation replaces the selection and waits for review before opening the draft', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  const { task, recordings, submitted } = await analysisFixture(page)
+  const open = button(page, 'Открыть черновик')
+  await task.fill('Сначала это затем тесты')
+  await task.evaluate(field => field.setSelectionRange(8, 11))
+  await expect(open).toBeEnabled()
+  await startDictation(page)
+  await expect(task).not.toBeEditable()
+  await expect(open).toBeDisabled()
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  await page.route('**/api/inputs/transcribe?binding=*', async route => { await gate; return route.fallback() })
+  await button(page, 'Завершить диктовку').click()
+  await expect(page.getByLabel('Распознавание речи')).toBeVisible()
+  await expect(open).toBeDisabled()
+  release()
+  await expect(task).toHaveValue('Сначала Проверить сборку затем тесты')
+  await expect(task).toBeFocused()
+  await task.press(',')
+  await open.click()
+  await expect(editor(page)).toHaveValue(/^Сначала Проверить сборку, затем тесты\n\nСводка по чату/)
+  expect(recordings).toHaveLength(1)
+  expect(submitted).toHaveLength(0)
+  await page.evaluate(() => window.fixtureAudio.audio.close())
+})
+
+// Control permission, track state and worklet delivery independently, without a real device.
+async function delayedMicrophone(page) {
+  await page.evaluate(() => {
+    const track = { readyState: 'live', enabled: true, muted: false, stop() { this.readyState = 'ended' } }
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
+    const mic = window.mic = { track }
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: () => new Promise(resolve => { mic.grant = () => resolve(stream) }),
+    } })
+    window.AudioContext = class {
+      state = 'running'
+      audioWorklet = { addModule: async () => { mic.loaded = true } }
+      async resume() { mic.resumed = true }
+      async close() { mic.closed = true }
+      createMediaStreamSource() { return { connect: node => node } }
+    }
+    window.AudioWorkletNode = class {
+      port = { close() {}, postMessage: () => mic.push([], true) }
+      connect() {
+        mic.push = (data, done = false) => this.port.onmessage({ data: {
+          samples: new Int16Array(data), peak: typeof data === 'number' || done ? 0 : 0.25, done,
+        } })
+      }
+      disconnect() {}
+    }
+  })
+  await button(page, 'Диктовка').click()
+  await page.waitForFunction(() => window.mic.grant && window.mic.resumed && window.mic.loaded)
+}
+
+test('dictation waits for live audio and keeps the first samples while the binding loads', async ({ page }) => {
+  const { recordings } = await fixture(page)
+  // WebKit can omit Blob bodies from intercepted requests. Inspect the actual WAV before fetch.
+  await page.evaluate(() => {
+    const fetch = window.fetch
+    window.fetch = async (url, init) => {
+      if (init?.body instanceof Blob) window.wav = await init.body.arrayBuffer()
+      return fetch(url, init)
+    }
+  })
+  let respond
+  await page.route('**/api/inputs/transcribe', route => { respond = () => route.fulfill({ json: { binding: 'mic' } }) })
+  await delayedMicrophone(page)
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.push)
+  const spinner = page.getByLabel('Подключение микрофона')
+  await expect(spinner).toBeVisible()
+  await page.evaluate(() => {
+    window.mic.push(16000)
+    window.mic.push([8192, -8192, 1])
+  })
+  await expect(spinner).toBeVisible()
+  await expect.poll(() => typeof respond).toBe('function')
+  await respond()
+  await expect(page.getByLabel('Идёт запись')).toBeVisible()
+  await button(page, 'Завершить диктовку').click()
+  await expect(editor(page)).toHaveValue('Проверить сборку')
+  expect(recordings).toHaveLength(1)
+  expect(await page.evaluate(() => Array.from(new Int16Array(window.wav, 44 + 32000)))).toEqual([8192, -8192, 1])
+})
+
+test('dictation distinguishes a muted track, startup zeros, sustained silence and a signal', async ({ page }) => {
+  await fixture(page)
+  await delayedMicrophone(page)
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.push)
+  const spinner = page.getByLabel('Подключение микрофона')
+  await page.evaluate(() => {
+    window.mic.track.muted = true
+    window.mic.push(32000)
+    window.mic.push([8192])
+    window.mic.track.muted = false
+    window.mic.push(16000)
+  })
+  await expect(spinner).toBeVisible()
+  await expect(page.getByLabel('Идёт запись')).toHaveCount(0)
+  await page.evaluate(() => window.mic.push(8000))
+  await expect(page.getByText('Тихо', { exact: true })).toBeVisible()
+  await expect(button(page, 'Завершить диктовку')).toBeEnabled()
+  await page.evaluate(() => window.mic.push([8192]))
+  await expect(page.getByLabel('Идёт запись')).toBeVisible()
+  await button(page, 'Отменить диктовку').click()
+})
+
+test('dictation releases a late permission grant after cancellation or a failed binding', async ({ page }) => {
+  const { recordings } = await fixture(page)
+  await delayedMicrophone(page)
+  await button(page, 'Отменить диктовку').click()
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.closed && window.mic.track.readyState === 'ended')
+  await page.route('**/api/inputs/transcribe', route => route.fulfill({ status: 409, json: { error: 'Нет подключения' } }))
+  await delayedMicrophone(page)
+  await expect(page.getByText('Нет подключения', { exact: true })).toBeVisible()
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.closed && window.mic.track.readyState === 'ended')
+  await expect(button(page, 'Диктовка')).toBeEnabled()
+  expect(recordings).toHaveLength(0)
+})
+
+test('dictation times out without input and never uploads an empty recording', async ({ page }) => {
+  const { recordings } = await fixture(page)
+  await page.clock.install()
+  const binding = page.waitForResponse('**/api/inputs/transcribe')
+  await delayedMicrophone(page)
+  await binding
+  await page.evaluate(() => window.mic.grant())
+  await page.waitForFunction(() => window.mic.push)
+  await page.clock.fastForward(8500)
+  await expect(page.getByText(/Нет данных с микрофона/)).toBeVisible()
+  await expect(button(page, 'Диктовка')).toBeEnabled()
+  expect(await page.evaluate(() => window.mic.track.readyState)).toBe('ended')
+  expect(recordings).toHaveLength(0)
 })
 
 test('a failed send keeps the same file and idempotency key on retry', async ({ page }) => {
@@ -180,12 +420,21 @@ test('cancelling dictation releases the track without uploading', async ({ page 
   await page.evaluate(() => {
     navigator.mediaDevices.getUserMedia = async () => {
       const audio = new AudioContext()
-      window.fixtureAudio = { stream: audio.createMediaStreamDestination().stream, audio }
+      const output = audio.createMediaStreamDestination()
+      window.fixtureAudio = { stream: output.stream, audio, output }
       return window.fixtureAudio.stream
     }
   })
   await button(page, 'Диктовка').click()
+  await expect(page.getByText('Тихо', { exact: true })).toBeVisible()
   await expect(button(page, 'Завершить диктовку')).toBeVisible()
+  await page.evaluate(() => {
+    const { audio, output } = window.fixtureAudio
+    const osc = audio.createOscillator()
+    osc.connect(output)
+    osc.start()
+  })
+  await expect(page.getByLabel('Идёт запись')).toBeVisible()
   await button(page, 'Отменить диктовку').click()
   await expect(editor(page)).toHaveValue('Исходный текст')
   expect(recordings).toHaveLength(0)

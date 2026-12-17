@@ -7,6 +7,7 @@ import {
 import { api, requestId } from './api'
 import { ResizablePane } from './Sidebar'
 import { useAction, useData } from './data'
+import { Input, RadioGroup, RadioGroupItem } from './controls'
 import { Button, IconButton, Loading, Modal, Retry, cn } from './ui'
 import { AreaMenu, type AreaControls } from './WorkspaceActions'
 import { PullIcon, PullState, PullTitle } from './PullRequests'
@@ -97,16 +98,16 @@ function AddRepository({ path, refresh, close, trees }: MutationProps & { close:
     && (app.id + ' ' + app.name).toLowerCase().includes(search.trim().toLowerCase()))
   return <Modal title="Добавить репозиторий" close={() => { if (!busy) close() }}>
     {error ? <Retry error={error} refresh={retry} /> : !options ? <Loading /> : <div className="space-y-4">
-      <input type="search" aria-label="Поиск приложения" placeholder="Название или идентификатор приложения"
+      <Input type="search" aria-label="Поиск приложения" placeholder="Название или идентификатор приложения"
         value={search} onChange={event => setSearch(event.target.value)} />
-      <div className="max-h-[42dvh] overflow-y-auto">
+      <RadioGroup aria-label="Приложение" className="max-h-[42dvh] gap-0 overflow-y-auto"
+        value={choice?.id ?? ''} disabled={busy} onValueChange={id => select({ id, requestId: requestId() })}>
         {options.map(app => <label key={app.id} className="flex cursor-pointer items-center gap-2 rounded-lg p-2 hover:bg-soft">
-          <input type="radio" name="app" checked={choice?.id === app.id} disabled={busy}
-            onChange={() => select({ id: app.id, requestId: requestId() })} />
+          <RadioGroupItem value={app.id} />
           <span className="min-w-0 wrap-anywhere">{app.name}<small className="block text-muted">{app.id}</small></span>
         </label>)}
-        {!options.length && <p className="text-muted">Нет подходящих приложений</p>}
-      </div>
+      </RadioGroup>
+      {!options.length && <p className="text-muted">Нет подходящих приложений</p>}
       <div className="flex justify-end gap-2">
         <Button variant="outline" onClick={close} disabled={busy}>Отмена</Button>
         <Button disabled={busy || !choice || !options.some(app => app.id === choice?.id)} onClick={() => run(async () => {
@@ -209,7 +210,7 @@ function CreateEnvironment({ path, refresh, close }: MutationProps & { close: ()
         close()
       })
     }}>
-      <label>Название<input required maxLength={120} value={draft.label} disabled={busy}
+      <label>Название<Input required maxLength={120} value={draft.label} disabled={busy}
         onChange={event => { setApproval(undefined); edit({ label: event.target.value, requestId: requestId() }) }} /></label>
       {approval && <p role="status" className="text-sm text-muted">
         Откройте <a className="text-ink underline" href={approval.approvalUrl} target="_blank" rel="noopener noreferrer">

@@ -4,6 +4,7 @@ import { api, requestId } from './api'
 import { requestMark, useAction, useData } from './data'
 import type { Chat, Decision, History, Question } from './model'
 import type { Workspace } from './workspaces'
+import { Checkbox, Input, RadioGroup, RadioGroupItem } from './controls'
 import { Badge, Button, IconButton, Loading, Retry, cn } from './ui'
 
 // The inbox and chat can show the same request before, during and after a
@@ -44,6 +45,33 @@ function answer(question: Question, data: FormData) {
   if (!values.length && question.required === false) return undefined
   if (values.length === 0 || (!question.multiple && values.length !== 1)) return null
   return question.multiple ? values : values[0]
+}
+
+function QuestionFields({ question, draft, busy }: { question: Question; draft?: FormData; busy: boolean }) {
+  const name = 'option:' + question.id
+  const textName = 'text:' + question.id
+  const [selected, select] = useState(String(draft?.get(name) ?? ''))
+  const [text, edit] = useState(String(draft?.get(textName) ?? ''))
+  const options = question.options?.map(option => <label key={option.id}
+    className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 hover:bg-soft has-aria-checked:border-active has-aria-checked:bg-selected">
+    {question.multiple
+      ? <Checkbox name={name} value={option.id} defaultChecked={draft?.getAll(name).includes(option.id)} />
+      : <RadioGroupItem value={option.id} />}
+    <span>{option.label}{option.description && <small className="block text-muted">{option.description}</small>}</span>
+  </label>)
+  return <fieldset disabled={busy} className="space-y-2">
+    <legend className="mb-1 font-medium">{question.text}</legend>
+    {question.multiple || !options?.length ? options :
+      <RadioGroup name={name} aria-label={question.text} value={selected} onValueChange={id => { select(id); edit('') }}>
+        {options}
+      </RadioGroup>}
+    {(question.allowText || !options?.length) &&
+      <Input value={text} name={textName} aria-label={'Ответ · ' + question.text} placeholder="Свой ответ"
+        onChange={event => {
+          edit(event.target.value)
+          if (!question.multiple && event.target.value) select('')
+        }} />}
+  </fieldset>
 }
 
 export function Respond({ path, decision, refresh, inbox = false, inboxStarted }: {
@@ -156,25 +184,8 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
       setWarning('')
       void send({ kind: 'question', answers: Object.fromEntries(entries) })
     }}>
-      {decision.questions?.map(question => <fieldset key={question.id} disabled={busy} className="space-y-2">
-        <legend className="mb-1 font-medium">{question.text}</legend>
-        {question.options?.map(option => <label key={option.id} className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 hover:bg-soft has-checked:border-active has-checked:bg-selected">
-          <input defaultChecked={draft?.getAll('option:' + question.id).includes(option.id)} type={question.multiple ? 'checkbox' : 'radio'} value={option.id} name={'option:' + question.id}
-            onChange={event => {
-              const free = event.currentTarget.closest('fieldset')?.querySelector<HTMLInputElement>('input[type=text]')
-              if (!question.multiple && free) free.value = ''
-            }} />
-          <span>{option.label}{option.description && <small className="block text-muted">{option.description}</small>}</span>
-        </label>)}
-        {(question.allowText || !question.options?.length) &&
-          <input defaultValue={String(draft?.get('text:' + question.id) ?? '')} type="text" name={'text:' + question.id} aria-label={'Ответ · ' + question.text} placeholder="Свой ответ"
-            onChange={event => {
-              if (question.multiple || !event.target.value) return
-              event.currentTarget.closest('fieldset')?.querySelectorAll('input[type=radio]').forEach(node => {
-                if (node instanceof HTMLInputElement) node.checked = false
-              })
-            }} />}
-      </fieldset>)}
+      {decision.questions?.map(question =>
+        <QuestionFields key={question.id} question={question} draft={draft} busy={busy} />)}
       {warning && <p role="alert" className="text-caution">{warning}</p>}
       <Button size="sm" type="submit" disabled={busy}>Ответить</Button>
     </form>}

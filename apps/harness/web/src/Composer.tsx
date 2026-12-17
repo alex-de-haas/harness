@@ -4,6 +4,7 @@ import { api, read, requestId, save } from './api'
 import { useAction } from './data'
 import { asSelection, choice, different, initialTarget, isSend, settingsOf } from './model'
 import type { Catalog, ContextMode, History, Profile, Queued, Selection } from './model'
+import { Textarea } from './controls'
 import { Badge, Button, IconButton } from './ui'
 import { Picker, Transfer } from './Selection'
 import { AttachedFiles, mentions, useInputMenu } from './InputMenu'
@@ -186,7 +187,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
     <div className="editor">
       <AttachedFiles items={files} busy={locked} discard={menu.discard} appIds={appIds}
         detach={id => modify({ appIds: appIds.filter(app => app !== id) })} />
-      <textarea ref={textArea} rows={1} placeholder={waiting ? 'Добавить сообщение в очередь…' : 'Напишите сообщение…'} aria-label="Сообщение"
+      <Textarea ref={textArea} rows={1} placeholder={waiting ? 'Добавить сообщение в очередь…' : 'Напишите сообщение…'} aria-label="Сообщение"
         aria-controls={menu.choices} aria-activedescendant={menu.active}
         value={text} readOnly={busy || recording} onChange={event => {
           modify({ text: event.target.value })
@@ -204,13 +205,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
             openSettings={openSettings} disabled={busy} existing={!!previous} waiting={running || waiting} />
         </div>
         <div className="compose-send">
-          <Dictation disabled={busy || menu.uploading} active={setRecording} insert={transcript => {
-            const field = textArea.current
-            if (!field) return
-            const prefix = /\S$/.test(field.value.slice(0, field.selectionStart)) ? ' ' : ''
-            const suffix = /^\S/.test(field.value.slice(field.selectionEnd)) ? ' ' : ''
-            menu.insert(prefix + transcript + suffix, field.selectionStart, field.selectionEnd)
-          }} />
+          <Dictation target={textArea} disabled={busy || menu.uploading} active={setRecording} insert={menu.insert} />
           {running && <IconButton title="Остановить агента" className="stop-run" variant="outline" disabled={busy}
             onClick={() => action('stop', 'POST')}><Square /></IconButton>}
           <IconButton title={waiting ? 'Добавить в очередь' : 'Отправить'} aria-label="Отправить"

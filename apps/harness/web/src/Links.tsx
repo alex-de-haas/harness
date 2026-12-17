@@ -5,7 +5,8 @@ import { api, requestId } from './api'
 import { useAction } from './data'
 import { asSelection, choice, initialTarget, settingsOf } from './model'
 import type { Catalog, Chat, History, Message, Selection } from './model'
-import { TargetFields } from './Selection'
+import { ProfileSelect, TargetFields } from './Selection'
+import { Textarea } from './controls'
 import { Button, IconButton, Modal, cn } from './ui'
 
 type Navigate = (id: string, draft?: string) => void
@@ -134,15 +135,10 @@ function QuoteEditor({ message, chat, catalog, select, returning, close }: Messa
     <form className="fields" onSubmit={event => { event.preventDefault(); submit() }}>
       {returning ? <p className="text-muted">Текст добавится в черновик исходного чата. Отправьте его после проверки.</p> :
         <>
-          <label>Профиль
-            <select value={target.profileId ?? ''} disabled={busy} onChange={event => {
-              const profile = catalog.profiles.find(p => p.id === event.target.value)
-              update(profile ? asSelection(profile) : { ...target, profileId: null })
-            }}>
-              <option value="">Без профиля</option>
-              {catalog.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
+          <ProfileSelect catalog={catalog} value={target.profileId} disabled={busy} change={id => {
+            const profile = catalog.profiles.find(p => p.id === id)
+            update(profile ? asSelection(profile) : { ...target, profileId: null })
+          }} />
           {target.profileId ? <div className="text-sm text-muted">{settingsOf(catalog, target).label}</div> :
             <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
               <TargetFields catalog={catalog} value={target} change={update} />
@@ -154,12 +150,12 @@ function QuoteEditor({ message, chat, catalog, select, returning, close }: Messa
           </p>
         </>}
       <label>{returning ? 'Фрагмент ответа' : 'Сообщение или фрагмент'}
-        <textarea rows={4} value={quote} disabled={busy}
+        <Textarea rows={4} value={quote} disabled={busy}
           onChange={event => { setQuote(event.target.value); reset(requestId()) }} />
       </label>
       {!returning && !exact && <p className="text-caution">Оставьте точную цитату. Собственные замечания добавьте в вопрос.</p>}
       <label>{returning ? 'Ваш комментарий' : 'Ваш вопрос'}
-        <textarea required={!returning} rows={3} value={question} disabled={busy}
+        <Textarea required={!returning} rows={3} value={question} disabled={busy}
           placeholder={returning ? 'Что стоит учесть при реализации?' : 'Например, какие риски есть у этого решения?'}
           onChange={event => { setQuestion(event.target.value); reset(requestId()) }} />
       </label>

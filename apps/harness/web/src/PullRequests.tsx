@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowUpRight, ChevronDown, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, MessageSquare, RefreshCw, Search } from 'lucide-react'
+import { ArrowUpRight, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, MessageSquare, RefreshCw, Search } from 'lucide-react'
 import { api } from './api'
 import { useAction, useData } from './data'
+import { Checkbox, Input, Select } from './controls'
 import { Button, IconButton, Loading, Retry, cn } from './ui'
 import { pullRows, statuses, type PullPage, type PullRow, type PullStatus } from './pulls'
 import type { Workspace } from './workspaces'
@@ -158,29 +159,26 @@ export function PullRequests({ areas, open, onCount }: {
         </div>
         <div className="pull-search">
           <Search />
-          <input type="search" aria-label="Поиск pull requests" placeholder="Название, номер или автор"
+          <Input type="search" aria-label="Поиск pull requests" placeholder="Название, номер или автор"
             value={search} onChange={event => setSearch(event.target.value)} />
         </div>
-        <label>
-          <select value={repo} aria-label="Репозиторий" onChange={event => setRepo(event.target.value)}>
-            <option value="">Все репозитории</option>
-            {repo && !repositories.includes(repo) && <option>{repo}</option>}
-            {repositories.map(name => <option key={name}>{name}</option>)}
-          </select>
-          <ChevronDown />
-        </label>
-        <label>
-          <select value={status} aria-label="Состояние" onChange={event => setStatus(event.target.value)}>
-            <option value="">Все состояния</option>
-            {Object.entries(statuses).map(([id, name]) =>
-              <option key={id} value={id} disabled={!all && ['closed', 'merged', 'unknown'].includes(id)}>{name}</option>)}
-          </select>
-          <ChevronDown />
-        </label>
+        <Select value={repo} aria-label="Репозиторий" onValueChange={setRepo}
+          options={[
+            { value: '', label: 'Все репозитории' },
+            ...(repo && !repositories.includes(repo) ? [{ value: repo, label: repo }] : []),
+            ...repositories.map(name => ({ value: name, label: name })),
+          ]} />
+        <Select value={status} aria-label="Состояние" onValueChange={setStatus}
+          options={[
+            { value: '', label: 'Все состояния' },
+            ...Object.entries(statuses).map(([value, label]) => ({
+              value, label, disabled: !all && ['closed', 'merged', 'unknown'].includes(value),
+            })),
+          ]} />
       </div>
       <div className="pull-options">
         <label>
-          <input type="checkbox" checked={hideBot} onChange={event => setHideBot(event.target.checked)} />
+          <Checkbox checked={hideBot} onCheckedChange={checked => setHideBot(checked === true)} />
           Скрыть Dependabot
         </label>
         {filtered && <button className="text-link hover:underline" onClick={reset}>Сбросить фильтры</button>}

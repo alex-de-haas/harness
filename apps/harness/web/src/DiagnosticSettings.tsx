@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { api } from './api'
 import { useAction, useData } from './data'
 import { bytes } from './diagnosticModel'
+import { Input } from './controls'
 import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { count } from './Usage'
 
@@ -60,7 +61,7 @@ export function DiagnosticSettings() {
       <p className="text-muted">Для больших аргументов и результатов Harness сохраняет первые 6 КБ и последние 2 КБ.
         Автоматического удаления нет. Срок для ручной очистки отсчитывается с завершения запуска.</p>
       <label>Возраст данных для очистки, дней
-        <input type="number" min={1} max={3650} step={1} required disabled={busy}
+        <Input type="number" min={1} max={3650} step={1} required disabled={busy}
           value={edit ?? stats.days} onChange={event => change(event.target.value)} />
       </label>
       {dirty && <small>{valid ? 'Сохраните срок, чтобы пересчитать объём данных для очистки.' : 'Укажите целое число от 1 до 3650.'}</small>}

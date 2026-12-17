@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { api } from './api'
 import { useAction } from './data'
 import { useMcpCatalog, workflow, type Access, type Catalog, type Mode, type Target, type Tool } from './McpCatalog'
+import { Checkbox, Input, Select } from './controls'
 import { Badge, Button, IconButton, Loading, Retry, cn } from './ui'
 
 type Status = Mode | 'new'
@@ -65,14 +66,16 @@ function Group({ title, items, children, expanded, warning }: {
   </section>
 }
 
-function Options({ fresh = false }: { fresh?: boolean }) {
-  return <>
-    {fresh && <option value="new">Отключено</option>}
-    <option value="run">Разрешить</option>
-    <option value="ask">Спрашивать</option>
-    <option value="disabled">{fresh ? 'Оставить отключённым' : 'Отключить'}</option>
-  </>
-}
+const grantOptions = [
+  { value: 'run', label: 'Разрешить' },
+  { value: 'ask', label: 'Спрашивать' },
+] as const
+const accessOptions = [...grantOptions, { value: 'disabled', label: 'Отключить' }] as const
+const newToolOptions = [
+  { value: 'new', label: 'Отключено' },
+  ...grantOptions,
+  { value: 'disabled', label: 'Оставить отключённым' },
+] as const
 
 // Delegation is a local provider workflow. It never writes a Core grant.
 function Delegation({ catalog, target, refresh }: { catalog: Catalog; target: Target; refresh: () => void }) {
@@ -91,7 +94,7 @@ function Delegation({ catalog, target, refresh }: { catalog: Catalog; target: Ta
   return <fieldset disabled={busy} className="min-w-0">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <label className="flex items-center gap-2 font-medium">
-        <input type="checkbox" checked={access.enabled} onChange={event => setDraft({ ...access, enabled: event.target.checked })} />
+        <Checkbox checked={access.enabled} onCheckedChange={checked => setDraft({ ...access, enabled: checked === true })} />
         Разрешить делегирование
       </label>
       {draft && <Button size="sm" variant="outline" onClick={() => run(async () => {
@@ -106,9 +109,10 @@ function Delegation({ catalog, target, refresh }: { catalog: Catalog; target: Ta
       : 'Доступ к другим профилям настраивается отдельно в Harness.'}</small>
     {access.enabled && (target.tools ?? []).map(item => <div key={item.name} className="mcp-tool">
       <ToolName item={item} />
-      <select aria-label={'Доступ · ' + item.name} value={rules[item.name].mode} onChange={event => setDraft({
-        ...access, rules: { ...rules, [item.name]: { mode: event.target.value as Mode, definition: item.definition } },
-      })}><Options /></select>
+      <Select aria-label={'Доступ · ' + item.name} value={rules[item.name].mode} options={accessOptions}
+        onValueChange={mode => setDraft({
+          ...access, rules: { ...rules, [item.name]: { mode, definition: item.definition } },
+        })} />
     </div>)}
   </fieldset>
 }
@@ -190,14 +194,12 @@ function Editor({ catalog, showNew }: { catalog: Catalog; showNew: boolean }) {
     <div className="flex flex-wrap items-center gap-3 text-[13px] text-nav">
       <label className="relative min-w-0 grow basis-55">
         <Search className="absolute top-1/2 left-3 -translate-y-1/2 text-muted" />
-        <input type="search" aria-label="Поиск инструментов" className="bg-paper! pl-9! text-[13px]!" value={query} onChange={e => search(e.target.value)}
+        <Input type="search" aria-label="Поиск инструментов" className="bg-paper! pl-9! text-[13px]!" value={query} onChange={e => search(e.target.value)}
           placeholder="Приложение, раздел или инструмент" />
       </label>
-      <select aria-label="Доступ для найденных инструментов" className="w-auto! max-w-full" value="" disabled={locked || !shown.length}
-        onChange={event => stage(shown, event.target.value as Mode)}>
-        <option value="" disabled>{filtering ? 'Для найденных' : 'Для всех'} · {shown.length}</option>
-        <Options />
-      </select>
+      <Select aria-label="Доступ для найденных инструментов" className="w-auto max-w-full" value="" disabled={locked || !shown.length}
+        placeholder={(filtering ? 'Для найденных' : 'Для всех') + ' · ' + shown.length}
+        onValueChange={mode => stage(shown, mode)} options={accessOptions} />
     </div>
     <div className="mcp-tree min-w-0 divide-y border-y">
       {sources.map(({ target, items, visible }) => {
@@ -220,11 +222,9 @@ function Editor({ catalog, showNew }: { catalog: Catalog; showNew: boolean }) {
                   <ToolName item={item} />
                   {item.isNew && <Badge className="ml-1.5" variant="warning">Новый</Badge>}
                 </div>
-                <select aria-label={'Доступ · ' + item.name} disabled={locked}
+                <Select aria-label={'Доступ · ' + item.name} disabled={locked}
                   value={draft.get(item.uid) ?? (item.isNew ? 'new' : item.mode)}
-                  onChange={event => stage([item], event.target.value as Status)}>
-                  <Options fresh={item.isNew} />
-                </select>
+                  onValueChange={mode => stage([item], mode)} options={item.isNew ? newToolOptions : accessOptions} />
               </div>)}
             </Group>)}
           </div>

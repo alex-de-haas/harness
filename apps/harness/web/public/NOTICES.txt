@@ -1,10 +1,16 @@
-Adapted components in src/ui.tsx:
-  Badge, ReUI Free — https://reui.io/r/badge.json
+Adapted components in src/ui.tsx and src/controls.tsx:
+  ReUI Free
+    Badge — https://v1.reui.io/r/badge.json
+    Select — https://v1.reui.io/r/select.json
+    Input — https://v1.reui.io/r/input.json
+    Textarea — https://v1.reui.io/r/textarea.json
+    Checkbox — https://v1.reui.io/r/checkbox.json
+    RadioGroup — https://v1.reui.io/r/radio-group.json
   Copyright (c) 2025 Keenthemes Inc
   Button, shadcn/ui — https://ui.shadcn.com/r/styles/new-york-v4/button.json
   Copyright (c) 2023 shadcn
 
-Both components use the MIT License reproduced below. Other bundled packages
+These components use the MIT License reproduced below. Other bundled packages
 are documented in dependencies.md. IBM Plex Sans is licensed under the SIL
 Open Font License, included in OFL.txt.
 

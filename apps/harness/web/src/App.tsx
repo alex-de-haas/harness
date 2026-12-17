@@ -6,6 +6,7 @@ import { api, forget, HttpError, login, read, save } from './api'
 import { useAction, useData } from './data'
 import { route } from './model'
 import type { Chat, Connection, History, Profile } from './model'
+import { Input } from './controls'
 import { type Appearance, Button, Directory, IconButton, Loading, Logo, Modal, Retry, cn } from './ui'
 import { Sidebar, type ChatAction } from './Sidebar'
 import { LiveTimeline } from './LiveTimeline'
@@ -42,7 +43,7 @@ function ManageChat({ action, close, done }: {
     }}>
       {remove ? <p>Чат «{chat.title}», его история, файлы и очередь будут удалены.
         {chat.status === 'running' && ' Работа агента будет остановлена.'} Отменить удаление нельзя.</p>
-        : <label>Название<input required value={name} onChange={event => rename(event.target.value)} /></label>}
+        : <label>Название<Input required value={name} onChange={event => rename(event.target.value)} /></label>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" onClick={close} disabled={busy}>Отмена</Button>
         <Button type="submit" variant={remove ? 'destructive' : 'primary'} disabled={busy || (!remove && !name.trim())}>

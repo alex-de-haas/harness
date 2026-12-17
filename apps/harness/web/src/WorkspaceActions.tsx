@@ -7,6 +7,7 @@ import {
 import { api, read, requestId, save } from './api'
 import { useAction, useData } from './data'
 import type { Chat, History } from './model'
+import { Input, Select } from './controls'
 import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { repositoryName, workspacePath, type Workspace } from './workspaces'
 
@@ -180,12 +181,10 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
       })
     }}>
       {options ? options.length ? <label>{addChat ? 'Чат' : 'Рабочая область'}
-        <select required value={selected} onChange={event => select(event.target.value)}>
-          <option value="" disabled>Выберите из списка</option>
-          {options.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-        </select>
+        <Select required value={selected} onValueChange={select} placeholder="Выберите из списка"
+          options={options.map(item => ({ value: item.id, label: item.title }))} />
       </label> : <p>{addChat ? 'Нет свободных чатов без активного запуска.' : 'Сначала создайте или откройте рабочую область.'}</p>
-        : <label>Название<input required maxLength={120} value={name} onChange={event => rename(event.target.value)} /></label>}
+        : <label>Название<Input required maxLength={120} value={name} onChange={event => rename(event.target.value)} /></label>}
       {(chat || addChat) && !!(options?.length ?? true) &&
         <p className="text-sm text-muted">Чат перейдёт в рабочую область вместе с историей. Отвязать его не получится.</p>}
       <div className="flex justify-end gap-2">
