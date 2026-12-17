@@ -93,16 +93,16 @@ export function Picker({ catalog, value, change, openSettings, disabled, existin
   }
   const close = () => setDialog(null)
   const profileName = profile?.name ?? (value.profileId ? 'Профиль недоступен' : 'Без профиля')
-  const display = [connection?.provider, model?.name || value.model].filter(Boolean).join(' · ')
+  const display = [connection?.name, model?.name || value.model].filter(Boolean).join(' · ')
   const title = [label, providerHint(catalog, connection)].filter(Boolean).join(' · ') || 'Выбрать модель'
   return <>
     <Button className="profile-picker" size="sm" variant="ghost" disabled={disabled} aria-haspopup="dialog"
       title={waiting ? 'Выбрать исполнителя для следующего сообщения' : 'Сменить исполнителя'} onClick={() => open('profile')}>
-      <ProviderIcon appId={connection?.appId} className="size-[17px]" />
       <span className="truncate">{profileName}</span><ChevronDown />
     </Button>
     <Button className="model-picker" variant="ghost" size="sm" title={title}
       aria-label={title} aria-haspopup="dialog" disabled={disabled} onClick={() => open('model')}>
+      <ProviderIcon appId={connection?.appId} className="size-[17px]" />
       <span className="truncate">{display || 'Выбрать модель'}</span>
       {value.effort && <span className="effort truncate">· {localized(value.effort)}</span>}
       <ChevronDown />
