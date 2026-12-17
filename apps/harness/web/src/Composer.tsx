@@ -111,7 +111,8 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   }
   const menu = useInputMenu({ ref: textArea, busy: busy || recording, appIds, files, change: modify, prompts: () => openSettings('prompts') })
   const locked = busy || menu.uploading || recording
-  const waiting = running || !!history?.queue.length
+  const direct = history?.liveInput && !switching && !draft.fresh && !files.length && !appIds.length
+  const waiting = (running && !direct) || !!history?.queue.length || !!history?.delivering
   const canSend = (text.trim().length > 0 || files.length > 0) && valid && !locked
   useEffect(() => {
     if (incoming) consume()
@@ -172,6 +173,9 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
         'Выберите доступную модель или профиль.')}</span>
       <IconButton title="Обновить подключения" onClick={refreshCatalog}><RotateCw /></IconButton>
     </div>}
+    {history?.delivering && <p role="status" title={history.delivering} className="mb-1 truncate text-sm text-muted">
+      Проверяем доставку · {history.delivering}
+    </p>}
     {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} limits={() => openSettings('runs')} />}
     {(switching || draft.fresh) && <div className="transfer-plan">
       <ArrowRightLeft className="text-active" />
@@ -197,7 +201,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
         {menu.button}
         <div className="target">
           <Picker catalog={catalog} value={selected} change={selected => modify({ selected, mode: 'none' })}
-            openSettings={openSettings} disabled={busy} existing={!!previous} waiting={waiting} />
+            openSettings={openSettings} disabled={busy} existing={!!previous} waiting={running || waiting} />
         </div>
         <div className="compose-send">
           <Dictation disabled={busy || menu.uploading} active={setRecording} insert={transcript => {

@@ -10,6 +10,8 @@ FROM rust:1-slim-bookworm AS backend
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY apps/harness/Cargo.toml apps/harness/Cargo.toml
+COPY apps/codex-provider/Cargo.toml apps/codex-provider/Cargo.toml
+RUN mkdir -p apps/codex-provider/src && touch apps/codex-provider/src/main.rs
 COPY apps/harness/src/ apps/harness/src/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

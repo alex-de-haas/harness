@@ -54,6 +54,8 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
   const key = path + ':' + decisionKey(decision)
   const draft = drafts.get(key)
   const next = decision.delivery === 'next_turn'
+  const optional = decision.kind === 'question' &&
+    (next || (decision.delivery === 'continue_run' && decision.isBlocking === false))
   // A queued answer can fail or be cancelled before the very next poll.
   // Only a GET started after confirmation can reopen the same revision.
   const prior = attempts[key]
@@ -76,7 +78,7 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
     else delete updated[key]
     return updated
   })
-  const canDismiss = next && decision.kind === 'question' && attempt?.state !== 'submitted'
+  const canDismiss = optional && attempt?.state !== 'submitted'
   const dismiss = () => action.run(async () => {
     if (busy || !canDismiss) return
     record({ state: 'dismissing' })
@@ -116,13 +118,16 @@ export function Respond({ path, decision, refresh, inbox = false, inboxStarted }
   return <section className={cn('space-y-3 text-sm', !inbox && 'rounded-xl border border-caution/30 bg-caution/5 p-4')}>
     <div className="flex items-center justify-between gap-2">
       <h3 className="flex items-center gap-2 font-semibold">
-        {!inbox && <CircleAlert className="text-caution" />}{decision.title || decision.toolName || (next ? 'Вопрос агента' : 'Агент ждёт ответа')}
+        {!inbox && <CircleAlert className="text-caution" />}{decision.title || decision.toolName || (optional ? 'Вопрос агента' : 'Агент ждёт ответа')}
       </h3>
       {canDismiss && <IconButton title="Закрыть вопрос без ответа" size="xs" className="-my-1 -mr-1"
         disabled={busy} onClick={dismiss}><X /></IconButton>}
     </div>
     {next && attempt?.state !== 'submitted' && <p className="text-muted">
       Агент может продолжать работу. Он получит ответ на следующем ходу в этом же чате.
+    </p>}
+    {optional && !next && attempt?.state !== 'submitted' && <p className="text-muted">
+      Агент продолжает работу. Ответ отправится сразу.
     </p>}
     {decision.kind === 'approval' && decision.input != null && <details>
       <summary>Параметры запроса {decision.toolName}</summary>

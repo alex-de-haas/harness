@@ -1,0 +1,189 @@
+use super::*;
+
+#[tokio::test]
+async fn verifies_provider_operation_owner_and_cleanup_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = crate::test_app(dir.path(), "http://127.0.0.1:1").await;
+    let actor = json!({"provider":{"appId":crate::APP_ID,"installationId":"installation","key":"default"},"operation":"runs.read","runId":"r","userId":"user","principalId":"principal","callerAppId":"haas.harness","callerInstallation":"source"});
+    let checked = |actor| verify(&app, actor, "runs.read", &["runs", "r"], digest([]));
+    let first = checked(actor.clone()).unwrap();
+    for (field, val) in [
+        ("runId", json!("other")),
+        ("cleanupOnly", json!(true)),
+        ("operation", json!("runs.cancel")),
+    ] {
+        let mut bad = actor.clone();
+        bad[field] = val;
+        assert!(checked(bad).is_err());
+    }
+    let mut old = actor.clone();
+    old["provider"]["appId"] = json!("hosty.codex-provider");
+    assert!(checked(old).is_err());
+    let mut other = actor;
+    other["callerInstallation"] = json!("reinstalled");
+    assert_ne!(checked(other).unwrap().owner, first.owner);
+    assert!(operation("GET", &["runs", "id", "stop"]).is_err());
+}
+
+#[cfg(unix)]
+mod end_to_end {
+    use super::*;
+    use axum::routing::{get, post};
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+    #[derive(Clone)]
+    struct Mock {
+        base: String,
+        grants: Arc<Mutex<HashMap<String, Value>>>,
+    }
+    async fn authorize(State(m): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        let token = id();
+        let reply = json!({"token":token,"provider":body["provider"],"baseUrl":m.base,"expiresAt":"2099-01-01T00:00:00Z"});
+        m.grants.lock().await.insert(token, body);
+        Json(reply)
+    }
+    async fn introspect(State(m): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        let g = m.grants.lock().await;
+        let request = &g[body["token"].as_str().unwrap()];
+        for key in ["path", "bodyHash", "method", "operation"] {
+            assert_eq!(request[key], body[key]);
+        }
+        Json(
+            json!({"provider":request["provider"],"operation":request["operation"],"userId":"1","principalId":"admin","callerAppId":"haas.harness","callerInstallation":"test","sessionId":request["sessionId"],"runId":request["runId"],"admissionRef":"private"}),
+        )
+    }
+    async fn wait(agent: &hosty_app::Agent, run: &str, done: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..200 {
+            let s = agent.run(run).await.unwrap();
+            if done(&s) {
+                return s;
+            }
+            assert_ne!(s["phase"], "terminal", "{s}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("run did not reach expected state")
+    }
+    #[tokio::test]
+    async fn real_sdk_session_stream_controls_replay_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = dir.path();
+        let cli = fs.join("fake-codex");
+        std::fs::write(&cli,r#"#!/bin/sh
+set -eu
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r login
+echo '{"id":2,"result":{"type":"apiKey"}}'
+read -r thread
+echo '{"id":3,"result":{"thread":{"id":"private-thread"}}}'
+read -r turn
+echo '{"id":4,"result":{"turn":{"id":"active"}}}'
+case "$thread" in
+ *'thread/start'*)
+    echo '{"method":"item/completed","params":{"threadId":"private-thread","turnId":"active","item":{"id":"async","delivery":"async","type":"agentMessage","questions":[{"title":"Choose","options":["Yes","No"]}]}}}'
+    read -r steer
+    case "$steer" in *'turn/steer'*'extra'*) ;; *) exit 30;; esac
+    echo '{"id":5,"result":{"turnId":"active"}}'
+    read -r answer
+    case "$answer" in *'turn/steer'*'Yes'*) ;; *) exit 31;; esac
+    echo '{"id":6,"result":{"turnId":"active"}}'
+    ;;
+ *'thread/resume'*'private-thread'*) ;;
+ *) exit 32;;
+esac
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"private-thread","turnId":"active","itemId":"out","delta":"Hi"}}'
+echo '{"method":"item/completed","params":{"threadId":"private-thread","turnId":"active","item":{"id":"out","type":"agentMessage","text":"Hi!"}}}'
+echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"id":"active","status":"completed"}}}'
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let mut app = crate::test_app(fs, &origin).await;
+        app.codex = cli;
+        let conn = id();
+        sqlx::query("INSERT INTO accounts(id,name,revision,auth,agent,stt,tts,status) VALUES(?,'Test',1,'api',1,0,0,'ready')").bind(&conn).execute(&app.db).await.unwrap();
+        let router = Router::new()
+            .route(
+                "/api/internal/apps/haas.harness/agent/authorize",
+                post(authorize),
+            )
+            .route(
+                "/api/internal/apps/haas.codex-provider/agent/introspect",
+                post(introspect),
+            )
+            .route(
+                "/api/internal/apps/haas.codex-provider/agent/admit",
+                post(async || Json(json!({}))),
+            )
+            .route(
+                "/api/internal/apps/haas.codex-provider/secrets/{key}",
+                get(async || Json(json!({"value":"test-only"}))),
+            )
+            .with_state(Mock {
+                base: format!("{origin}/api/agent/v2"),
+                grants: Arc::default(),
+            })
+            .merge(crate::routes(app.clone()));
+        let server = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+        let client = hosty_app::Client::new(&origin, "haas.harness", "test").unwrap();
+        let agent = client
+            .agent(
+                "test-user",
+                &json!({"appId":crate::APP_ID,"installationId":"installation","key":"default"}),
+            )
+            .unwrap();
+        let sid = id();
+        let run = id();
+        let cfg = json!({"configuration":{"connection":{"id":conn,"revision":"1"}}});
+        let session = agent.create_session(&sid, &cfg).await.unwrap();
+        let input = json!({"expectedSessionRevision":session["revision"],"configurationRevision":"1","continuation":"start","input":{"text":"test"},"selection":{"model":"astra"}});
+        let queued = agent.start_run(&sid, &run, &input).await.unwrap();
+        let active = wait(&agent, &run, |s| !array(&s["pending"]).is_empty()).await;
+        assert_eq!(active["liveInput"], true);
+        assert!(agent.start_run(&sid, &id(), &input).await.is_err());
+        let steer = json!({"expectedGeneration":queued["generation"],"expectedRevision":queued["revision"],"requestId":id(),"command":"steer","text":"extra"});
+        let receipt = agent.control(&run, &steer).await.unwrap();
+        assert_eq!(receipt["state"], "applied");
+        let question = &active["pending"][0];
+        let decision = json!({"expectedGeneration":active["generation"],"expectedRevision":active["revision"],"decisionId":question["id"],"decisionRevision":question["revision"],"requestId":id(),"response":{"kind":"question","answers":{"q1":"option-0"}}});
+        assert_eq!(
+            agent.respond(&run, &decision).await.unwrap()["state"],
+            "applied"
+        );
+        let final_run = wait(&agent, &run, |s| s["phase"] == "terminal").await;
+        assert_eq!(final_run["state"], "succeeded");
+        assert_eq!(final_run["result"]["text"], "Hi!");
+        assert_eq!(final_run["pending"], json!([]));
+        assert_eq!(agent.control(&run, &steer).await.unwrap(), receipt);
+        assert_eq!(
+            agent.start_run(&sid, &run, &input).await.unwrap(),
+            final_run
+        );
+        let history = agent
+            .events(&run, Some("0"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(history.matches("\"type\":\"message.completed\"").count(), 1);
+        assert!(!history.contains("private-thread"));
+        let session = agent.session(&sid).await.unwrap();
+        assert_eq!(session["nativeState"], "available");
+        let mut resume = input;
+        resume["continuation"] = json!("resume");
+        resume["expectedSessionRevision"] = session["revision"].clone();
+        let second = id();
+        agent.start_run(&sid, &second, &resume).await.unwrap();
+        let end = wait(&agent, &second, |s| s["phase"] == "terminal").await;
+        assert_eq!(end["state"], "succeeded");
+        let cancelled = id();
+        let cancel = json!({"requestId":id(),"fenceIfNotAdmitted":{"sessionId":sid,"startDigest":digest(resume.to_string())}});
+        let stopped = agent.cancel(&cancelled, &cancel).await.unwrap();
+        assert_eq!(stopped, agent.cancel(&cancelled, &cancel).await.unwrap());
+        let late = agent.start_run(&sid, &cancelled, &resume).await.unwrap();
+        assert_eq!(late["state"], "cancelled");
+        assert_eq!(late["stopConfirmed"], true);
+        server.abort();
+    }
+}

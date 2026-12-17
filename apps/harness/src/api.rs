@@ -317,12 +317,16 @@ async fn history(
     let mut metrics = Value::Null;
     let mut recovery_info = Value::Null;
     let mut live = Value::Null;
+    let mut live_input = false;
+    let mut delivering = None;
+    let mut applied = Vec::new();
     let mut backfill = None;
     let mut authors = serde_json::Map::new();
     let mut files = outputs::history(&mut tx, &id).await?;
     let rows = sqlx::query(
         "SELECT id,selection,text,state,reason,snapshot,binding IS NOT NULL AS bound,
-        json_extract(binding,'$.provider.appId') AS provider FROM jobs WHERE chat=? ORDER BY seq",
+        json_extract(binding,'$.provider.appId') AS provider,l.source,l.anchor
+        FROM jobs j LEFT JOIN live_inputs l ON l.job=j.id WHERE chat=? ORDER BY seq",
     )
     .bind(&id)
     .fetch_all(&mut *tx)
@@ -331,6 +335,19 @@ async fn history(
         let job = j.get::<&str, _>("id");
         let text = j.get::<&str, _>("text");
         let state = j.get::<&str, _>("state");
+        if let Some(source) = j.get::<Option<String>, _>("source") {
+            if state == "queued" {
+                delivering = Some(text.to_owned());
+            } else {
+                applied.push((
+                    source,
+                    j.get::<String, _>("anchor"),
+                    json!({"id":job,"role":"user","text":text,
+                    "deliveryUnknown":state=="failed"}),
+                ));
+            }
+            continue;
+        }
         if state == "queued" {
             let mut item = read_json(j.get("selection"))?;
             item["id"] = json!(job);
@@ -357,6 +374,9 @@ async fn history(
         }
         if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
             let snapshot = read_json(data)?;
+            if state == "running" && steering::supported(&snapshot) {
+                live_input = true;
+            }
             if let Some(observed) = snapshot["firstObservedAt"].as_str() {
                 authors.get_mut(job).unwrap()["firstObservedAt"] = json!(observed);
             }
@@ -378,6 +398,7 @@ async fn history(
             }
         }
     }
+    steering::interleave(&mut messages, applied);
     inputs::append_files(&mut tx, &id, &mut messages).await?;
     for row in
         sqlx::query("SELECT * FROM open_decisions WHERE chat=? AND NOT interrupted ORDER BY seq")
@@ -392,6 +413,8 @@ async fn history(
     result["authors"] = Value::Object(authors);
     result["recovery"] = recovery_info;
     result["live"] = live;
+    result["liveInput"] = json!(live_input && delivering.is_none() && queue.is_empty());
+    result["delivering"] = json!(delivering);
     links::history(&mut tx, &a.user, &id, &mut result).await?;
     if let Some((prompt, ids)) = sqlx::query_as::<_, (String, String)>(
         "SELECT prompt,app_ids FROM assistant_drafts WHERE chat=?",
@@ -614,6 +637,11 @@ async fn enqueue(
         delegation::record(&mut tx, &chat, &job, &v).await?;
     }
     inputs::bind(&mut tx, &a.user, &job, &v).await?;
+    let live_input = previous.is_some()
+        && !changed
+        && !fresh
+        && mode == "none"
+        && steering::stage(&mut tx, &chat, &job).await?;
     sqlx::query("INSERT INTO requests(owner,request_id,fingerprint,chat) VALUES(?,?,?,?)")
         .bind(&a.user)
         .bind(request)
@@ -622,6 +650,9 @@ async fn enqueue(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    if live_input {
+        app.feeds.interrupt(&chat);
+    }
     app.wake.notify_one();
     Ok(Json(json!({"id":chat,"ok":true})))
 }
@@ -650,7 +681,7 @@ async fn dequeue(
     Extension(a): Extension<Actor>,
     Param((id, job)): Param<(String, String)>,
 ) -> Reply {
-    if sqlx::query("DELETE FROM jobs WHERE chat=? AND id=? AND state='queued' AND EXISTS(SELECT 1 FROM chats WHERE id=? AND owner=?)")
+    if sqlx::query("DELETE FROM jobs WHERE chat=? AND id=? AND state='queued' AND NOT EXISTS(SELECT 1 FROM live_inputs WHERE job=jobs.id) AND EXISTS(SELECT 1 FROM chats WHERE id=? AND owner=?)")
         .bind(&id).bind(job).bind(&id).bind(a.user).execute(&app.db).await?.rows_affected()==0{return Err(missing())}
     ok()
 }
@@ -777,6 +808,7 @@ async fn respond(
     if question["kind"] != body["response"]["kind"] {
         return Err(bad());
     }
+    decisions::check_open(&mut tx, run, question, &body).await?;
     if question["delivery"] == "next_turn" {
         decisions::enqueue(&mut tx, &a, &row, question, &request, &body).await?;
         tx.commit().await?;

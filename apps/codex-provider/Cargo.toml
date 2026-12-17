@@ -1,0 +1,29 @@
+[package]
+name = "haas-codex-provider"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "df1073bbb2e095b1ac87da3e57e6106f4cfd0330" }
+axum = "0.8"
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls","multipart","json","stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio","sqlite"] }
+time = { version = "0.3", features = ["formatting","parsing"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+uuid = { version = "1", features = ["v4","serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

@@ -96,7 +96,8 @@ pub async fn dismiss(db: &SqlitePool, actor: &Actor, chat: &str, body: &Value) -
          FROM open_decisions d JOIN chats c ON c.id=d.chat
          WHERE c.owner=? AND d.chat=? AND d.id=? AND d.generation=?
            AND d.item->>'id'=? AND d.item->>'revision'=?
-           AND d.item->>'kind'='question' AND d.item->>'delivery'='next_turn'",
+           AND d.item->>'kind'='question' AND (d.item->>'delivery'='next_turn'
+             OR (d.item->>'delivery'='continue_run' AND json_type(d.item,'$.isBlocking')='false'))",
     )
     .bind(&actor.user)
     .bind(chat)
@@ -130,6 +131,29 @@ pub async fn dismiss(db: &SqlitePool, actor: &Actor, chat: &str, body: &Value) -
     Ok(())
 }
 
+pub async fn check_open(
+    db: &mut SqliteConnection,
+    from: &str,
+    question: &Value,
+    body: &Value,
+) -> Result<()> {
+    if question["kind"] == "question"
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM dismissed_questions
+         WHERE source=? AND generation=? AND decision=? AND revision=?)",
+        )
+        .bind(from)
+        .bind(api::field(body, "generation", 256)?)
+        .bind(api::field(body, "decisionId", 256)?)
+        .bind(api::field(body, "decisionRevision", 256)?)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Err(conflict("Вопрос уже закрыт без ответа."));
+    }
+    Ok(())
+}
+
 pub async fn enqueue(
     db: &mut SqliteConnection,
     actor: &Actor,
@@ -143,20 +167,6 @@ pub async fn enqueue(
     let generation = api::field(body, "generation", 256)?;
     let decision = api::field(body, "decisionId", 256)?;
     let revision = api::field(body, "decisionRevision", 256)?;
-    if question["kind"] == "question"
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM dismissed_questions
-         WHERE source=? AND generation=? AND decision=? AND revision=?)",
-        )
-        .bind(from)
-        .bind(generation)
-        .bind(decision)
-        .bind(revision)
-        .fetch_one(&mut *db)
-        .await?
-    {
-        return Err(conflict("Вопрос уже закрыт без ответа."));
-    }
     let response = &body["response"];
     let text = display(question, response)?;
     let existing: Option<(String, String)> = sqlx::query_as(
