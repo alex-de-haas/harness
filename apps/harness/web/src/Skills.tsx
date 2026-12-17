@@ -9,13 +9,17 @@ import { Button, IconButton, Loading, Retry, cn } from './ui'
 type Entry = { name: string; description: string; path: string }
 type Skill = Entry & {
   id: string; sourceKind: 'git' | 'core' | 'app'; coreVersion?: string; appId?: string
-  repository?: string; ref?: string; commit?: string
+  repository?: string; ref?: string; commit?: string; introductionPath?: string | null
 }
 type Source = { repository: string; ref: string; path: string; connectionId?: string }
 type Catalog = { skills: Skill[] }
 type Discovery = { skills: Entry[]; commit: string }
 type Update = { id: string; availableCommit?: string; removed: boolean; error?: string }
 type Connection = { id: string; label: string; provider: string }
+
+function platform(skill: Skill) {
+  return skill.sourceKind === 'core' && skill.name === 'hosty-platform' && !!skill.introductionPath
+}
 
 function origin(skill: Skill) {
   if (skill.sourceKind === 'app') return skill.appId
@@ -27,12 +31,13 @@ function filter(skills: Skill[], query: string) {
   return skills.filter(skill => [skill.name, skill.description, origin(skill)].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
 }
 
-function Check({ entry, value, checked, onChange }: {
-  entry: Entry; value: string; checked: boolean; onChange: () => void
+function Check({ entry, value, checked, onChange, required = false }: {
+  entry: Entry; value: string; checked: boolean; onChange: () => void; required?: boolean
 }) {
-  return <label className="flex cursor-pointer flex-row! items-start gap-2.5! rounded-md p-2 hover:bg-soft">
-    <Checkbox className="mt-1" checked={checked} value={value} onCheckedChange={onChange} />
+  return <label className={cn('flex flex-row! items-start gap-2.5! rounded-md p-2', !required && 'cursor-pointer hover:bg-soft')}>
+    <Checkbox className="mt-1" disabled={required} checked={required || checked} value={value} onCheckedChange={onChange} />
     <span className="min-w-0 wrap-anywhere"><strong className="font-medium">{entry.name}</strong>
+      {required && <span className="text-[13px] text-muted"> · Обязателен для всех агентов</span>}
       <span className="block text-[13px] font-normal text-muted">{entry.description}</span>
     </span>
   </label>
@@ -42,13 +47,22 @@ function toggle(items: string[], id: string) {
   return items.includes(id) ? items.filter(v => v !== id) : [...items, id]
 }
 
-export function SkillPicker({ ids, change }: { ids: string[]; change: (ids: string[]) => void }) {
+export function useProfileSkills(saved: string[] = []) {
   const [open, show] = useState(false)
+  const [picked, change] = useState(saved)
+  const catalog = useData<Catalog>(open || saved.length ? 'skills' : null)
+  // Only additional skills count towards the selection and session change warning.
+  const required = catalog.data?.skills?.find(platform)?.id
+  const optional = (items: string[]) => items.filter(id => id !== required)
+  const ids = optional(picked)
+  return { ...catalog, ids, change, open, show, changed: JSON.stringify(optional(saved)) !== JSON.stringify(ids) }
+}
+
+export function SkillPicker({ ids, change, open, show, data, error, refresh }: ReturnType<typeof useProfileSkills>) {
   const [query, search] = useState('')
-  const { data, error, refresh } = useData<Catalog>(open ? 'skills' : null)
   return <section className="space-y-2">
     <button className="flex w-full items-center justify-between font-medium" type="button" aria-expanded={open} onClick={() => show(!open)}>
-      Навыки · {ids.length} <ChevronDown className={cn(open && 'rotate-180')} />
+      Дополнительные навыки · {ids.length} <ChevronDown className={cn(open && 'rotate-180')} />
     </button>
     {open && <>
       {error && <Retry error={error} refresh={refresh} />}
@@ -59,7 +73,7 @@ export function SkillPicker({ ids, change }: { ids: string[]; change: (ids: stri
         <div className="max-h-51 overflow-auto rounded-lg border bg-panel p-1">
           {ids.filter(id => !data.skills.some(s => s.id === id)).map(id => <Check key={id}
             entry={{ name: 'Недоступный навык', path: '', description: id }} value={id} checked onChange={() => change(toggle(ids, id))} />)}
-          {filter(data.skills, query).map(skill => <Check key={skill.id} entry={skill} value={skill.id}
+          {filter(data.skills, query).map(skill => <Check key={skill.id} entry={skill} value={skill.id} required={platform(skill)}
             checked={ids.includes(skill.id)} onChange={() => change(toggle(ids, skill.id))} />)}
           <p className="hidden p-2 text-muted only:block">Навыков не найдено</p>
         </div>
@@ -171,7 +185,7 @@ export function SkillLibrary() {
           <h2>Навыки</h2>
           <Button disabled={busy} onClick={() => install(true)}><Plus />Добавить</Button>
         </div>
-        <p className="text-muted">Общая библиотека Core. Выберите нужные навыки в каждом профиле.</p>
+        <p className="text-muted">Навык hosty-platform действует во всех чатах, даже без профиля. Остальные навыки выбираются в профиле.</p>
         <div className="flex flex-wrap items-center gap-2">
           <Input type="search" className="flex-1 basis-48" aria-label="Поиск навыков" value={query}
             placeholder="Название или источник" onChange={e => search(e.target.value)} />
@@ -192,7 +206,7 @@ export function SkillLibrary() {
                   <span className="min-w-0 grow">
                     <strong className="font-medium group-hover:text-active">{skill.name}</strong>
                     <small className="line-clamp-2!" title={skill.description}>{skill.description}</small>
-                    <small>{origin(skill)}</small>
+                    <small>{origin(skill)}{platform(skill) && ' · Обязателен для всех агентов'}</small>
                   </span>
                   <ChevronRight className="text-muted group-hover:text-active" />
                 </button>

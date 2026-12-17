@@ -16,7 +16,10 @@ mod input_tests;
 mod link_tests;
 mod live_tests;
 mod output_tests;
+mod platform_tests;
 mod recovery_tests;
+mod settings_tests;
+use platform_tests::{context_text, platform_routes};
 mod steering_tests;
 mod stream_tests;
 mod timeline_tests;
@@ -47,7 +50,7 @@ fn counted_core_routes(provider: String, checks: Arc<AtomicUsize>) -> Router {
     descriptor["version"] = json!(2);
     descriptor["available"] = json!(true);
     descriptor["displayName"] = json!("Loopback");
-    Router::new()
+    Router::new().merge(platform_routes())
         .route("/api/internal/apps/haas.harness/ui/bootstrap",get(async |headers:HeaderMap| {
             assert!(headers.contains_key("x-hosty-user-token"));
             Json(json!({"version":1,"userId":"alice","coreOrigin":"http://core.test",
@@ -303,7 +306,7 @@ async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Re
 fn agent_routes(log: SharedLog) -> Router {
     Router::new()
         .route("/capabilities", get(async || Json(json!({
-            "version":2,"capabilities":["session.resume"],"eventVersions":["agent-event.1"],
+            "version":2,"capabilities":["session.resume","skills.catalog"],"eventVersions":["agent-event.1"],
             "configuration":{"resumeCompatible":[]},
             "limits":{"maxCommandBytes":1048576,"maxEventBytes":65536,
                 "maxSnapshotBytes":1048576,"maxReplayBytes":1048576,
@@ -848,13 +851,16 @@ async fn queued_switches_transfer_context_only_at_native_session_boundaries() {
     assert_eq!(turns[1].1["selection"]["model"], "reviewer");
     assert_eq!(
         turns[1].1["context"],
-        json!([{"id":"conversation","text":history[1]["text"]}])
+        json!([{"id":"general","text":api::DEFAULT_INSTRUCTIONS},{"id":"conversation","text":history[1]["text"]}])
     );
     assert_eq!(turns[2].1["continuation"], "resume");
-    assert!(turns[2].1["context"].is_null());
+    assert_eq!(
+        turns[2].1["context"],
+        json!([{"id":"general","text":api::DEFAULT_INSTRUCTIONS}])
+    );
     assert_eq!(turns[3].1["continuation"], "start");
     assert_eq!(turns[3].1["selection"]["model"], "model");
-    let mut context = turns[3].1["context"][0]["text"].as_str().unwrap();
+    let mut context = context_text(&turns[3].1, "conversation");
     for message in history.as_array().unwrap().iter().take(6) {
         context = context
             .split_once(message["text"].as_str().unwrap())

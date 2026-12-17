@@ -197,7 +197,7 @@ async fn same_model_fresh_context_is_queued_once_and_only_carries_requested_text
     assert_ne!(log.sessions[0], log.sessions[1]);
     let second = &log.turns[1].1;
     assert_eq!(second["continuation"], "start");
-    assert_eq!(second["context"][0]["text"], messages[1]["text"]);
+    assert_eq!(context_text(second, "conversation"), messages[1]["text"]);
     drop(log);
     f.shutdown(worker).await;
 }

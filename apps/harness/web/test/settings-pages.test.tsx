@@ -35,6 +35,22 @@ it('keeps unsaved instructions separate from the run limit and preserves the sav
   ]))
 })
 
+it('lets the user clear the default workspace instructions without restoring them on save', async () => {
+  const instructions = 'Перед изменением кода создайте рабочую область для текущего чата.'
+  const bodies: unknown[] = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    if (init.method === 'PUT') bodies.push(JSON.parse(String(init.body)))
+    return Response.json({ maxRuns: 4, instructions })
+  })
+  render(<Preferences catalog={catalog} refresh={() => {}} close={() => {}} section="instructions" />)
+  const field = await screen.findByLabelText<HTMLTextAreaElement>('Общие инструкции для агентов')
+  expect(field.value).toBe(instructions)
+  fireEvent.change(field, { target: { value: '' } })
+  fireEvent.click(screen.getByText('Сохранить'))
+  await waitFor(() => expect(bodies).toEqual([{ maxRuns: 4, instructions: '' }]))
+  expect(field.value).toBe('')
+})
+
 it('offers a manual profile for analysis and only drafts aggregate diagnostics, without payload lookups', async () => {
   const request = vi.fn(async () => Response.json({
     title: 'Проверка памяти',

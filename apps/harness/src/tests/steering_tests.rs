@@ -132,7 +132,7 @@ async fn applies_to_the_active_run_and_replays_the_same_command_after_a_lost_rec
         .await;
         f.finished(&path, 2).await;
         let log = f.log.lock().await;
-        let context = log.turns[1].1["context"][0]["text"].as_str().unwrap();
+        let context = context_text(&log.turns[1].1, "conversation");
         if lose_first {
             let before = context.find("Starting").unwrap();
             let follow = context.find("Follow up").unwrap();

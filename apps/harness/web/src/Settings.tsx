@@ -9,7 +9,7 @@ import { TargetFields } from './Selection'
 import { Checkbox, Input, Textarea } from './controls'
 import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { InputSettings } from './InputSettings'
-import { SkillLibrary, SkillPicker } from './Skills'
+import { SkillLibrary, SkillPicker, useProfileSkills } from './Skills'
 import { McpSettings } from './McpSettings'
 import { McpBadge } from './McpCatalog'
 import { DiagnosticSettings } from './DiagnosticSettings'
@@ -71,7 +71,7 @@ function EditProfile({ catalog, profile, done }: {
   const [name, rename] = useState(profile?.name ?? '')
   const [instructions, setInstructions] = useState(profile?.instructions ?? '')
   const [mcpLaunch, allow] = useState(profile?.mcpLaunch ?? false)
-  const [skillIds, selectSkills] = useState<string[]>(profile?.skillIds ?? [])
+  const skills = useProfileSkills(profile?.skillIds)
   const [target, change] = useState(profile ? { ...asSelection(profile), profileId: null } : initialTarget(catalog.connections))
   const [confirm, ask] = useState(false)
   const { run, busy } = useAction()
@@ -80,7 +80,9 @@ function EditProfile({ catalog, profile, done }: {
     event.preventDefault()
     const { connectionId, model, effort } = target
     const data: ProfileData = { name: name.trim(), connectionId, model, effort, instructions, mcpLaunch }
-    if (skillIds.length || profile?.skillIds) data.skillIds = skillIds
+    // Keep an explicit legacy platform ID and its position on unrelated profile edits.
+    const skillIds = skills.changed ? skills.ids : profile?.skillIds
+    if (skillIds) data.skillIds = skillIds
     void run(async () => {
       const result = await api<{ id?: string }>(path, profile ? 'PUT' : 'POST', data)
       toast.success('Профиль сохранён')
@@ -106,8 +108,8 @@ function EditProfile({ catalog, profile, done }: {
     </label>
     <div className="pref-target"><TargetFields catalog={catalog} value={target} change={change} /></div>
     <label>Инструкции профиля<Textarea rows={5} value={instructions} onChange={e => setInstructions(e.target.value)} /></label>
-    <SkillPicker ids={skillIds} change={selectSkills} />
-    {profile && JSON.stringify(profile.skillIds ?? []) !== JSON.stringify(skillIds) &&
+    <SkillPicker {...skills} />
+    {profile && skills.changed &&
       <small>После смены навыков следующий запуск откроет новую сессию у провайдера с последним обменом сообщениями. История чата сохранится.</small>}
     {confirm && profile && <Modal title="Удалить профиль?" close={() => ask(false)}>
       <p className="wrap-anywhere">«{profile.name}» исчезнет из списка профилей и станет недоступен для новых запусков через MCP.</p>
