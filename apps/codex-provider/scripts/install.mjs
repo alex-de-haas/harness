@@ -12,7 +12,7 @@ export const targets = {
   "win32-x64": "x86_64-pc-windows-msvc",
   "linux-x64": "x86_64-unknown-linux-gnu",
   "linux-arm64": "aarch64-unknown-linux-gnu",
-  "darwin-arm64": "aarch64-apple-darwin",
+  // macOS arm64 release builds are paused in codex-provider.yml.
 };
 
 export const assetName = target => "haas-codex-provider-" + target + (target.endsWith("-msvc") ? ".exe" : "");
@@ -53,7 +53,7 @@ export async function install(directory, args, platform, fetchAsset = download) 
   const [family, commit, ...hashes] = args;
   const target = targets[platform];
   if (!target || family !== (platform.startsWith("win32-") ? "windows" : "unix")) {
-    throw new Error("Choose release for Windows x64 or release-unix for Linux x64/arm64 or macOS arm64.");
+    throw new Error("Choose release for Windows x64 or release-unix for Linux x64/arm64.");
   }
   const digest = hashes.find(entry => entry.startsWith(target + ":"))?.split(":")[1];
   if (!/^[a-f0-9]{40}$/.test(commit) || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Missing release pin.");
