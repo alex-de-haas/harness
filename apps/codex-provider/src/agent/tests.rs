@@ -34,6 +34,8 @@ mod end_to_end {
     struct Mock {
         base: String,
         grants: Arc<Mutex<HashMap<String, Value>>>,
+        tree: PathBuf,
+        workspace_calls: Arc<Mutex<Vec<Value>>>,
     }
     async fn authorize(State(m): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
         let token = id();
@@ -50,6 +52,27 @@ mod end_to_end {
         Json(
             json!({"provider":request["provider"],"operation":request["operation"],"userId":"1","principalId":"admin","callerAppId":"haas.harness","callerInstallation":"test","sessionId":request["sessionId"],"runId":request["runId"],"admissionRef":"private"}),
         )
+    }
+    async fn workspace(State(m): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        assert_eq!(body["admissionRef"], "private");
+        m.workspace_calls.lock().await.push(body.clone());
+        let input = &body["input"];
+        match body["operation"].as_str().unwrap() {
+            "resolve" => {
+                assert_eq!(input["expectedRevision"], 7);
+                Json(
+                    json!({"id":input["workspaceId"],"revision":7,"path":m.tree,"stopRequested":false}),
+                )
+            }
+            "lease" | "activity" => {
+                uuid(input["leaseId"].as_str().unwrap()).unwrap();
+                assert!(input.get("path").is_none());
+                Json(json!({"id":input["workspaceId"],"revision":8,"path":m.tree,
+                    "leaseId":input["leaseId"],"stopRequested":false,"state":"running"}))
+            }
+            "release_all" => Json(json!({"id":"private","state":"released"})),
+            _ => panic!("unexpected workspace operation"),
+        }
     }
     async fn wait(agent: &hosty_app::Agent, run: &str, done: impl Fn(&Value) -> bool) -> Value {
         for _ in 0..200 {
@@ -76,6 +99,8 @@ mod end_to_end {
     #[tokio::test]
     async fn real_sdk_session_stream_controls_replay_and_resume() {
         let dir = tempfile::tempdir().unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        let workspace_calls = Arc::new(Mutex::new(Vec::new()));
         let fs = dir.path();
         let cli = fs.join("fake-codex");
         std::fs::write(&cli,r#"#!/bin/sh
@@ -88,6 +113,26 @@ echo '{"id":2,"result":{"type":"apiKey"}}'
 read -r thread
 echo '{"id":3,"result":{"thread":{"id":"private-thread"}}}'
 read -r turn
+case "$turn" in
+ *'worktree-resume'*)
+    test -n "$HAAS_WORKTREE_TOKEN"
+    case "$*" in
+     *"$HAAS_WORKTREE_TOKEN"*) exit 35;;
+     *'mcp_servers={harness_worktree={url="http://127.0.0.1:'*'/mcp",bearer_token_env_var="HAAS_WORKTREE_TOKEN"'*) ;;
+     *) exit 36;;
+    esac
+    case "$thread" in
+     *'host-path-must-not-leak'*|*"$HAAS_WORKTREE_TOKEN"*) exit 37;;
+     *'harness_worktree.exec'*) ;;
+     *) exit 38;;
+    esac
+    case "$PWD" in *'/turn-'*) ;; *) exit 39;; esac
+    ;;
+ *)
+    test -z "${HAAS_WORKTREE_TOKEN+x}"
+    case "$*" in *'harness_worktree'*) exit 40;; esac
+    ;;
+esac
 case "$turn" in
  *'lost-ack'*) exit 0;;
  *'cancel-during-start'*) : > "${0%/*}/waiting-for-ack"; read -r unexpected; exit 33;;
@@ -140,12 +185,18 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
                 post(async || Json(json!({"ceiling":{"workflow":{"tools":["subagent_spawn"]}}}))),
             )
             .route(
+                "/api/internal/apps/haas.codex-provider/agent/workspace",
+                post(workspace),
+            )
+            .route(
                 "/api/internal/apps/haas.codex-provider/secrets/{key}",
                 get(async || Json(json!({"value":"test-only"}))),
             )
             .with_state(Mock {
                 base: format!("{origin}/api/agent/v2"),
                 grants: Arc::default(),
+                tree: tree.path().to_owned(),
+                workspace_calls: workspace_calls.clone(),
             })
             .merge(crate::routes(app.clone()));
         let server = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
@@ -212,9 +263,28 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         resume["continuation"] = json!("resume");
         resume["expectedSessionRevision"] = session["revision"].clone();
         let second = id();
+        let tree_id = "b".repeat(64);
+        resume["resources"] = json!([{"kind":"worktree","id":tree_id,"revision":"7"}]);
+        resume["context"] = json!([{"id":"workspace","text":"host-path-must-not-leak"}]);
+        resume["input"]["text"] = json!("worktree-resume");
         agent.start_run(&sid, &second, &resume).await.unwrap();
         let end = wait(&agent, &second, |s| s["phase"] == "terminal").await;
         assert_eq!(end["state"], "succeeded");
+        assert_eq!(end["writerScopeClosed"], true);
+        {
+            let calls = workspace_calls.lock().await;
+            assert_eq!(calls[0]["operation"], "resolve");
+            assert_eq!(calls[0]["input"]["workspaceId"], tree_id);
+            assert_eq!(calls[1]["operation"], "lease");
+            assert_eq!(calls[1]["input"]["workspaceId"], tree_id);
+            let release = calls.last().unwrap();
+            assert_eq!(release["operation"], "release_all");
+            assert_eq!(release["input"]["generation"], end["generation"]);
+            assert_eq!(release["input"]["writerScopeClosed"], true);
+            uuid(release["input"]["requestId"].as_str().unwrap()).unwrap();
+        }
+        resume.as_object_mut().unwrap().remove("resources");
+        resume.as_object_mut().unwrap().remove("context");
         let third = id();
         resume["expectedSessionRevision"] = agent.session(&sid).await.unwrap()["revision"].clone();
         resume["input"]["text"] = json!("withdraw-and-steer");

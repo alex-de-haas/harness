@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use sessions::Job;
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -18,12 +19,14 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
                 return Ok("cancelled")
             }
         };
-        let (config, turn, tools) = prepared;
+        let (config, mut turn, tools, paths) = prepared;
+        let workspace = worktree::Scope::open(&dir, paths, &mut turn).await?;
         let (cmd, recv) = mpsc::channel(32);
         let (send, events) = mpsc::channel(128);
         let mut task = tokio::spawn(native::run(config, turn, recv, send));
         let mut driver = Driver {
             app: &app,
+            workspace,
             tools,
             cmd,
             requests: HashMap::new(),
@@ -35,6 +38,8 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
         if result.is_err() {
             let _ = driver.cmd.try_send(native::Command::Cancel);
         }
+        drop(driver);
+        let cleanup = worktree::cleanup(&snap).await;
         match tokio::time::timeout(Duration::from_secs(14), &mut task).await {
             Ok(Ok(Ok(()))) => (),
             Ok(Ok(Err(e))) => {
@@ -58,6 +63,9 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
                 return Ok("unknown");
             }
         }
+        if cleanup.is_err() {
+            return Ok("unknown");
+        }
         result
     }
     .await;
@@ -73,17 +81,17 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     {
         eprintln!("Could not synchronize account credentials");
     }
-    if !array(&job.input["resources"]).is_empty()
-        && bridge::release(&app, admission, &snap["generation"])
-            .await
-            .is_err()
-    {
-        status = "unknown";
-    }
-    // With no worktree or outstanding external tool calls, the provider has
-    // exclusive ownership of the ephemeral run directory.
-    if status != "unknown" && leases.is_empty() && snap["effects"]["certainty"] == "known" {
-        snap["writerScopeClosed"] = true.into();
+    if status != "unknown" {
+        let closed = snap["effects"]["certainty"] == "known";
+        if !array(&job.input["resources"]).is_empty()
+            && bridge::release(&app, admission, &snap["generation"], closed)
+                .await
+                .is_err()
+        {
+            status = "unknown";
+        } else {
+            snap["writerScopeClosed"] = closed.into();
+        }
     }
     if status != "unknown" && dir.parent() == Some(app.data.as_path()) && uuid(&run).is_ok() {
         let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -104,6 +112,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
 }
 struct Driver<'a> {
     app: &'a App,
+    workspace: worktree::Scope,
     tools: Arc<bridge::Bridge>,
     cmd: mpsc::Sender<native::Command>,
     requests: HashMap<String, Value>,
@@ -264,6 +273,9 @@ impl Driver<'_> {
         let mut tick = tokio::time::interval(Duration::from_secs(25));
         tick.tick().await;
         let mut renew = JoinSet::new();
+        let mut local = FuturesUnordered::new();
+        let mut checking = FuturesUnordered::new();
+        let admission = string(&job.auth["admissionRef"])?;
         let mut acks = JoinSet::new();
         let limit = Duration::from_millis(
             job.input["limits"]["maxDurationMs"]
@@ -276,6 +288,10 @@ impl Driver<'_> {
         let mut stopping = false;
         let mut ended = None;
         loop {
+            if stopping && !local.is_empty() {
+                local.clear();
+                worktree::cleanup(s).await?;
+            }
             if let Some(status) = ended
                 && acks.is_empty()
             {
@@ -285,6 +301,42 @@ impl Driver<'_> {
                 return Ok(status);
             }
             tokio::select! {
+                Some(call)=self.workspace.requests.recv(), if !stopping && ended.is_none() && local.is_empty() && checking.is_empty()=>{
+                    if call.reply.is_closed() { continue; }
+                    if s["phase"]!="executing" {
+                        let _ = call.reply.send(Err("Turn is not executing. No command ran.".into()));
+                        continue;
+                    }
+                    let Some(paths)=self.workspace.select(call.worktree) else {
+                        let _ = call.reply.send(Err("Unknown worktree number".into()));
+                        continue;
+                    };
+                    let app=self.app;
+                    checking.push(async move {
+                        let deadline=call.received+Duration::from_secs(10);
+                        let checked=tokio::time::timeout_at(deadline,bridge::check_activity(app,admission,leases,"running")).await;
+                        (checked,paths,call)
+                    });
+                },
+                Some((checked,paths,call))=checking.next(), if !stopping && ended.is_none() && !checking.is_empty()=>{
+                    if !matches!(checked,Ok(Ok(()))) {
+                        let _=call.reply.send(Err("Cannot verify current worktree access. No command ran.".into()));
+                        return Err(DENIED);
+                    }
+                    if call.reply.is_closed() { continue; }
+                    if s["phase"]!="executing" || call.received.elapsed()>Duration::from_secs(10) {
+                        let _=call.reply.send(Err("No longer ready. No command ran.".into()));
+                        continue;
+                    }
+                    let key = format!("w_{}",id());
+                    journal::effect(self.app,s,&key,true).await?;
+                    local.push(worktree::execute(paths,key,call));
+                },
+                Some(done)=local.next(), if !local.is_empty()=>{
+                    let (key,call,response)=done?;
+                    call.reply.send(response).map_err(|_|CONFLICT)?;
+                    journal::effect(self.app,s,&key,false).await?;
+                },
                 _=tick.tick(),if !stopping&&renew.is_empty()&&ended.is_none()=>{
                     let app=self.app.clone();
                     let admission=string(&job.auth["admissionRef"])?.to_owned();
@@ -293,9 +345,9 @@ impl Driver<'_> {
                     renew.spawn(async move{bridge::renew(&app,&admission,&leases,&status).await});
                 },
                 Some(outcome)=renew.join_next()=>{
-                    if !matches!(outcome,Ok(Ok(()))){stopping=true;let _=self.cmd.try_send(native::Command::Cancel);}
+                    if !matches!(outcome,Ok(Ok(()))){stopping=true;self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;}
                 },
-                _=&mut deadline,if !stopping=>{stopping=true;let _=self.cmd.try_send(native::Command::Cancel);},
+                _=&mut deadline,if !stopping=>{stopping=true;self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;},
                 Some(call)=self.calls.join_next()=>{
                     let (id,key,response)=call.map_err(|_|CONFLICT)?;
                     if response.uncertain {

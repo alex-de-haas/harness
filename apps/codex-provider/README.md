@@ -22,9 +22,21 @@ Core's settings backup includes only `connections.json` with the names, identifi
 
 Harness 0.11 reads the `liveInput` flag from each active run. Plain text for the same executor can enter an executing turn through `turn/steer`. Attachments, a change of executor and an existing queue preserve the normal turn order. A lost acknowledgement leaves a durable receipt. Harness can look it up with the original request ID. Asynchronous questions use the same live turn while it is active and a reserved continuation once it finishes.
 
-The preview limits local access to the selected skills, attached images and UTF-8 files, and tools authorized through Core. Native shell commands and unrestricted filesystem editing are disabled. The Codex app-server registers dynamic tools at thread creation. Start a new chat to pick up newly added tools. The provider checks the current authorization again on subsequent runs. Windows image delivery requires an inline result.
+The preview accepts selected skills, attached images and UTF-8 files, and tools authorized through Core. The Codex app-server registers dynamic tools at thread creation. Start a new chat to pick up newly added dynamic tools. The provider checks the current authorization again on subsequent runs. Windows image delivery requires an inline result.
 
 After an unexpected provider restart an interrupted run is marked unknown. Check the original operation before retrying. This preview does not guarantee removal of the native thread on chat deletion.
+
+## Commands in a worktree
+
+The provider needs the local Docker CLI and a Linux container engine on its default context for worktree commands. As the account running the provider, preload the pinned Node 24 Bookworm image once.
+
+```sh
+docker --context default pull node@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+```
+
+Attach a repository to the Harness workspace and start or resume a chat in it. Each turn with Core-issued worktree leases gets a private loopback MCP tool, `harness_worktree.exec`. A script can read and modify the selected tree immediately. The optional `worktree` number starts at 1. The provider verifies the current lease before each command. A chat without worktrees gets no command endpoint. The native host shell remains disabled.
+
+Each call runs a Bash script from standard input in a fresh container with the selected tree mounted at `/workspace`. Python 3, patch, Node and npm are available. Commands have no network access, host credentials or host Git metadata. Use Core tools for Git operations. Commands run sequentially with a 100-second timeout, 2 CPUs and 2 GiB of memory. Each script can contain up to 64 KiB. Output is capped at 64 KiB per stream. Use smaller commands or narrow the output for large projects. If execution is interrupted, inspect the working copy before repeating a potentially destructive command.
 
 ## Build
 

@@ -75,6 +75,7 @@ expect '"method":"initialized"'
 
     fn turn() -> Turn {
         Turn {
+            worktree: None,
             tracking: None,
             thread: None,
             model: "astra".into(),

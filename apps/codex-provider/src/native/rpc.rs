@@ -51,7 +51,7 @@ fn binary(codex: &Path) -> Result<PathBuf> {
     ))
 }
 
-fn process(config: &Config) -> Result<tokio::process::Command> {
+fn process(config: &Config, worktree: Option<&Worktree>) -> Result<tokio::process::Command> {
     if !config.home.is_absolute() || !config.cwd.is_absolute() {
         return Err(protocol());
     }
@@ -98,12 +98,20 @@ fn process(config: &Config) -> Result<tokio::process::Command> {
         .args(["-c", "features.multi_agent=true"])
         .args(["-c", "features.skip_host_skill_discovery=true"])
         .args(["-c", "hooks={}"])
-        .args(["-c", "mcp_servers={}"])
         .args(["-c", "shell_environment_policy.inherit=\"none\""])
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    // This private endpoint implements the run's leased filesystem, not
+    // a persistent MCP grant. Only its port may appear in the process list.
+    if let Some(tree) = worktree {
+        cmd.env("HAAS_WORKTREE_TOKEN", &tree.token)
+            .arg("-c")
+            .arg(format!(r#"mcp_servers={{harness_worktree={{url="http://127.0.0.1:{}/mcp",bearer_token_env_var="HAAS_WORKTREE_TOKEN",required=true,tool_timeout_sec=150,tools={{exec={{approval_mode="approve"}}}}}}}}"#, tree.port));
+    } else {
+        cmd.args(["-c", "mcp_servers={}"]);
+    }
     // Code-mode-only models need the CLI's isolated JavaScript host even
     // for dynamic tools. Leave code mode at its CLI defaults and restrict
     // the actual host tools separately. Read-only alone permits host reads.
@@ -137,13 +145,13 @@ fn process(config: &Config) -> Result<tokio::process::Command> {
 #[test]
 fn code_mode_remains_available_without_exposing_host_tools() {
     let dir = tempfile::tempdir().unwrap();
-    let cmd = process(&Config {
+    let config = Config {
         codex: std::env::current_exe().unwrap(),
         home: dir.path().to_owned(),
         cwd: dir.path().to_owned(),
         api_key: None,
-    })
-    .unwrap();
+    };
+    let cmd = process(&config, None).unwrap();
     let args: Vec<_> = cmd
         .as_std()
         .get_args()
@@ -162,6 +170,23 @@ fn code_mode_remains_available_without_exposing_host_tools() {
         assert!(args.windows(2).any(|pair| pair == ["-c", &flag]), "{flag}");
     }
     assert!(args.windows(2).any(|pair| pair == ["-c", "mcp_servers={}"]));
+    let tree = Worktree {
+        port: 43210,
+        token: "test-secret".into(),
+    };
+    let cmd = process(&config, Some(&tree)).unwrap();
+    let args: Vec<_> = cmd
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(
+        args.iter()
+            .any(|arg| arg.contains("http://127.0.0.1:43210/mcp"))
+    );
+    assert!(!args.iter().any(|arg| arg.contains(&tree.token)));
+    assert!(args.contains(&"features.shell_tool=false"));
+    assert!(args.contains(&"features.unified_exec=false"));
 }
 
 impl Rpc {
@@ -169,7 +194,10 @@ impl Rpc {
         self.process.id().ok_or_else(protocol)
     }
     pub async fn start(config: &Config) -> Result<Self> {
-        let mut command = process(config)?;
+        Self::start_turn(config, None).await
+    }
+    pub(super) async fn start_turn(config: &Config, tree: Option<&Worktree>) -> Result<Self> {
+        let mut command = process(config, tree)?;
         // A freshly installed Unix binary can still have a writer closing
         // its descriptor. ETXTBSY proves exec did not run any user code.
         #[cfg(unix)]
