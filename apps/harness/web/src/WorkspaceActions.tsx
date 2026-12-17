@@ -4,7 +4,7 @@ import {
   CircleCheck, Ellipsis, FolderInput, FolderPlus, MessageSquarePlus,
   PanelRight, Pencil, Pin, PinOff, RotateCcw, Trash2,
 } from 'lucide-react'
-import { api, read, requestId, save } from './api'
+import { api, HttpError, read, requestId, save } from './api'
 import { useAction, useData } from './data'
 import type { Chat, History } from './model'
 import { Input, Select } from './controls'
@@ -66,6 +66,7 @@ export function AreaMenu({ area, controls, panel = false }: { area: Workspace; c
 }
 
 type DeletePlan = {
+  localOnly?: boolean
   trees?: { id: string; branch: string; repository: string; changedFiles: string[]; untrackedFiles: string[]; unmergedCommits: number }[]
   resources?: { id: string; name: string }[]
   requestId?: string
@@ -92,8 +93,10 @@ function DeleteArea({ area, chats, close, done }: {
   const key = 'delete:' + area.id
   const [localId] = useState(() => read(key) ?? requestId())
   const id = plan?.requestId ?? area.deleteRequestId ?? localId
+  const localOnly = plan?.localOnly === true
   const [progress, report] = useState('')
   const running = chats.filter(chat => chat.status === 'running')
+  const label = localOnly ? 'Удалить из Harness' : area.deleteRequestId ? 'Продолжить удаление' : 'Удалить'
   const remove = () => run(async () => {
     save(key, id)
     if (running.length) {
@@ -101,11 +104,15 @@ function DeleteArea({ area, chats, close, done }: {
       await Promise.all(running.map(chat => stopChat('chats/' + encodeURIComponent(chat.id))))
     }
     report('Удаляем рабочую область…')
-    const body = { requestId: id, confirmed: true,
+    const body = { requestId: id, confirmed: true, localOnly: plan?.localOnly,
       returnTargets: plan?.returnTargets?.map(target => typeof target === 'string' ? target : target.key) ?? [] }
     const end = Date.now() + 90_000
     for (;;) {
       const result = await api<{ ok: boolean; state?: string }>(path, 'POST', body)
+        .catch(error => {
+          if (error instanceof HttpError && (error.status === 404 || error.status === 409)) refresh()
+          throw error
+        })
       if (result.ok) break
       if (result.state !== 'pending' || Date.now() > end)
         throw new Error('Очистка не завершена. Повторите удаление, чтобы продолжить.')
@@ -114,9 +121,11 @@ function DeleteArea({ area, chats, close, done }: {
     save(key, null)
     done()
   })
-  return <Modal title="Удалить рабочую область?" close={() => { if (!busy) close() }}>
+  return <Modal title={localOnly ? 'Удалить область из Harness?' : 'Удалить рабочую область?'} close={() => { if (!busy) close() }}>
     {error ? <Retry error={error} refresh={refresh} /> : !plan ? <Loading /> : <div className="fields wrap-anywhere">
-      <p>Область «{area.title}» и её данные будут удалены без возможности восстановления.</p>
+      {localOnly
+        ? <p>Core не нашёл область «{area.title}». Вы навсегда удалите из этого Harness запись об области{chats.length ? ', её чаты и вложения' : ''}.</p>
+        : <p>Область «{area.title}» и её данные будут удалены без возможности восстановления.</p>}
       <div className="workspace-delete">
         {!!chats.length && <div><b>Чаты и вложения ({chats.length})</b><br />{chats.map(c => c.title).join(', ')}.
           {!!running.length && ' Работа агентов будет остановлена.'}</div>}
@@ -133,11 +142,11 @@ function DeleteArea({ area, chats, close, done }: {
       </div>
       {[...(plan.warnings ?? []), ...(plan.blockers ?? [])].map(message =>
         <p key={message} className="text-caution">{message}</p>)}
-      <p className="text-muted">Удалённые ветки на GitHub и pull requests сохранятся.</p>
+      {!localOnly && <p className="text-muted">Удалённые ветки на GitHub и pull requests сохранятся.</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
         <Button variant="destructive" disabled={busy} onClick={remove}><Trash2 />
-          {busy ? progress : area.deleteRequestId ? 'Продолжить удаление' : running.length ? 'Остановить и удалить' : 'Удалить'}
+          {busy ? progress : running.length ? 'Остановить и удалить' : label}
         </Button>
       </div>
     </div>}

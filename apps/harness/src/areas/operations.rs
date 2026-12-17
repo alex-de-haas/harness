@@ -271,6 +271,39 @@ pub(super) async fn environment(
     Ok(Json(env))
 }
 
+async fn delete_details(app: &App, a: &Actor, core: &str) -> Result<Option<Value>> {
+    let details = app
+        .bridge
+        .call(
+            &a.token,
+            Method::GET,
+            &format!("/workspace-inspection/{core}/delete/details"),
+            None,
+        )
+        .await;
+    if !matches!(details, Err(Problem(StatusCode::NOT_FOUND, _))) {
+        return details.map(Some);
+    }
+
+    // Another client can delete a shared workspace. A 404 on the details
+    // route alone is ambiguous, so check the user's uncached inventory too.
+    let view = app
+        .bridge
+        .call(&a.token, Method::GET, "/workspace-inspection", None)
+        .await?;
+    let absent = view["workspaces"].as_array().is_some_and(|items| {
+        items.iter().all(|ws| {
+            ws["id"]
+                .as_str()
+                .is_some_and(|id| pulls::is_key(id) && id != core)
+        })
+    });
+    if !absent {
+        return Err(conflict("Core не подтвердил отсутствие рабочей области"));
+    }
+    Ok(None)
+}
+
 pub(super) async fn review(
     State(app): State<App>,
     Extension(a): Extension<Actor>,
@@ -293,16 +326,8 @@ pub(super) async fn review(
     let Ok(core) = core(&row) else {
         return Ok(Json(json!({})));
     };
-    Ok(Json(
-        app.bridge
-            .call(
-                &a.token,
-                Method::GET,
-                &format!("/workspace-inspection/{core}/delete/details"),
-                None,
-            )
-            .await?,
-    ))
+    let plan = delete_details(&app, &a, core).await?;
+    Ok(Json(plan.unwrap_or_else(|| json!({"localOnly":true}))))
 }
 
 pub(super) async fn remove(
@@ -317,9 +342,25 @@ pub(super) async fn remove(
     let _guard = app.views.writer(&area).await;
     let row = owned(&app, &a, &area).await?;
     let request = api::request_id(&v)?;
+    // Never turn a local confirmation into a Core deletion, even if the
+    // workspace has reappeared since review. Check before locking SQLite.
+    let target = match v.get("localOnly") {
+        Some(Value::Bool(true)) => {
+            require_idle(&row)?;
+            if delete_details(&app, &a, core(&row)?).await?.is_some() {
+                return Err(conflict(
+                    "Область снова доступна в Core. Проверьте условия удаления заново.",
+                ));
+            }
+            app.views.invalidate().await;
+            None
+        }
+        None | Some(Value::Bool(false)) => core(&row).ok(),
+        _ => return Err(bad()),
+    };
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     ensure_quiet(&mut tx, &area, false).await?;
-    if let Ok(core) = core(&row) {
+    if let Some(core) = target {
         let prior = row.get::<Option<&str>, _>("deletion");
         let command = if let Some(raw) = prior {
             let command = read_json(raw)?;
