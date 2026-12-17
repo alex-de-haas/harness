@@ -274,6 +274,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
           </Suspense>}
           {panel === 'area' && area && <Suspense fallback={<Loading />}>
             <WorkspacePanel key={area.id} area={area} controls={controls}
+              openChat={id => select(id, area.id, overlay ? '' : 'area')}
               overlay={overlay} close={() => togglePanel('')} changed={chats.refresh} />
           </Suspense>}
         </div>}
