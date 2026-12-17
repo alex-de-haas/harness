@@ -227,6 +227,54 @@ async fn core_can_start_an_approved_profile_and_read_its_answer_without_a_browse
     f.shutdown(worker).await;
 }
 
+#[tokio::test]
+async fn revoked_outputs_settle_without_a_browser_and_release_the_grant() {
+    for downloaded in [false, true] {
+        let (mut f, grants, start) = prepare().await;
+        f.log.lock().await.scenario = Scenario::Output;
+        let receipt = external(&f, LAUNCH, &start, StatusCode::OK).await;
+        let worker = tokio::spawn(engine::serve(f.app.clone()));
+        wait_run(&f, &receipt, "succeeded").await;
+        if downloaded {
+            assert!(outputs::step(&f.app).await.unwrap());
+        }
+        // Another transfer was already backing off when the grant was revoked.
+        sqlx::query("INSERT INTO outputs(job,id,storage_key,kind,state,name,mime,size,digest,retry_at)
+            SELECT job,'deferred','partial',kind,'saving',name,mime,size,digest,unixepoch()+300 FROM outputs")
+            .execute(&f.app.db).await.unwrap();
+        restart(&mut f, worker).await;
+        grants.revoked.store(true, Ordering::SeqCst);
+        let worker = tokio::spawn(engine::serve(f.app.clone()));
+        assert!(outputs::step(&f.app).await.unwrap()); // Core denies renewal
+        restart(&mut f, worker).await;
+        let worker = tokio::spawn(engine::serve(f.app.clone()));
+        assert!(outputs::step(&f.app).await.unwrap()); // durable revocation, no renewal
+        wait_release(&f, &grants).await;
+
+        let rows = sqlx::query_as::<_, (String, bool, bool)>(
+            "SELECT state,retry_at IS NULL,storage_key IN (SELECT storage_key FROM output_cleanup)
+             FROM outputs ORDER BY rowid",
+        )
+        .fetch_all(&f.app.db)
+        .await
+        .unwrap();
+        let state = if downloaded { "ready" } else { "failed" };
+        assert_eq!(
+            rows,
+            vec![
+                (state.into(), true, !downloaded),
+                ("failed".into(), true, true)
+            ]
+        );
+        {
+            let log = f.log.lock().await;
+            assert_eq!(log.downloads, usize::from(downloaded));
+            assert_eq!(log.receipts, 0);
+        }
+        f.shutdown(worker).await;
+    }
+}
+
 // Reopen the real SQLite file and discard all per-process credentials and
 // observation state. The Core service and the provider keep running.
 async fn restart(f: &mut Fixture, worker: JoinHandle<()>) {

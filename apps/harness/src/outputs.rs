@@ -298,15 +298,45 @@ async fn deliver(app: &App, token: &str, row: &SqliteRow) -> Result<()> {
     Ok(())
 }
 
+// Revocation is permanent. Finish locally without borrowing a browser token
+// or reporting an ACK we cannot send. Preserve already accepted bytes, even
+// after a crash between the atomic rename and the metadata commit.
+async fn retire_revoked(app: &App, row: &SqliteRow) -> Result<bool> {
+    let storage = row.get::<&str, _>("storage_key");
+    let ready = row.get::<&str, _>("state") == "ready"
+        || committed(
+            &app.output_dir.join(storage),
+            row.get::<i64, _>("size") as usize,
+            row.get("digest"),
+        )
+        .await
+        .unwrap_or(false);
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if !ready {
+        sqlx::query("INSERT OR IGNORE INTO output_cleanup VALUES(?)")
+            .bind(storage)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE outputs SET state=?,retry_at=NULL WHERE storage_key=?")
+        .bind(if ready { "ready" } else { "failed" })
+        .bind(storage)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 pub(super) async fn step(app: &App) -> Result<bool> {
     let users = app.credentials.lock().await.clone();
     // A deliverable stays attached to its opening grant even after the job
     // completes. Keep the receipt retry on that same authority after a restart.
     let rows = sqlx::query(
-            "SELECT o.*,j.binding,c.owner,g.launch_ref FROM outputs o JOIN jobs j ON j.id=o.job
-            JOIN chats c ON j.chat=c.id LEFT JOIN external_launch_grants g ON g.job=o.job AND g.revoked=0
-            WHERE o.retry_at<=unixepoch() AND (g.job IS NOT NULL OR c.owner IN (SELECT value FROM json_each(?)))
-            ORDER BY o.retry_at,o.rowid LIMIT 8",
+            "SELECT o.*,j.binding,c.owner,g.launch_ref,g.revoked FROM outputs o JOIN jobs j ON j.id=o.job
+            JOIN chats c ON j.chat=c.id LEFT JOIN external_launch_grants g ON g.job=o.job
+            WHERE o.retry_at IS NOT NULL AND (o.retry_at<=unixepoch() OR g.revoked=1)
+            AND (g.job IS NOT NULL OR c.owner IN (SELECT value FROM json_each(?)))
+            ORDER BY COALESCE(g.revoked,0) DESC,o.retry_at,o.rowid LIMIT 8",
         )
         .bind(json!(users.keys().collect::<Vec<_>>()).to_string())
         .fetch_all(&app.db)
@@ -315,6 +345,9 @@ pub(super) async fn step(app: &App) -> Result<bool> {
         let owner = row.get::<&str, _>("owner");
         let job = row.get::<&str, _>("job");
         let result = if let Some(reference) = row.get::<Option<&str>, _>("launch_ref") {
+            if row.get::<bool, _>("revoked") {
+                return retire_revoked(app, &row).await;
+            }
             match external::token(app, job, reference, false).await {
                 Ok(token) => {
                     let result = deliver(app, &token, &row).await;
@@ -326,6 +359,7 @@ pub(super) async fn step(app: &App) -> Result<bool> {
                     }
                     result
                 }
+                Err(Problem(StatusCode::FORBIDDEN, _)) => return retire_revoked(app, &row).await,
                 Err(problem) => Err(problem),
             }
         } else {
