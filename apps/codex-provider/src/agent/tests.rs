@@ -68,7 +68,7 @@ mod end_to_end {
                 uuid(input["leaseId"].as_str().unwrap()).unwrap();
                 assert!(input.get("path").is_none());
                 Json(json!({"id":input["workspaceId"],"revision":8,"path":m.tree,
-                    "leaseId":input["leaseId"],"stopRequested":false,"state":"running"}))
+                    "leaseId":input["leaseId"],"stopRequested":body["operation"]=="activity","state":"running"}))
             }
             "release_all" => Json(json!({"id":"private","state":"released"})),
             _ => panic!("unexpected workspace operation"),
@@ -134,6 +134,13 @@ case "$turn" in
     ;;
 esac
 case "$turn" in
+ *'worktree-resume-denied'*)
+    printf '%s\n%s\n' "$HAAS_WORKTREE_TOKEN" "$*" > "${0%/*}/test-endpoint"
+    echo '{"id":4,"result":{"turn":{"id":"active"}}}'
+    read -r interrupt
+    case "$interrupt" in *'turn/interrupt'*) ;; *) exit 41;; esac
+    echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"id":"active","status":"interrupted"}}}'
+    exit 0;;
  *'lost-ack'*) exit 0;;
  *'cancel-during-start'*) : > "${0%/*}/waiting-for-ack"; read -r unexpected; exit 33;;
 esac
@@ -283,6 +290,36 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
             assert_eq!(release["input"]["writerScopeClosed"], true);
             uuid(release["input"]["requestId"].as_str().unwrap()).unwrap();
         }
+        // Core accepts the lease but withdraws it at the first command.
+        // The native CLI must be interrupted without claiming a write.
+        let denied = id();
+        resume["expectedSessionRevision"] = agent.session(&sid).await.unwrap()["revision"].clone();
+        resume["input"]["text"] = json!("worktree-resume-denied");
+        agent.start_run(&sid, &denied, &resume).await.unwrap();
+        wait(&agent, &denied, |s| s["phase"] == "executing").await;
+        let info = std::fs::read_to_string(fs.join("test-endpoint")).unwrap();
+        let (token, args) = info.split_once('\n').unwrap();
+        let port = args
+            .split_once("http://127.0.0.1:")
+            .unwrap()
+            .1
+            .split_once("/mcp")
+            .unwrap()
+            .0
+            .parse::<u16>()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let _ = client.post(format!("http://127.0.0.1:{port}/mcp")).bearer_auth(token)
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"script":"pwd"}}}))
+            .send().await;
+        let rejected = wait(&agent, &denied, |s| s["phase"] == "terminal").await;
+        assert_eq!(rejected["result"]["error"]["code"], "worktree_unavailable");
+        assert_eq!(rejected["effects"]["certainty"], "known");
+        assert_eq!(rejected["writerScopeClosed"], true);
         resume.as_object_mut().unwrap().remove("resources");
         resume.as_object_mut().unwrap().remove("context");
         let third = id();

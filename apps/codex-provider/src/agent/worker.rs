@@ -286,6 +286,7 @@ impl Driver<'_> {
         let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
         let mut stopping = false;
+        let mut worktree_denied = false;
         let mut ended = None;
         loop {
             if stopping && !local.is_empty() {
@@ -297,6 +298,13 @@ impl Driver<'_> {
             {
                 if !self.calls.is_empty() {
                     s["effects"]["certainty"] = json!("unknown");
+                }
+                if worktree_denied {
+                    return Err(Problem(
+                        StatusCode::CONFLICT,
+                        "worktree_unavailable",
+                        "Не удалось подтвердить доступ к рабочей копии в Core. Команда не запускалась.",
+                    ));
                 }
                 return Ok(status);
             }
@@ -320,8 +328,17 @@ impl Driver<'_> {
                 },
                 Some((checked,paths,call))=checking.next(), if !stopping && ended.is_none() && !checking.is_empty()=>{
                     if !matches!(checked,Ok(Ok(()))) {
+                        // Keep consuming native events until the interrupt is
+                        // acknowledged. Closing the channel here would turn
+                        // a rejected command into an unknown delivery.
+                        stopping=true;
+                        worktree_denied=true;
+                        s["liveInput"]=false.into();
+                        s["phase"]=json!("cancelling");
+                        journal::append(self.app,s,"run.updated",&journal::root(),json!({"phase":"cancelling"})).await?;
+                        self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;
                         let _=call.reply.send(Err("Cannot verify current worktree access. No command ran.".into()));
-                        return Err(DENIED);
+                        continue;
                     }
                     if call.reply.is_closed() { continue; }
                     if s["phase"]!="executing" || call.received.elapsed()>Duration::from_secs(10) {
