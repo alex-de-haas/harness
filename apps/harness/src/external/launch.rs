@@ -28,8 +28,10 @@ pub(super) async fn dispatch(app: &App, caller: &Caller, op: &str, input: &Value
         "sessions.start" => {
             let opening = Opening::parse(&caller.user, &caller.actor, input)?;
             caller.revalidate(app).await?;
-            opening.enqueue(&app.db).await?;
-            super::schedule(app, caller, &opening.id).await?;
+            opening
+                .enqueue(&app.db, grants::retain(app, caller, &opening.id))
+                .await?;
+            app.wake.notify_one();
             let reference = json!({"provider":caller.provider, "id":opening.id});
             Ok(json!({"conversation":reference,"run":reference}))
         }
@@ -157,7 +159,11 @@ impl<'a> Opening<'a> {
         })
     }
 
-    async fn enqueue(&self, db: &sqlx::SqlitePool) -> Result<()> {
+    async fn enqueue(
+        &self,
+        db: &sqlx::SqlitePool,
+        retain: impl Future<Output = Result<String>>,
+    ) -> Result<()> {
         // Serialize replay checks, profile authorization and admission in one
         // write transaction. No credential or caller-supplied selection is saved.
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -225,6 +231,18 @@ impl<'a> Opening<'a> {
         sqlx::query("INSERT INTO external_launches(job,owner,fingerprint,profile,revision) VALUES(?,?,?,?,?)")
             .bind(&self.id).bind(self.owner).bind(&self.fingerprint).bind(&self.profile).bind(self.revision)
             .execute(&mut *tx).await?;
+        // Redeem only after all local checks and inserts. Keep the writer lock
+        // across this one bounded call so a concurrent profile revocation
+        // cannot orphan the grant. Core's retain is idempotent on a crash or
+        // lost reply before commit. Never wait for the full bridge timeout.
+        let reference = tokio::time::timeout(Duration::from_secs(3), retain)
+            .await
+            .map_err(|_| unavailable())??;
+        sqlx::query("INSERT INTO external_launch_grants(job,launch_ref) VALUES(?,?)")
+            .bind(&self.id)
+            .bind(reference)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }

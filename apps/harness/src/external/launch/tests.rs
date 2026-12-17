@@ -71,15 +71,33 @@ async fn start_checks_owner_consent_and_revision_and_rechecks_when_launch_is_def
     save(&db, &profile).await;
     let private = request(&profile);
     let hidden = Opening::parse("owner", &identity, &private).unwrap();
-    assert!(hidden.enqueue(&db).await.is_err());
+    assert!(
+        hidden
+            .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
+            .await
+            .is_err()
+    );
     profile["mcpLaunch"] = json!(true);
     save(&db, &profile).await;
-    assert!(hidden.enqueue(&db).await.is_err());
+    assert!(
+        hidden
+            .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
+            .await
+            .is_err()
+    );
     let body = request(&profile);
     let other = Opening::parse("someone", &identity, &body).unwrap();
-    assert!(other.enqueue(&db).await.is_err());
+    assert!(
+        other
+            .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
+            .await
+            .is_err()
+    );
     let opening = Opening::parse("owner", &identity, &body).unwrap();
-    opening.enqueue(&db).await.unwrap();
+    opening
+        .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
+        .await
+        .unwrap();
     delegation::check_assignment(&db, &job).await.unwrap();
     profile["mcpLaunch"] = json!(false);
     save(&db, &profile).await;
@@ -98,17 +116,25 @@ async fn simultaneous_retries_admit_once_and_a_replay_cannot_recreate_a_deleted_
     save(&db, &profile).await;
     let body = request(&profile);
     let opening = Opening::parse("owner", &identity, &body).unwrap();
-    let (a, b) = tokio::join!(opening.enqueue(&db), opening.enqueue(&db));
+    let (a, b) = tokio::join!(
+        opening.enqueue(&db, std::future::ready(Ok("a".repeat(64)))),
+        opening.enqueue(&db, std::future::ready(Ok("a".repeat(64))))
+    );
     assert!(a.is_ok() && b.is_ok());
     db.close().await;
     let db = crate::database(&file).await.unwrap();
-    assert!(opening.enqueue(&db).await.is_ok());
+    assert!(
+        opening
+            .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
+            .await
+            .is_ok()
+    );
     let mut changed = body.clone();
     changed["prompt"] = json!("Changed prompt");
     assert!(
         Opening::parse("owner", &identity, &changed)
             .unwrap()
-            .enqueue(&db)
+            .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
             .await
             .is_err()
     );
@@ -117,7 +143,7 @@ async fn simultaneous_retries_admit_once_and_a_replay_cannot_recreate_a_deleted_
     assert!(
         Opening::parse("owner", &other, &body)
             .unwrap()
-            .enqueue(&db)
+            .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
             .await
             .is_err()
     );
@@ -141,7 +167,12 @@ async fn simultaneous_retries_admit_once_and_a_replay_cannot_recreate_a_deleted_
         .execute(&db)
         .await
         .unwrap();
-    assert!(opening.enqueue(&db).await.is_err());
+    assert!(
+        opening
+            .enqueue(&db, std::future::ready(Ok("a".repeat(64))))
+            .await
+            .is_err()
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chats")
             .fetch_one(&db)

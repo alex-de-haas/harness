@@ -4,3 +4,10 @@ CREATE TABLE IF NOT EXISTS external_launches (
     job TEXT PRIMARY KEY, owner TEXT NOT NULL, fingerprint TEXT NOT NULL,
     profile TEXT NOT NULL, revision INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch())
 );
+
+-- Durable service references only. Outlive chat deletion so that a crash or
+-- failed release cannot lose the responsibility to retire the grant in Core.
+CREATE TABLE IF NOT EXISTS external_launch_grants (
+    job TEXT PRIMARY KEY REFERENCES external_launches(job), launch_ref TEXT NOT NULL UNIQUE,
+    retry_at INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0
+);

@@ -300,32 +300,54 @@ async fn deliver(app: &App, token: &str, row: &SqliteRow) -> Result<()> {
 
 pub(super) async fn step(app: &App) -> Result<bool> {
     let users = app.credentials.lock().await.clone();
-    for (owner, token) in users {
-        let Some(row) = sqlx::query(
-            "SELECT o.*,j.binding FROM outputs o JOIN jobs j ON j.id=o.job
-            JOIN chats c ON j.chat=c.id WHERE o.retry_at<=unixepoch() AND c.owner=?
-            ORDER BY o.retry_at,o.rowid LIMIT 1",
+    // A deliverable stays attached to its opening grant even after the job
+    // completes. Keep the receipt retry on that same authority after a restart.
+    let rows = sqlx::query(
+            "SELECT o.*,j.binding,c.owner,g.launch_ref FROM outputs o JOIN jobs j ON j.id=o.job
+            JOIN chats c ON j.chat=c.id LEFT JOIN external_launch_grants g ON g.job=o.job AND g.revoked=0
+            WHERE o.retry_at<=unixepoch() AND (g.job IS NOT NULL OR c.owner IN (SELECT value FROM json_each(?)))
+            ORDER BY o.retry_at,o.rowid LIMIT 8",
         )
-        .bind(&owner)
-        .fetch_optional(&app.db)
-        .await?
-        else {
-            continue;
-        };
-        // A provider rejecting one output must not invalidate the user's
-        // credentials for unrelated jobs. Only Core can do that.
-        match auth::verify(app, &token).await {
-            Ok((actor, _)) if actor.user == owner => {}
-            Err(Problem(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _)) => {
-                let mut tokens = app.credentials.lock().await;
-                if tokens.get(&owner) == Some(&token) {
-                    tokens.remove(&owner);
+        .bind(json!(users.keys().collect::<Vec<_>>()).to_string())
+        .fetch_all(&app.db)
+        .await?;
+    for row in rows {
+        let owner = row.get::<&str, _>("owner");
+        let job = row.get::<&str, _>("job");
+        let result = if let Some(reference) = row.get::<Option<&str>, _>("launch_ref") {
+            match external::token(app, job, reference, false).await {
+                Ok(token) => {
+                    let result = deliver(app, &token, &row).await;
+                    if matches!(
+                        result,
+                        Err(Problem(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _))
+                    ) {
+                        external::invalidate(app, job).await;
+                    }
+                    result
                 }
-                continue;
+                Err(problem) => Err(problem),
             }
-            _ => continue,
-        }
-        if let Err(problem) = deliver(app, &token, &row).await {
+        } else {
+            let Some(token) = users.get(owner) else {
+                continue;
+            };
+            // A provider rejecting one output must not invalidate the user's
+            // credentials for unrelated jobs. Only Core can do that.
+            match auth::verify(app, token).await {
+                Ok((actor, _)) if actor.user == owner => {}
+                Err(Problem(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _)) => {
+                    let mut tokens = app.credentials.lock().await;
+                    if tokens.get(owner) == Some(token) {
+                        tokens.remove(owner);
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+            deliver(app, token, &row).await
+        };
+        if let Err(problem) = result {
             let storage = row.get::<&str, _>("storage_key");
             let tries = row.get::<i64, _>("attempts") + 1;
             // A transport outage can last most of the provider's 24h window.

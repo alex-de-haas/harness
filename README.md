@@ -63,7 +63,8 @@ Harness 0.12.0 publishes the `agent-sessions` and `conversation-history` interfa
 
 - List sessions, inspect a run or request cancellation. An accepted stop remains pending until the provider confirms it.
 - To start a new chat, enable MCP launch on a profile with an available connection. Use a fresh request ID for each new prompt and reuse the ID when retrying that prompt. Clients cannot select arbitrary connections or grant the run additional MCP tools or delegation.
-- Core grants a short-lived credential for the opening turn of one conversation. Harness keeps it in memory only. If it expires (currently after 120 seconds) or Harness restarts before admission, an unsent request fails safely. Observing a longer run or delivering a stop to an admitted run requires a valid owner session in Harness.
+- Upgrade Core to 0.198.0 or later before using external starts in Harness 0.13.0. Core retains the approved launch, and Harness stores only the installation-bound reference. Waiting for capacity, resuming after restart, observing the run, delivering a stop and saving outputs work without a browser login. Harness requests temporary execution credentials after a slot opens and refreshes them as needed.
+- Core rechecks the original caller's access. An OAuth access-token rotation preserves the approved launch. Revocation or a changed profile can prevent an unsent opening. An uncertain submission keeps its run ID for recovery. After completion and pending output transfers, Harness releases the reference. Pre-upgrade requests cannot acquire a new grant retroactively.
 - Read or search messages and fetch attachments by range. History includes tool names and outcomes, with arguments and results redacted, and run token counts when reported. Older records can use migration timestamps where original times were unavailable. Restart pagination if Core reports a stale cursor.
 
 ### Collaboration

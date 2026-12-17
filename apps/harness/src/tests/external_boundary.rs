@@ -139,7 +139,7 @@ async fn attachment_ranges_are_bound_to_entry_owner_installation_and_current_rev
 }
 
 #[tokio::test]
-async fn a_browser_login_cannot_take_over_an_unsent_external_start_after_restart() {
+async fn a_browser_login_cannot_reauthorize_a_legacy_launch_without_a_core_reference() {
     let f = Fixture::new().await;
     let path = f.new_chat("external").await;
     let chat = path.split('/').next_back().unwrap();
@@ -154,6 +154,8 @@ async fn a_browser_login_cannot_take_over_an_unsent_external_start_after_restart
         .execute(&f.app.db)
         .await
         .unwrap();
+    // Simulate an opening from before retained Core grants. The database
+    // contains a receipt but no recoverable authority for this launch.
     sqlx::query("INSERT INTO external_launches(job,owner,fingerprint,profile,revision,created) VALUES(?,'alice','fp','profile',1,unixepoch()-130)")
         .bind(chat).execute(&f.app.db).await.unwrap();
     let worker = tokio::spawn(engine::serve(f.app.clone()));
