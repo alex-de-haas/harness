@@ -90,6 +90,48 @@ test('removed references are not sent, inline @ is available without the menu', 
   expect(submitted[0]).not.toHaveProperty('appIds')
 })
 
+test('Markdown preserves a picked app but typing the same text never attaches it', async ({ page }) => {
+  const { submitted } = await fixture(page)
+  const field = editor(page)
+  const text = '**@demo.app** Проверь календарь'
+  await field.fill('@dem')
+  await page.getByRole('option', { name: /demo\.app/ }).click()
+  await expect(field).toHaveValue('@demo.app ')
+  await field.fill(text)
+  await field.press('Enter')
+  await expect(field).toHaveValue('')
+  expect(submitted[0]).toMatchObject({ text, appIds: ['demo.app'] })
+  await field.fill('@dem')
+  await page.getByRole('option', { name: /demo\.app/ }).click()
+  await field.clear()
+  await field.fill(text)
+  await field.press('Enter')
+  await expect.poll(() => submitted.length).toBe(2)
+  expect(submitted[1].text).toBe(text)
+  expect(submitted[1]).not.toHaveProperty('appIds')
+})
+
+test('sent prompts separate leading context from inline mentions and code on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 })
+  const { data } = await fixture(page)
+  data.appearance = { origin: page.url(), apps: { 'demo.app': { name: 'Демо' }, 'other.app': { name: 'Другое' } } }
+  data['chats/c1'].authors = { job: { connectionId: 'conn' } }
+  data['chats/c1'].messages = [{
+    id: 'job', role: 'user', appIds: ['demo.app'], text: '@demo.app Проверь **календарь** в other.app и `demo.app`',
+  }]
+  await page.reload()
+  const card = page.locator('.user-message')
+  const attached = card.locator('.app-mention[data-attached="true"]')
+  await expect(attached).toHaveText('Демо')
+  await expect(attached).toHaveAttribute('title', /demo\.app/)
+  await expect(card.locator('p .app-mention[data-attached="false"]')).toHaveText('Другое')
+  await expect(card.locator('strong')).toHaveText('календарь')
+  await expect(card.locator('code')).toHaveText('demo.app')
+  const box = await attached.boundingBox()
+  expect(box.y + box.height).toBeLessThanOrEqual((await card.locator('p').boundingBox()).y)
+  expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+})
+
 test('settings save presets and speech connection independently', async ({ page }) => {
   const { data } = await fixture(page)
   await button(page, 'Настройки').click()

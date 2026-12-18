@@ -3,7 +3,7 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 import { Dialog } from 'radix-ui'
-import { Bot, LoaderCircle, RotateCw, X } from 'lucide-react'
+import { Blocks, Bot, LoaderCircle, RotateCw, X } from 'lucide-react'
 
 export const cn = (...args: ClassValue[]) => twMerge(clsx(args))
 
@@ -71,12 +71,18 @@ export function iconSource(directory?: Appearance, id?: string) {
 }
 
 export function ProviderIcon({ appId, className }: { appId?: string; className?: string }) {
+  return <AppIcon appId={appId} className={className} fallback={Bot} />
+}
+
+export function AppIcon({ appId, className, fallback: Icon = Blocks }: {
+  appId?: string; className?: string; fallback?: typeof Blocks
+}) {
   const src = iconSource(useContext(Directory), appId)
   const [failed, fail] = useState('')
   return <span className={cn('grid size-[26px] shrink-0 place-items-center overflow-hidden rounded-[7px] ring-1 ring-line',
     src && failed !== src ? 'bg-white' : 'bg-paper text-muted', className)}>
     {src && failed !== src ? <img alt="" src={src} referrerPolicy="no-referrer" loading="lazy"
-      className="size-full object-contain" onError={() => fail(src)} /> : <Bot className="size-[64%]" />}
+      className="size-full object-contain" onError={() => fail(src)} /> : <Icon className="size-[64%]" />}
   </span>
 }
 

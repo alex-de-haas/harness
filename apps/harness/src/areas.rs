@@ -12,6 +12,10 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 pub mod discovery;
 mod operations;
 
+// Use the platform resource ID only as a key for the component picker.
+// Core source is never represented by an installed application binding.
+const CORE_COMPONENT: &str = "hosty:core";
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/workspaces", post(create))
@@ -57,7 +61,12 @@ fn workspace(row: &SqliteRow) -> Result<Value> {
         .get::<Option<&str>, _>("preparing")
         .or_else(|| row.get("incomplete"))
     {
-        value["pendingAppId"] = read_json(raw)?["appId"].clone()
+        let pending = read_json(raw)?;
+        value["pendingAppId"] = if pending["target"]["kind"] == "core" {
+            json!(CORE_COMPONENT)
+        } else {
+            pending["appId"].clone()
+        }
     }
     Ok(value)
 }
@@ -224,15 +233,43 @@ async fn change(
     ok()
 }
 
-async fn apps(State(app): State<App>) -> Reply {
-    let catalog = app.core.app_directory().await?;
+async fn apps(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
+    let (catalog, target) = tokio::join!(
+        app.core.app_directory(),
+        app.bridge
+            .call(&a.token, Method::GET, "/workspace-core-target", None)
+    );
+    let catalog = catalog?;
     let apps: Vec<_> = catalog["apps"]
         .as_array()
         .ok_or_else(bad)?
         .iter()
         .map(|app| json!({"id":app["id"],"name":app["displayName"]}))
         .collect();
-    Ok(Json(json!({"apps":apps})))
+    let mut result = json!({"apps":apps});
+    // Older hosts have no discovery endpoint. A source outage or missing
+    // permission must not prevent the user from attaching applications.
+    result["core"] = match target {
+        Err(Problem(StatusCode::NOT_FOUND, _)) => return Ok(Json(result)),
+        Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(e),
+        Ok(v) if v["available"] == true && v["sourceRevision"].is_string() => {
+            let mut item = json!({"available":true,"sourceRevision":v["sourceRevision"]});
+            if let Some(reference) = v["sourceRef"].as_str() {
+                item["sourceRef"] = json!(reference);
+            }
+            item
+        }
+        other => {
+            let reason = match other {
+                Ok(v) if v["reason"] == "not_configured" => "Задайте репозиторий ядра в Core.",
+                Ok(v) if v["reason"] == "access_denied" => "Нет доступа к исходникам ядра.",
+                Err(Problem(StatusCode::FORBIDDEN, _)) => "Нет доступа к исходникам ядра.",
+                _ => "Исходники ядра временно недоступны.",
+            };
+            json!({"available":false,"reason":reason})
+        }
+    };
+    Ok(Json(result))
 }
 
 async fn trees(app: &App, a: &Actor, area: &str, core: &str) -> Result<Vec<Value>> {
@@ -339,11 +376,10 @@ async fn detail(
         let previews = format!("/workspace-inspection/{core}/previews");
         let list = format!("/workspace-inspection/{core}/activation/list");
         let empty = json!({});
-        let (view, previews, activations, source) = tokio::join!(
+        let (view, previews, activations) = tokio::join!(
             pulls::inventory(&app, &a),
             app.bridge.call(&a.token, Method::GET, &previews, None),
-            app.bridge.call(&a.token, Method::POST, &list, Some(&empty)),
-            trees(&app, &a, &area, core)
+            app.bridge.call(&a.token, Method::POST, &list, Some(&empty))
         );
         let view = view?;
         let mut detail = view["workspaces"]
@@ -351,17 +387,21 @@ async fn detail(
             .and_then(|ws| ws.iter().find(|ws| ws["id"] == core))
             .cloned()
             .ok_or_else(|| conflict("Core не нашёл привязанную рабочую область"))?;
-        let source = source?;
-        pulls::expand(&app, &a, &mut detail).await;
-        if let Some(trees) = detail["worktrees"].as_array_mut() {
-            for tree in trees {
+        // A modern inventory exposes the explicit binding. Only older hosts
+        // need the additional, much larger session projection.
+        if let Some(rows) = detail["worktrees"].as_array_mut()
+            && rows.iter().any(|tree| !tree["core"].is_boolean())
+        {
+            let source = trees(&app, &a, &area, core).await?;
+            for tree in rows {
                 tree["core"] = json!(
                     source
                         .iter()
-                        .any(|t| t["id"] == tree["id"] && !t["core"].is_null())
+                        .any(|t| t["id"] == tree["id"] && t["core"].is_object())
                 );
             }
         }
+        pulls::expand(&app, &a, &mut detail).await;
         out["detail"] = detail;
         if let Ok(previews) = previews {
             out["environments"] = previews["environments"].clone();
@@ -399,7 +439,10 @@ pub async fn prepare(app: &App, a: &Actor, chat: &str, command: &mut Value) -> R
     for tree in active {
         resources
             .push(json!({"kind":"worktree","id":api::field(&tree,"id",64)?,"revision":revision}));
-        paths.push(json!({"path":api::field(&tree,"path",4096)?,"branch":tree["branch"]}));
+        paths.push(
+            json!({"path":api::field(&tree,"path",4096)?,"branch":tree["branch"],
+            "core":tree["core"].is_object()}),
+        );
     }
     command["resources"] = json!(resources);
     if command["context"].is_null() {

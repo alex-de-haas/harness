@@ -38,6 +38,7 @@ export type Message = {
   streaming?: boolean
   preview?: boolean
   text: string
+  appIds?: string[]
   files?: { id: string; name: string; sizeBytes: number; mediaType: string }[]
   output?: RunOutput
   failed?: boolean

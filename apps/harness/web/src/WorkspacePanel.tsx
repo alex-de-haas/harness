@@ -7,7 +7,8 @@ import {
 import { api, requestId } from './api'
 import { ResizablePane } from './Sidebar'
 import { useAction, useData } from './data'
-import { Input, RadioGroup, RadioGroupItem } from './controls'
+import { Input } from './controls'
+import { AddRepository, attachSource, coreComponentId } from './WorkspaceSources'
 import { Button, IconButton, Loading, Modal, Retry, cn } from './ui'
 import { AreaMenu, type AreaControls } from './WorkspaceActions'
 import { PullIcon, PullState, PullTitle } from './PullRequests'
@@ -88,39 +89,6 @@ function Repository({ tree }: { tree: Tree }) {
 }
 
 type MutationProps = { path: string; refresh: () => void }
-
-function AddRepository({ path, refresh, close, trees }: MutationProps & { close: () => void; trees: Tree[] }) {
-  const { data, error, refresh: retry } = useData<{ apps: { id: string; name: string }[] }>('workspace-apps')
-  const [search, setSearch] = useState('')
-  const [choice, select] = useState<{ id: string; requestId: string }>()
-  const { busy, run } = useAction()
-  const linked = new Set(trees.flatMap(tree => tree.apps.map(app => app.appId)))
-  const options = data?.apps.filter(app => !linked.has(app.id)
-    && (app.id + ' ' + app.name).toLowerCase().includes(search.trim().toLowerCase()))
-  return <Modal title="Добавить репозиторий" close={() => { if (!busy) close() }}>
-    {error ? <Retry error={error} refresh={retry} /> : !options ? <Loading /> : <div className="space-y-4">
-      <Input type="search" aria-label="Поиск приложения" placeholder="Название или идентификатор приложения"
-        value={search} onChange={event => setSearch(event.target.value)} />
-      <RadioGroup aria-label="Приложение" className="max-h-[42dvh] gap-0 overflow-y-auto"
-        value={choice?.id ?? ''} disabled={busy} onValueChange={id => select({ id, requestId: requestId() })}>
-        {options.map(app => <label key={app.id} className="flex cursor-pointer items-center gap-2 rounded-lg p-2 hover:bg-soft">
-          <RadioGroupItem value={app.id} />
-          <span className="min-w-0 wrap-anywhere">{app.name}<small className="block text-muted">{app.id}</small></span>
-        </label>)}
-      </RadioGroup>
-      {!options.length && <p className="text-muted">Нет подходящих приложений</p>}
-      <div className="flex justify-end gap-2">
-        <Button variant="outline" onClick={close} disabled={busy}>Отмена</Button>
-        <Button disabled={busy || !choice || !options.some(app => app.id === choice?.id)} onClick={() => run(async () => {
-          if (!choice) return
-          try { await api(path + '/repositories', 'POST', { appId: choice.id, requestId: choice.requestId }) }
-          finally { refresh() }
-          close()
-        })}>{busy ? 'Добавляем…' : 'Добавить'}</Button>
-      </div>
-    </div>}
-  </Modal>
-}
 
 const labels: Record<string, string> = {
   running: 'Запущено', stopped: 'Остановлено', starting: 'Запуск', stopping: 'Остановка',
@@ -264,9 +232,9 @@ function Inspector({ area, controls, close, overlay, changed, openChat }: PanelP
               onClick={() => manage('repo')}><Plus /></IconButton>
           </div>
           {pending && <div className="space-y-2 py-2">
-            <p className="text-sm wrap-anywhere text-caution">Подключение {pending} не завершено.</p>
+            <p className="text-sm wrap-anywhere text-caution">Подключение {pending === coreComponentId ? 'Hosty Core' : pending} не завершено.</p>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => run(async () => {
-              try { await api(path + '/repositories', 'POST', { appId: pending, requestId: requestId() }) }
+              try { await attachSource(path, { id: pending, requestId: requestId() }) }
               finally { props.refresh() }
             })}>Повторить подключение</Button>
           </div>}

@@ -99,8 +99,19 @@ fn selection(data: &Value) -> Result<Value> {
 async fn connections(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
     providers::catalog(&app, a).await
 }
+
+// Exact historical text used to recognize implicit defaults in old MCP turns.
+// Never send this in place of the user's current instructions.
+pub(crate) const DEFAULT_INSTRUCTIONS_PRE_017: &str = "Перед изменением кода создай через Core собственную рабочую область для этой задачи (prepare_workspace). \
+    Если к чату уже привязана рабочая область этой задачи, используй её. \
+    Меняй файлы только в рабочих копиях этой области с действующей арендой. \
+    Если получить рабочую копию или аренду не удалось, остановись и сообщи об этом пользователю.";
+
 pub(crate) const DEFAULT_INSTRUCTIONS: &str = "Перед изменением кода создай через Core собственную рабочую область для этой задачи (prepare_workspace). \
     Если к чату уже привязана рабочая область этой задачи, используй её. \
+    Для исходников Hosty Core укажи в prepare_workspace поле target со значением {\"kind\":\"core\"}. \
+    Если выбор ядра недоступен, сообщи об этом вместо подключения постороннего приложения. \
+    Подключение исходников не даёт разрешения переключать или перезапускать ядро. \
     Меняй файлы только в рабочих копиях этой области с действующей арендой. \
     Если получить рабочую копию или аренду не удалось, остановись и сообщи об этом пользователю.";
 
@@ -339,8 +350,9 @@ async fn history(
     let mut files = outputs::history(&mut tx, &id).await?;
     let rows = sqlx::query(
         "SELECT id,selection,text,state,reason,snapshot,binding IS NOT NULL AS bound,
-        json_extract(binding,'$.provider.appId') AS provider,l.source,l.anchor
-        FROM jobs j LEFT JOIN live_inputs l ON l.job=j.id WHERE chat=? ORDER BY seq",
+        json_extract(binding,'$.provider.appId') AS provider,l.source,l.anchor,a.apps
+        FROM jobs j LEFT JOIN live_inputs l ON l.job=j.id
+        LEFT JOIN input_apps a ON a.job=j.id WHERE chat=? ORDER BY seq",
     )
     .bind(&id)
     .fetch_all(&mut *tx)
@@ -382,7 +394,11 @@ async fn history(
                 "appId":j.get::<Option<&str>,_>("provider")
             }),
         );
-        messages.push(json!({"id":job,"role":"user","text":text,"failed":state=="failed"}));
+        let mut prompt = json!({"id":job,"role":"user","text":text,"failed":state=="failed"});
+        if let Some(apps) = j.get::<Option<&str>, _>("apps") {
+            prompt["appIds"] = read_json(apps)?;
+        }
+        messages.push(prompt);
         if let Some(items) = files.remove(job) {
             messages.extend(items);
         }
