@@ -99,6 +99,14 @@ fn selection(data: &Value) -> Result<Value> {
 async fn connections(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
     providers::catalog(&app, a).await
 }
+
+// Exact historical text used to recognize implicit defaults in old MCP turns.
+// Never send this in place of the user's current instructions.
+pub(crate) const DEFAULT_INSTRUCTIONS_PRE_017: &str = "Перед изменением кода создай через Core собственную рабочую область для этой задачи (prepare_workspace). \
+    Если к чату уже привязана рабочая область этой задачи, используй её. \
+    Меняй файлы только в рабочих копиях этой области с действующей арендой. \
+    Если получить рабочую копию или аренду не удалось, остановись и сообщи об этом пользователю.";
+
 pub(crate) const DEFAULT_INSTRUCTIONS: &str = "Перед изменением кода создай через Core собственную рабочую область для этой задачи (prepare_workspace). \
     Если к чату уже привязана рабочая область этой задачи, используй её. \
     Для исходников Hosty Core укажи в prepare_workspace поле target со значением {\"kind\":\"core\"}. \
