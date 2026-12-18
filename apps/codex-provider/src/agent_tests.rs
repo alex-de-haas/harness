@@ -53,10 +53,13 @@ mod end_to_end {
             json!({"provider":request["provider"],"operation":request["operation"],"userId":"1","principalId":"admin","callerAppId":"haas.harness","callerInstallation":"test","sessionId":request["sessionId"],"runId":request["runId"],"admissionRef":"private"}),
         )
     }
-    async fn workspace(State(m): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+    async fn workspace(State(m): State<Mock>, Json(body): Json<Value>) -> Response {
         assert_eq!(body["admissionRef"], "private");
         m.workspace_calls.lock().await.push(body.clone());
         let input = &body["input"];
+        if input["workspaceId"] == "c".repeat(64) {
+            return (StatusCode::SERVICE_UNAVAILABLE, "private").into_response();
+        }
         match body["operation"].as_str().unwrap() {
             "resolve" => {
                 assert_eq!(input["expectedRevision"], 7);
@@ -72,7 +75,7 @@ mod end_to_end {
             }
             "release_all" => Json(json!({"id":"private","state":"released"})),
             _ => panic!("unexpected workspace operation"),
-        }
+        }.into_response()
     }
     async fn wait(agent: &hosty_app::Agent, run: &str, done: impl Fn(&Value) -> bool) -> Value {
         for _ in 0..200 {
@@ -321,6 +324,44 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
             assert_eq!(release["input"]["writerScopeClosed"], true);
             uuid(release["input"]["requestId"].as_str().unwrap()).unwrap();
         }
+        // A temporary Core failure consumes the local retry budget, with
+        // no native input and no new provider run from replay of the PUT.
+        let failed = id();
+        resume["expectedSessionRevision"] = agent.session(&sid).await.unwrap()["revision"].clone();
+        resume["resources"][0]["id"] = json!("c".repeat(64));
+        resume["input"]["text"] = json!("must-never-reach-codex");
+        agent.start_run(&sid, &failed, &resume).await.unwrap();
+        let aborted = wait(&agent, &failed, |s| s["phase"] == "terminal").await;
+        assert_eq!(aborted["state"], "failed");
+        assert_eq!(aborted["writerScopeClosed"], true);
+        assert_eq!(aborted["stopConfirmed"], true);
+        let reason = &aborted["result"]["error"];
+        assert_eq!(reason["stage"], "workspace.resolve");
+        assert_eq!(reason["retryable"], true);
+        assert_eq!(reason["delivery"], "not_sent");
+        assert_eq!(reason["attempts"], 3);
+        assert_eq!(reason["httpStatus"], 503);
+        assert!(!reason.to_string().contains("private"));
+        assert_eq!(
+            agent.start_run(&sid, &failed, &resume).await.unwrap(),
+            aborted
+        );
+        let calls = workspace_calls.lock().await.clone();
+        let failed_calls: Vec<_> = calls
+            .iter()
+            .filter(|v| v["input"]["workspaceId"] == "c".repeat(64))
+            .collect();
+        assert_eq!(failed_calls.len(), 3);
+        assert!(failed_calls.iter().all(|body| **body == *failed_calls[0]));
+        assert_eq!(calls.last().unwrap()["operation"], "release_all");
+        assert_eq!(frame("turn-start"), turn);
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT process_id IS NULL FROM runs WHERE id=?")
+                .bind(&failed)
+                .fetch_one(&app.db)
+                .await
+                .unwrap()
+        );
         resume.as_object_mut().unwrap().remove("resources");
         resume.as_object_mut().unwrap().remove("context");
         let third = id();

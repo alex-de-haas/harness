@@ -83,7 +83,7 @@ pub(super) async fn download(
     Param((chat, job, file)): Param<(String, String, String)>,
 ) -> Result<Response> {
     let data: Vec<u8> = sqlx::query_scalar(
-        "SELECT f.data FROM input_files f
+        "SELECT f.data FROM message_files f
         JOIN jobs j ON j.id=f.job JOIN chats c ON c.id=j.chat
         WHERE c.owner=? AND f.owner=c.owner AND c.id=? AND j.id=? AND f.id=? AND j.state!='queued'",
     )
@@ -113,12 +113,13 @@ pub(super) async fn upload(
 ) -> Result<()> {
     // At most one file resident at a time. Never hold a SQLite connection
     // while Core authorizes the operation or the provider receives bytes.
-    let ids: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM input_files WHERE job=? AND owner=? ORDER BY rowid")
-            .bind(job)
-            .bind(&actor.user)
-            .fetch_all(&app.db)
-            .await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM message_files WHERE job=? AND owner=? ORDER BY position",
+    )
+    .bind(job)
+    .bind(&actor.user)
+    .fetch_all(&app.db)
+    .await?;
     if ids.is_empty() {
         return Ok(());
     }
@@ -127,7 +128,7 @@ pub(super) async fn upload(
     let mut attachments = Vec::new();
     for file in ids {
         let row = sqlx::query(
-            "SELECT name,mime,digest,data FROM input_files WHERE job=? AND owner=? AND id=?",
+            "SELECT name,mime,digest,data FROM message_files WHERE job=? AND owner=? AND id=?",
         )
         .bind(job)
         .bind(&actor.user)

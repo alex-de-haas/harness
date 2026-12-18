@@ -3,6 +3,7 @@
 use super::*;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const VERSION: &str = "2025-06-18";
@@ -18,6 +19,7 @@ const UNKNOWN: Problem = Problem(
 );
 
 pub struct Mcp {
+    stopped: AtomicBool,
     routes: Vec<Route>,
     tools: BTreeMap<String, Tool>,
 }
@@ -27,6 +29,7 @@ struct Tool {
     name: String,
     definition: Value,
     ask: bool,
+    core_read_only: bool,
     digest: String,
 }
 
@@ -35,7 +38,15 @@ struct Route {
     initial: Value,
     // Core validates the catalog and policy on every RPC. Only its immutable
     // catalog can share a session. An app endpoint can change independently.
-    cached: Mutex<Option<Session>>,
+    cached: Mutex<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    session: Option<Session>,
+    // Once a grant drops or changes a reviewed rule, keep it unavailable for
+    // this run, even if a later refresh for another tool restores that rule.
+    revoked: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -200,6 +211,9 @@ impl Mcp {
                     index: routes.len(),
                     name: name.into(),
                     ask: rule["mode"] == "ask",
+                    core_read_only: core
+                        && definition["annotations"]["readOnlyHint"] == true
+                        && definition["annotations"]["destructiveHint"] != true,
                     digest: hash.into(),
                     definition: json!({"type":"function","name":alias,"description":description,
                         "inputSchema":definition["inputSchema"]}),
@@ -210,7 +224,11 @@ impl Mcp {
             }
             routes.push(route);
         }
-        Ok(Self { routes, tools })
+        Ok(Self {
+            routes,
+            tools,
+            stopped: AtomicBool::new(false),
+        })
     }
 
     pub(super) fn acquisition(&self, alias: &str) -> Option<&str> {
@@ -231,13 +249,49 @@ impl Mcp {
         self.tools.values().map(|t| t.definition.clone()).collect()
     }
 
+    // A grant refresh or approval may outlive the run. Stop new dispatches
+    // while still allowing an in-flight write to report its actual outcome.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    fn check_running(&self) -> Result<()> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(CONFLICT);
+        }
+        Ok(())
+    }
+
     pub async fn call(&self, app: &App, name: &str, args: &Value) -> Result<Value> {
+        self.check_running()?;
         let tool = self.tools.get(name).ok_or(DENIED)?;
         if !args.is_object() {
             return Err(INVALID);
         }
         let route = &self.routes[tool.index];
-        let session = route.current(app, tool).await?;
+        let session = route.current(app, tool, None).await?;
+        let result = self.invoke(app, &session, tool, args).await;
+        if !matches!(&result, Err(p) if p.1 == "mcp_access_denied") {
+            return result;
+        }
+        // Only Core can attest rejection before dispatch. Retry once using
+        // the same admission and arguments, never a previously issued ticket.
+        self.check_running()?;
+        let fresh = route
+            .current(app, tool, Some(&session.grant["token"]))
+            .await?;
+        self.invoke(app, &fresh, tool, args).await
+    }
+
+    async fn invoke(
+        &self,
+        app: &App,
+        session: &Session,
+        tool: &Tool,
+        args: &Value,
+    ) -> Result<Value> {
+        self.check_running()?;
+        let route = &self.routes[tool.index];
         let original = string(&session.grant["token"])?;
         let args = json!({"name":tool.name,"arguments":args});
         let mut token = original.to_owned();
@@ -249,7 +303,21 @@ impl Mcp {
                         "token":original,"name":tool.name,"arguments":args["arguments"]
                     }),
                 )
-                .await?;
+                .await;
+            if route.core() && matches!(&approval, Err(p) if p.0 == StatusCode::FORBIDDEN) {
+                // Refusal and expiry can look identical here. Do not prompt
+                // again. The next invocation must check the current grant.
+                let mut cache = route.cached.lock().await;
+                if cache
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.grant["token"] == original)
+                {
+                    cache.session = None;
+                }
+            }
+            let approval = approval?;
+            self.check_running()?;
             token = string(&approval["token"])?.to_owned();
             if token == original {
                 return Err(DENIED);
@@ -276,14 +344,19 @@ impl Mcp {
                 return Ok(result.clone());
             }
         }
-        let (result, _) = session
-            .rpc(app, "tools/call", args, &token)
-            .await
-            .map_err(|_| UNKNOWN)?;
-        if !result.is_object() {
-            return Err(UNKNOWN);
+        match session.rpc(app, "tools/call", args, &token).await {
+            Ok((result, _)) if result.is_object() => Ok(result),
+            Err(p) if route.core() && p.0 == StatusCode::FORBIDDEN => Err(p),
+            Err(p) if p.1 == "mcp_request_rejected" => Err(p),
+            // App-provided annotations are not evidence of no effects. A
+            // failed Core read can be reported to the model without replay.
+            _ if tool.core_read_only => Err(Problem(
+                StatusCode::BAD_GATEWAY,
+                "mcp_read_failed",
+                "Не удалось получить данные из Core. Повторите запрос на чтение позже.",
+            )),
+            _ => Err(UNKNOWN),
         }
-        Ok(result)
     }
 }
 
@@ -340,39 +413,68 @@ impl Route {
             Self {
                 request,
                 initial: grant,
-                cached: Mutex::new(cache),
+                cached: Mutex::new(Cache {
+                    session: cache,
+                    ..Cache::default()
+                }),
             },
             definitions,
         ))
     }
 
-    async fn current(&self, app: &App, tool: &Tool) -> Result<Session> {
+    async fn current(&self, app: &App, tool: &Tool, rejected: Option<&Value>) -> Result<Session> {
         let mut cache = if self.core() {
             Some(self.cached.lock().await)
         } else {
             None
         };
-        if let Some(session) = cache.as_deref().and_then(Option::as_ref)
-            && timestamp(&session.grant)? > now_seconds() + 5
-        {
-            return Ok(session.clone());
+        if let Some(slot) = cache.as_deref_mut() {
+            if slot.revoked.contains(&tool.name) {
+                return Err(DENIED);
+            }
+            // A concurrent caller may already have replaced this bearer.
+            if let Some(session) = &slot.session
+                && rejected != Some(&session.grant["token"])
+                && timestamp(&session.grant)? > now_seconds() + 5
+            {
+                return Ok(session.clone());
+            }
+            slot.session = None;
         }
         let grant = app.service("/agent/mcp/token", &self.request).await?;
         validate(&grant, self.core())?;
-        if ["url", "catalogRevision", "toolRevision"]
+        if grant["url"] != self.initial["url"]
+            || grant["catalogRevision"] != self.initial["catalogRevision"]
+            || (!self.core() && grant["toolRevision"] != self.initial["toolRevision"])
+            || rejected == Some(&grant["token"])
+        {
+            return Err(DENIED);
+        }
+        // Core's toolRevision covers the whole target. A change to another
+        // tool must neither interrupt this call nor expand the initial scope.
+        let rules: HashMap<_, _> = array(&grant["toolRules"])
             .iter()
-            .any(|k| grant[*k] != self.initial[*k])
-            || !array(&grant["toolRules"]).iter().any(|r| {
-                r["name"] == tool.name
-                    && r["digest"] == tool.digest
-                    && (r["mode"] == "ask") == tool.ask
-            })
+            .filter_map(|r| Some((r["name"].as_str()?, r)))
+            .collect();
+        if let Some(slot) = cache.as_deref_mut() {
+            for original in array(&self.initial["toolRules"]) {
+                let name = string(&original["name"])?;
+                if rules.get(name).is_none_or(|rule| {
+                    rule["mode"] != original["mode"] || rule["digest"] != original["digest"]
+                }) {
+                    slot.revoked.insert(name.to_owned());
+                }
+            }
+        }
+        if !rules
+            .get(tool.name.as_str())
+            .is_some_and(|r| r["digest"] == tool.digest && (r["mode"] == "ask") == tool.ask)
         {
             return Err(DENIED);
         }
         let session = Session::open(app, &grant).await?;
         if let Some(slot) = cache.as_deref_mut() {
-            *slot = Some(session.clone());
+            slot.session = Some(session.clone());
         } else {
             let catalog = session.catalog(app).await?;
             let definition = catalog.get(&tool.name).ok_or(DENIED)?;
@@ -468,8 +570,18 @@ impl Session {
             request = request.header("mcp-session-id", session)
         }
         let mut response = request.json(&body).send().await?;
+        if method == "tools/call" && response.status() == StatusCode::FORBIDDEN {
+            return Err(forbidden(response).await);
+        }
         if !response.status().is_success() {
-            return Err(UNAVAILABLE);
+            if method == "tools/call" {
+                return Err(UNAVAILABLE);
+            }
+            return Err(Problem(
+                response.status(),
+                "mcp_discovery_rejected",
+                UNAVAILABLE.2,
+            ));
         }
         if notification {
             return Ok((Value::Null, None));
@@ -511,7 +623,42 @@ impl Session {
     }
 }
 
+// Core's endpoint filter returns this specific code before invoking a
+// tool. Do not retry other refusals, including a rejected approval.
+async fn forbidden(mut response: reqwest::Response) -> Problem {
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if bytes.len() + chunk.len() <= 4096 => bytes.extend_from_slice(&chunk),
+            Ok(None) => break,
+            _ => return DENIED,
+        }
+    }
+    if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["code"] == "mcp_access_denied") {
+        return Problem(
+            StatusCode::FORBIDDEN,
+            "mcp_access_denied",
+            "Core отклонил запрос до выполнения. Проверьте доступ к инструменту.",
+        );
+    }
+    DENIED
+}
+
 fn checked(mut value: Value, call_id: &str, token: &str) -> Result<Value> {
+    // Invalid request, method or parameters are explicit protocol refusals.
+    // An internal error could occur after a write. Never expose raw errors.
+    if value["id"] == call_id
+        && value["jsonrpc"] == "2.0"
+        && value.get("result").is_none()
+        && value["error"]["message"].is_string()
+        && matches!(value["error"]["code"].as_i64(), Some(-32602..=-32600))
+    {
+        return Err(Problem(
+            StatusCode::BAD_REQUEST,
+            "mcp_request_rejected",
+            "Сервер MCP отклонил запрос. Проверьте название инструмента и параметры.",
+        ));
+    }
     if value["id"] != call_id
         || !value["error"].is_null()
         || value["result"].is_null()
@@ -521,6 +668,9 @@ fn checked(mut value: Value, call_id: &str, token: &str) -> Result<Value> {
     }
     Ok(value["result"].take())
 }
+
+#[cfg(test)]
+mod refresh_tests;
 
 #[cfg(test)]
 mod tests {

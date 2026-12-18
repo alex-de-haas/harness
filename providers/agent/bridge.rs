@@ -2,9 +2,11 @@
 //! schemas and bounded results, never admission references or service tokens.
 mod acquired;
 mod heartbeat;
+mod startup;
 use super::*;
 pub(super) use heartbeat::renew;
 use sessions::Job;
+pub(super) use startup::Startup;
 use std::path::Path;
 use std::sync::{
     Arc,
@@ -23,6 +25,10 @@ pub struct ToolResponse {
     pub leases: Vec<Value>,
 }
 impl Bridge {
+    pub fn stop_dispatch(&self) {
+        self.mcp.stop();
+    }
+
     fn contains(&self, name: &str) -> bool {
         self.services.iter().any(|v| v["name"] == name)
     }
@@ -236,12 +242,18 @@ pub async fn release(app: &App, admission: &str, generation: &Value, closed: boo
     }
     Ok(())
 }
-async fn instructions(app: &App, job: &Job) -> Result<Vec<String>> {
+async fn instructions(app: &App, job: &Job, start: &mut Startup<'_>) -> Result<Vec<String>> {
     let config = &job.session["configuration"];
     let mut parts = vec![];
     if !array(&config["skills"]).is_empty() {
         let sid = &job.session["ref"]["id"];
-        let pin=app.service("/agent/skills/snapshots",&json!({"admissionRef":job.auth["admissionRef"],"configurationId":sid,"requestId":sid,"skills":config["skills"]})).await?;
+        let snapshot = json!({
+            "admissionRef":job.auth["admissionRef"],
+            "configurationId":sid, "requestId":sid, "skills":config["skills"]
+        });
+        let pin = start
+            .request(app, "/agent/skills/snapshots", &snapshot)
+            .await?;
         if ["id", "digest", "skills", "path"]
             .iter()
             .any(|k| pin[*k] != job.skills[*k])
@@ -293,44 +305,59 @@ pub async fn prepare(
     job: &Job,
     dir: &Path,
     leases: &mut Vec<Value>,
+    start: &mut Startup<'_>,
 ) -> Result<(native::Config, native::Turn, Arc<Bridge>)> {
     let admission = string(&job.auth["admissionRef"])?;
-    let admitted = app
-        .service(
+    let admitted = start
+        .request(
+            app,
             "/agent/admit",
             &json!({"admissionRef":admission,"generation":job.snapshot["generation"]}),
         )
         .await?;
+    start.stage("account");
     let conn = &job.session["configuration"]["connection"];
     let account = accounts::get(app, "agent", string(&conn["id"])?).await?;
     if conn["revision"] != account.revision {
         return Err(CONFLICT);
     }
+    start.stage("directory");
     tokio::fs::create_dir(dir).await?;
-    let mut parts = instructions(app, job).await?;
+    start.stage("skills");
+    let mut parts = instructions(app, job, start).await?;
+    start.stage("directory");
     let mut roots = vec![];
     let data = directory(&app.data).await?;
     let mut selection = vec![];
     for r in array(&job.input["resources"]) {
+        start.stage("workspace.resolve");
         if r["kind"] != "worktree" {
             return Err(UNSUPPORTED);
         }
         let rev = string(&r["revision"])?
             .parse::<u64>()
             .map_err(|_| INVALID)?;
-        let w = workspace(
-            app,
-            admission,
-            "resolve",
-            json!({"workspaceId":string(&r["id"])?,"expectedRevision":rev}),
-        )
-        .await?;
+        let w = start
+            .request(
+                app,
+                "/agent/workspace",
+                &json!({"admissionRef":admission,"operation":"resolve",
+                "input":{"workspaceId":string(&r["id"])?,"expectedRevision":rev}}),
+            )
+            .await?;
         if w["id"] != r["id"] {
             return Err(DENIED);
         }
         let path = worktree(&data, &w).await?;
         let mut lease = json!({"workspaceId":w["id"],"leaseId":id(),"requestId":id(),"title":crate::PROVIDER,"viewerPath":"/"});
-        let receipt = workspace(app, admission, "lease", lease.clone()).await?;
+        start.stage("workspace.lease");
+        let receipt = start
+            .request(
+                app,
+                "/agent/workspace",
+                &json!({"admissionRef":admission,"operation":"lease","input":lease}),
+            )
+            .await?;
         // Acquiring the lease can change participation.revision. The binding
         // to the requested tree, lease ID and canonical path must not change.
         lease["path"] = json!(path.to_str().ok_or(DENIED)?);
@@ -347,7 +374,10 @@ pub async fn prepare(
     }
     let workflow = admitted["ceiling"]["workflow"].clone();
     let services = workflow::definitions(&workflow);
-    let mcp = mcp::Mcp::load(app, admission, &job.input["mcp"]).await?;
+    start.stage("mcp");
+    let mcp = start
+        .retry(|| mcp::Mcp::load(app, admission, &job.input["mcp"]))
+        .await?;
     if mcp.can_acquire() {
         parts.push("For edits without a leased worktree, use the available Core workspace preparation or lease acquisition tools with fresh requestId and leaseId UUIDs. Use the returned absolute worktree path as workdir and absolute patch paths. The provider handles lease renewal and release at the end of the run.".into());
         if crate::APP_ID == "haas.codex-provider"
@@ -364,6 +394,7 @@ pub async fn prepare(
         services,
         admission: admission.into(),
     });
+    start.stage("attachments");
     let (images, files) = delivery::files(app, job, dir).await?;
     let mut text = job.input["input"]["text"]
         .as_str()
@@ -373,6 +404,7 @@ pub async fn prepare(
         text.push_str("\n\n");
         text.push_str(&files)
     }
+    start.stage("model");
     let config = crate::native_config(app, &account, local_path(dir)?);
     let selected = &job.input["selection"];
     let model = match selected["model"].as_str().filter(|v| !v.is_empty()) {

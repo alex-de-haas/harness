@@ -48,7 +48,7 @@ pub async fn append_files(
     messages: &mut [Value],
 ) -> Result<()> {
     let rows = sqlx::query("SELECT f.id, f.job, f.name, f.mime, length(f.data) AS size
-        FROM input_files f JOIN jobs j ON j.id=f.job WHERE j.chat=? AND j.state!='queued' ORDER BY f.rowid")
+        FROM message_files f JOIN jobs j ON j.id=f.job WHERE j.chat=? AND j.state!='queued' ORDER BY f.position")
         .bind(chat).fetch_all(db).await?;
     if rows.is_empty() {
         return Ok(());

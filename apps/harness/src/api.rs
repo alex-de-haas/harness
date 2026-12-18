@@ -10,6 +10,7 @@ use sqlx::{Row, sqlite::SqliteRow};
 
 mod connection_access;
 mod navigation;
+pub(crate) mod retry;
 
 pub fn routes(app: App) -> Router<App> {
     Router::new()
@@ -36,6 +37,7 @@ pub fn routes(app: App) -> Router<App> {
         .route("/api/chats", get(chats).post(create))
         .route("/api/chats/{id}", get(history).patch(rename).delete(remove))
         .route("/api/chats/{id}/messages", post(send))
+        .route("/api/chats/{id}/messages/{job}/retry", post(retry::send))
         .route(
             "/api/chats/{id}/outputs/{job}/{output}",
             get(outputs::download),
@@ -329,13 +331,20 @@ async fn history(
     Param(id): Param<String>,
 ) -> Reply {
     let mut tx = app.db.begin().await?;
-    let chat = summary(
+    let mut chat = summary(
         &sqlx::query(&format!("{SUMMARY} AND id=?"))
             .bind(&a.user)
             .bind(&id)
             .fetch_one(&mut *tx)
             .await?,
     )?;
+    let retryable = if chat["paused"] == true {
+        retry::candidate(&mut tx, &a.user, &id)
+            .await?
+            .map(|r| r.get::<String, _>("id"))
+    } else {
+        None
+    };
     let mut messages = vec![];
     let mut queue = vec![];
     let mut pending = vec![];
@@ -398,12 +407,24 @@ async fn history(
         if let Some(apps) = j.get::<Option<&str>, _>("apps") {
             prompt["appIds"] = read_json(apps)?;
         }
+        let snapshot = j
+            .get::<Option<&str>, _>("snapshot")
+            .map(read_json)
+            .transpose()?;
+        if state == "failed"
+            && let Some(reason) = snapshot.as_ref().and_then(retry::reason)
+        {
+            prompt["failureReason"] = json!(reason);
+            prompt["retryable"] = json!(retryable.as_deref() == Some(job));
+            if chat["error"] == retry::UNSENT {
+                chat["error"] = Value::Null;
+            }
+        }
         messages.push(prompt);
         if let Some(items) = files.remove(job) {
             messages.extend(items);
         }
-        if let Some(data) = j.get::<Option<&str>, _>("snapshot") {
-            let snapshot = read_json(data)?;
+        if let Some(snapshot) = snapshot {
             if state == "running" && steering::supported(&mut tx, job, &snapshot).await? {
                 live_input = true;
             }
@@ -478,7 +499,13 @@ async fn send(
     submit(app, actor, Some(id), body).await
 }
 async fn submit(app: App, a: Actor, chat: Option<String>, v: Value) -> Reply {
-    enqueue(app, a, chat, v, None).await
+    enqueue(app, a, chat, v, Origin::Manual).await
+}
+
+enum Origin<'a> {
+    Manual,
+    Child(&'a str, &'a str, Option<&'a str>),
+    Retry(&'a str),
 }
 
 // Only the two authenticated entry points below the HTTP layer may create
@@ -496,7 +523,7 @@ pub(crate) async fn submit_child(
     {
         return Err(bad());
     }
-    enqueue(app, a, None, v, Some((&parent, kind, message))).await
+    enqueue(app, a, None, v, Origin::Child(&parent, kind, message)).await
 }
 
 async fn enqueue(
@@ -504,12 +531,17 @@ async fn enqueue(
     a: Actor,
     chat: Option<String>,
     mut v: Value,
-    link: Option<(&str, &str, Option<&str>)>,
+    origin: Origin<'_>,
 ) -> Reply {
     let request = request_id(&v)?;
-    let fingerprint = match link {
-        Some(source) => providers::fingerprint(&json!(["child", source, v])),
-        None => providers::fingerprint(&json!([chat, v])),
+    let link = match origin {
+        Origin::Child(parent, kind, message) => Some((parent, kind, message)),
+        _ => None,
+    };
+    let fingerprint = match origin {
+        Origin::Child(..) => providers::fingerprint(&json!(["child", link, v])),
+        Origin::Retry(source) => providers::fingerprint(&json!(["retry", chat, source])),
+        Origin::Manual => providers::fingerprint(&json!([chat, v])),
     };
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if let Some((parent, kind, _)) = link {
@@ -531,15 +563,6 @@ async fn enqueue(
             return Err(auth::denied());
         }
     }
-    let text = field(&v, "text", 524288)?;
-    let fresh = v["freshSession"] == true;
-    if fresh && chat.is_none() {
-        return Err(bad());
-    }
-    let mode = match v["context"].as_str().unwrap_or("none") {
-        m @ ("none" | "last" | "all") => m,
-        _ => return Err(bad()),
-    };
     if let Some((hash, original)) = sqlx::query_as::<_, (String, String)>(
         "SELECT fingerprint,chat FROM requests WHERE owner=? AND request_id=?",
     )
@@ -553,6 +576,18 @@ async fn enqueue(
         }
         return Ok(Json(json!({"id":original,"ok":true})));
     }
+    if let Origin::Retry(source) = origin {
+        v = retry::original(&mut tx, &a.user, chat.as_deref().ok_or_else(bad)?, source).await?;
+    }
+    let text = field(&v, "text", 524288)?;
+    let fresh = v["freshSession"] == true;
+    if fresh && chat.is_none() {
+        return Err(bad());
+    }
+    let mode = match v["context"].as_str().unwrap_or("none") {
+        m @ ("none" | "last" | "all") => m,
+        _ => return Err(bad()),
+    };
     let (chat, previous) = if let Some(chat) = chat {
         let previous =
             sqlx::query_scalar::<_, String>("SELECT selection FROM chats WHERE owner=? AND id=?")
@@ -666,7 +701,11 @@ async fn enqueue(
     if let Some((_, "delegate", _)) = link {
         delegation::record(&mut tx, &chat, &job, &v).await?;
     }
-    inputs::bind(&mut tx, &a.user, &job, &v).await?;
+    if let Origin::Retry(source) = origin {
+        retry::bind(&mut tx, &job, source).await?;
+    } else {
+        inputs::bind(&mut tx, &a.user, &job, &v).await?;
+    }
     let live_input = previous.is_some()
         && !changed
         && !fresh

@@ -43,6 +43,8 @@ export type Message = {
   output?: RunOutput
   failed?: boolean
   deliveryUnknown?: boolean
+  failureReason?: string
+  retryable?: boolean
   durationMs?: number
   state?: string
 }

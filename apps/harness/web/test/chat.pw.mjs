@@ -187,6 +187,48 @@ test('running chat, switch, decision, stop, cancel', async ({ page }) => {
   expect(calls.at(-1)).toMatchObject({ key: 'DELETE chats/c1/queue/j1', marker: '1' })
 })
 
+test('retry a confirmed unsent turn on mobile without sending the draft or resuming other queued work', async ({ page }) => {
+  const calls = await mock(page)
+  const chat = { ...target, id: 'c1', title: 'Проверка', status: 'error', paused: true }
+  const prompt = {
+    id: 'original', role: 'user', text: 'Изучи файл', failed: true, retryable: false,
+    files: [{ id: 'f', name: 'input.txt', sizeBytes: 120, mediaType: 'text/plain' }],
+    failureReason: 'Не удалось подготовить рабочую область.',
+  }
+  const history = { chat, messages: [prompt], queue: [{ id: 'j1', ...target, text: 'Дальше', reason: '' }] }
+  await page.route('**/api/chats/c1', route => route.fulfill({ json: history }))
+  await page.route('**/api/chats/c1/queue/j1', async route => {
+    history.queue = []
+    prompt.retryable = true
+    await route.fallback()
+  })
+  await page.route('**/api/chats/c1/messages/original/retry', async route => {
+    prompt.retryable = false
+    chat.paused = false
+    chat.status = 'running'
+    await route.fallback()
+  })
+
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('/?chat=c1')
+  await input(page).fill('Незавершённый черновик')
+  const retry = btn(page, 'Отправить повторно')
+  await expect(page.getByText('Сообщение не отправлено.')).toHaveCount(1)
+  await expect(page.getByText(prompt.failureReason)).toBeVisible()
+  await expect(page.getByText(/«Продолжить» отправит только сообщения в очереди/)).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  await btn(page, 'Отменить сообщение 1').click()
+  await expect(retry).toBeVisible()
+  await expect(btn(page, 'input.txt')).toBeVisible()
+  expect(await page.locator('.user-message').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await retry.click()
+  await expect(page.getByText('Агент работает')).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  await expect(input(page)).toHaveValue('Незавершённый черновик')
+  expect(calls.map(c => c.key)).toEqual(['DELETE chats/c1/queue/j1', 'POST chats/c1/messages/original/retry'])
+  expect(calls[1].body).toEqual({ requestId: expect.any(String) })
+})
+
 test('profile is opt-in and removable', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/')

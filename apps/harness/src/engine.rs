@@ -129,6 +129,7 @@ async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Optio
         r.generation,r.decision,r.revision AS decision_rev,
         json_extract(original.snapshot,'$.configurationRevision') AS configuration,
         json_extract(original.command,'$.resources') AS original_resources,
+        retry.job IS NOT NULL AS retrying,previous.command->>'resources' AS retry_resources,
         l.source AS live_source,l.generation AS live_generation,l.revision AS live_revision,
         json_extract(src.binding,'$.provider') AS live_provider
         FROM jobs j JOIN chats c ON c.id=j.chat
@@ -136,6 +137,7 @@ async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Optio
         LEFT JOIN external_continuations x ON x.job=j.id
         LEFT JOIN jobs root ON root.id=j.chat AND x.job IS NOT NULL
         LEFT JOIN decision_replies r ON r.job=j.id LEFT JOIN jobs original ON original.id=r.source
+        LEFT JOIN message_retries retry ON retry.job=j.id LEFT JOIN jobs previous ON previous.id=retry.source
         LEFT JOIN live_inputs l ON l.job=j.id LEFT JOIN jobs src ON src.id=l.source
         WHERE j.chat=? AND c.owner=? AND (?=0 OR g.job IS NOT NULL) AND j.state IN ('queued','starting','running','stopping')
         AND (j.state!='queued' OR l.job IS NOT NULL OR x.job IS NOT NULL OR NOT EXISTS(SELECT 1 FROM areas w JOIN area_chats m ON w.id=m.area
@@ -214,6 +216,7 @@ async fn advance(
     let mut body = saved(row, "session_body")?;
     let mut command = saved(row, "command")?;
     let reply = decisions::is_reply(row);
+    let retrying = row.get::<bool, _>("retrying");
     if status == "stopping" && command.is_null() && row.get::<Option<&str>, _>("control").is_none()
     {
         return finish_stopped(app, job).await.map(|()| None);
@@ -231,12 +234,21 @@ async fn advance(
     }
     if binding.is_null() {
         let skills = tools::profile_skills(app, actor, &selection).await?;
+        let current = saved(row, "current_binding")?;
+        let same_skills = tools::same_skills(&current, &skills);
+        // A resumed prompt may rely entirely on native history. Never move a
+        // retry into a new session unless the user requested a fresh one.
+        if retrying && transfer.is_none() && !same_skills {
+            return Err(conflict(
+                "Навыки профиля изменились. Проверьте профиль и отправьте сообщение заново.",
+            ));
+        }
         let reuse = transfer.is_none()
             && selection == saved(row, "current_selection")?
-            && tools::same_skills(&saved(row, "current_binding")?, &skills)
-            && !saved(row, "current_binding")?.is_null();
+            && same_skills
+            && !current.is_null();
         if reuse {
-            binding = saved(row, "current_binding")?;
+            binding = current;
             sid = row.get("current_session");
         } else {
             binding = providers::resolve(app, actor, &selection).await?;
@@ -383,6 +395,8 @@ async fn advance(
                 "selection":{"model":selection["model"],"reasoningEffort":selection["effort"]}});
             let mode = if let Some(mode) = transfer {
                 mode
+            } else if retrying {
+                row.get("context")
             } else if selection == saved(row, "current_selection")? {
                 let previous = saved(row, "current_binding")?;
                 if !previous.is_null() && previous["skillIds"] != binding["skillIds"] {
@@ -415,13 +429,26 @@ async fn advance(
                     decisions::prepare_area(app, actor, row, &mut command).await?;
                 } else {
                     areas::prepare(app, actor, chat, &mut command).await?;
+                    if retrying {
+                        // Never redirect a retry to a different worktree. Current
+                        // revisions and grants still come from the normal preparation.
+                        decisions::check_resources(&saved(row, "retry_resources")?, &mut command)?;
+                    }
                 }
                 delegation::prepare(app, actor, chat, job, &capabilities, &mut command).await?;
                 digest
             };
             let mut tx = app.db.begin().await?;
-            if sqlx::query("UPDATE jobs SET command=? WHERE id=? AND state='starting'")
+            // A retry must reproduce the transfer we actually used. Resuming
+            // an unchanged session ignores any requested history transfer.
+            let effective_context = if transfer.is_some() {
+                row.get::<&str, _>("context")
+            } else {
+                mode
+            };
+            if sqlx::query("UPDATE jobs SET command=?,context=? WHERE id=? AND state='starting'")
                 .bind(command.to_string())
+                .bind(effective_context)
                 .bind(job)
                 .execute(&mut *tx)
                 .await?
@@ -683,11 +710,7 @@ async fn save(
     if changed.rows_affected() > 0 {
         diagnostics::observe(&mut tx, job, snapshot).await?;
         refresh_sources = areas::discovery::observe(&mut tx, job, snapshot, state).await?;
-        let problem = (state == "failed").then_some(if snapshot["effects"]["unresolvedCallIds"].as_array().is_some_and(|ids|!ids.is_empty()){
-            "Результат вызова инструмента неизвестен. Очередь приостановлена. Проверьте изменения перед продолжением."
-        }else if snapshot["deliveryOutcome"]=="unknown"{
-            "Провайдер остановился без подтверждения результата. Проверьте изменения перед повторной отправкой."
-        }else{"Провайдер завершил запуск с ошибкой"});
+        let problem = (state == "failed").then(|| api::retry::problem(snapshot));
         sqlx::query("UPDATE chats SET updated=?,session_id=?,binding=?,selection=?,problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END WHERE id=?")
             .bind(now()).bind(sid).bind(binding.to_string()).bind(selection.to_string()).bind(problem)
             .bind(matches!(state,"failed"|"cancelled")).bind(chat).execute(&mut *tx).await?;
