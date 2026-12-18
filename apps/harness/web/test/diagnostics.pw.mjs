@@ -3,13 +3,15 @@ import { expect, test } from '@playwright/test'
 const btn = (page, name) => page.getByRole('button', { name, exact: true })
 async function fixture(page) {
   const calls = []
-  const chat = { id: 'chat', workspaceId: 'w', title: 'Проверка', status: 'idle', model: 'one', effort: null, connectionId: 'conn', profileId: null }
+  const workspace = { id:'w', title:'Новая область' }
+  const chat = { id: 'chat', workspaceId: workspace.id, title: 'Проверка', status: 'idle', model: 'one', effort: null, connectionId: 'conn', profileId: null }
   const metrics = { used: 400, max: 1000, estimated: false }
   const base = { name:'read_file', input:16, duration:203, state:'completed', signature:'same', output:260 }
   const turn = { id:'first', input:10, output:40, context:metrics, calls:[{...base,id:31}] }
   const responses = {
     'auth/me': { active:true, userId:'test', appId:'haas.harness', hostRole:'host.admin' },
-    chats: { chats:[chat], workspaces:[{id:'w',title:'Новая область'}] },
+    chats: { chats:[chat], workspaces:[workspace] },
+    'workspaces/w': { workspace },
     'chats/chat': { chat, messages:[{ id:'1',role:'assistant',text:'Ответ' }], queue:[], metrics },
     'chats/chat/usage': { rows:[{label:'Daily',remaining:47,unit:'%'}] },
     connections: { connections:[{id:'conn',provider:'Agent',name:'Local',ready:true,models:[{id:'one',name:'Model',efforts:[]}]}] },

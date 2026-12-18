@@ -73,7 +73,8 @@ function Steps({ phase, steps, openChat }: { phase: string; steps: ProgressStep[
   const { finished, total, remaining } = progressCounts(steps)
   const list = <ol>{steps.map(step => <Step key={step.id + ':' + step.status} step={step} openChat={openChat} />)}</ol>
   if (!phase) return list
-  return <details className="plan-phase" open={remaining > 0}>
+  const started = steps.some(step => step.status !== 'pending')
+  return <details className="plan-phase" open={started && remaining > 0}>
     <summary>
       <ChevronDown className="size-3.5" />
       <span className="min-w-0 flex-1">{phase}</span>

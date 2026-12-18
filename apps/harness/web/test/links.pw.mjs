@@ -6,12 +6,14 @@ const editor = page => page.getByRole('textbox', { name: 'Сообщение', e
 async function fixture(page) {
   const calls = []
   const target = { model: 'one', effort: null, connectionId: 'conn', profileId: null }
-  const main = { ...target, id: 'm', workspaceId: 'area', title: 'План', status: 'idle' }
+  const workspace = { id: 'area', title: 'Релиз' }
+  const main = { ...target, id: 'm', workspaceId: workspace.id, title: 'План', status: 'idle' }
   const child = { ...main, id: 'c', title: 'Ревью', profileId: 'review', parentId: 'm', linkKind: 'consult' }
   const answer = { id: 'j:message:"original"', role: 'assistant', text: 'Решение принято. Следующий шаг.' }
   const state = {
     'auth/me': { active: true, userId: 'u1', appId: 'haas.harness', hostRole: 'host.admin' },
-    chats: { chats: [main], workspaces: [{ id: 'area', title: 'Релиз' }] },
+    chats: { chats: [main], workspaces: [workspace] },
+    'workspaces/area': { workspace },
     'chats/m': { chat: main, links: [], queue: [], messages: [{ id: 'j', role: 'user', text: 'Первый вопрос' }, answer] },
     'chats/c': { chat: child, links: [{ id: 'm', title: 'План', parent: true, kind: 'consult' }], queue: [],
       messages: [{ id: 'reply', role: 'assistant', text: 'Добавить тесты.' }] },
