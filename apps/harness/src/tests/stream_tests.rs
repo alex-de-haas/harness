@@ -9,7 +9,7 @@ pub(super) struct Feed {
     tx: Option<mpsc::UnboundedSender<Bytes>>,
     opens: usize,
     reads: usize,
-    terminal: Option<Value>,
+    observation: Option<Value>,
 }
 
 impl Feed {
@@ -47,8 +47,8 @@ pub(super) fn read(log: &mut AgentLog, job: &str) -> Option<Json<Value>> {
     let session = log.session["ref"]["id"].as_str().unwrap();
     Some(if !log.stops.is_empty() {
         snapshot(session, job, "cancelled")
-    } else if let Some(final_state) = &feed.terminal {
-        Json(final_state.clone())
+    } else if let Some(observed) = &feed.observation {
+        Json(observed.clone())
     } else {
         snapshot(session, job, "running")
     })
@@ -96,7 +96,7 @@ async fn confirmed(f: &Fixture, job: &str, state: &str) {
     assert_eq!(log.stream.as_ref().unwrap().reads, 1);
 }
 
-async fn tab(f: &Fixture, uri: &str) -> Body {
+async fn tab(f: &Fixture, uri: &str, sequence: &str) -> Body {
     let request = Request::get(uri)
         .header(header::AUTHORIZATION, "Bearer owner")
         .body(Body::empty())
@@ -104,7 +104,7 @@ async fn tab(f: &Fixture, uri: &str) -> Body {
     let response = f.api.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["x-harness-feed"], "shared");
-    assert_eq!(response.headers()["x-harness-sequence"], "1");
+    assert_eq!(response.headers()["x-harness-sequence"], sequence);
     response.into_body()
 }
 
@@ -125,7 +125,7 @@ async fn preview(body: Body) {
 async fn quiet_and_bursty_runs_share_one_feed_and_confirm_completion() {
     let (f, worker, path, job) = start().await;
     let uri = format!("{path}/live/{job}");
-    let (left, right) = tokio::join!(tab(&f, &uri), tab(&f, &uri));
+    let (left, right) = tokio::join!(tab(&f, &uri, "1"), tab(&f, &uri, "1"));
     let checks = f.checks.load(Ordering::Relaxed);
     {
         let log = f.log.lock().await;
@@ -183,7 +183,7 @@ async fn quiet_and_bursty_runs_share_one_feed_and_confirm_completion() {
             "run.updated",
             json!({"snapshot":final_state}),
         );
-        feed.terminal = Some(final_state);
+        feed.observation = Some(final_state);
     }
     confirmed(&f, &job, "succeeded").await;
     f.shutdown(worker).await;
@@ -231,7 +231,7 @@ async fn check_backoff(sequence: u64) {
         .0;
         let feed = log.stream.as_mut().unwrap();
         assert_eq!((feed.reads, feed.opens), (1, 1));
-        feed.terminal = Some(terminal);
+        feed.observation = Some(terminal);
     }
     f.finished(&path, 1).await;
     let log = f.log.lock().await;
@@ -254,7 +254,7 @@ async fn manual_check_stop_and_unexpected_eof_reconcile_silent_runs() {
             )
             .0;
             let feed = log.stream.as_mut().unwrap();
-            feed.terminal = Some(finished);
+            feed.observation = Some(finished);
             if action == "eof" {
                 feed.tx = None;
             }
@@ -279,4 +279,112 @@ async fn manual_check_stop_and_unexpected_eof_reconcile_silent_runs() {
         .await;
         f.shutdown(worker).await;
     }
+}
+
+async fn saved_through(f: &Fixture, job: &str, sequence: &str) -> Value {
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let raw: String = sqlx::query_scalar("SELECT snapshot FROM jobs WHERE id=?")
+                .bind(job)
+                .fetch_one(&f.app.db)
+                .await
+                .unwrap();
+            let saved = read_json(&raw).unwrap();
+            if saved["lastSequence"] == sequence {
+                return saved;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("snapshot did not advance")
+}
+
+#[tokio::test]
+async fn progress_and_urgent_checks_reuse_one_stream_and_its_verified_history() {
+    let (f, worker, path, job) = start().await;
+    let uri = format!("{path}/live/{job}");
+    let early = tab(&f, &uri, "1").await;
+    let checks = f.checks.load(Ordering::Relaxed);
+    let mut observation = {
+        let mut log = f.log.lock().await;
+        let mut state = snapshot(log.session["ref"]["id"].as_str().unwrap(), &job, "running").0;
+        state["lastSequence"] = json!("3");
+        state["cursor"] = json!("3");
+        state["messages"] = json!([{"id":"m","role":"assistant","text":"Hi","state":"streaming"}]);
+        state["tools"] = json!([{"id":"t","name":"read","state":"running"}]);
+        let feed = log.stream.as_mut().unwrap();
+        feed.observation = Some(state.clone());
+        feed.send(
+            &job,
+            2,
+            "root",
+            "message.started",
+            json!({"messageId":"m","role":"assistant","text":"Hi"}),
+        );
+        feed.send(
+            &job,
+            3,
+            "root",
+            "tool.started",
+            json!({"toolCallId":"t","name":"read","state":"running"}),
+        );
+        state
+    };
+    // A normal progress timer still checks authority and saves a snapshot.
+    let first = saved_through(&f, &job, "3").await;
+    assert_eq!(first["timeline"], json!({"message:\"m\"":2,"tool:\"t\"":3}));
+    assert!(f.checks.load(Ordering::Relaxed) > checks);
+    let late = tab(&f, &uri, "3").await;
+    {
+        let mut log = f.log.lock().await;
+        let feed = log.stream.as_mut().unwrap();
+        assert_eq!((feed.reads, feed.opens), (1, 1));
+        observation["lastSequence"] = json!("5");
+        observation["cursor"] = json!("5");
+        observation["coverage"] = json!({"messages":"truncated"});
+        observation["messages"] = json!([]);
+        feed.observation = Some(observation);
+        feed.send(
+            &job,
+            4,
+            "root",
+            "message.delta",
+            json!({"messageId":"m","text":"!"}),
+        );
+        feed.send(&job, 5, "root", "control.updated", json!({}));
+    }
+    let second = timeout(Duration::from_secs(3), saved_through(&f, &job, "5"))
+        .await
+        .unwrap();
+    assert_eq!(second["historyPartial"], false);
+    assert_eq!(second["messages"][0]["text"], "Hi!");
+    for (body, expected) in [(early, vec!["2", "3", "4"]), (late, vec!["4"])] {
+        let mut frames = body.into_data_stream();
+        for seq in expected {
+            let bytes = timeout(Duration::from_secs(2), frames.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let frame = read_json(std::str::from_utf8(&bytes).unwrap()).unwrap();
+            assert_eq!(frame["sequence"], seq);
+            if seq == "4" {
+                assert_eq!(frame["message"]["text"], "Hi!");
+            }
+        }
+    }
+    let sender = {
+        let log = f.log.lock().await;
+        let feed = log.stream.as_ref().unwrap();
+        assert_eq!((log.turns.len(), feed.reads, feed.opens), (1, 2, 1));
+        feed.tx.clone().unwrap()
+    };
+    assert!(!sender.is_closed());
+    f.post("/api/auth/logout", "owner", &json!({}), StatusCode::OK)
+        .await;
+    timeout(Duration::from_secs(2), sender.closed())
+        .await
+        .unwrap();
+    f.shutdown(worker).await;
 }

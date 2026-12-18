@@ -14,7 +14,7 @@ mod live;
 mod replay;
 pub(crate) mod timeline;
 pub use feeds::{Checkpoint, Feeds};
-pub use replay::restore;
+pub use replay::{restore, restore_from};
 
 pub fn routes() -> Router<App> {
     Router::new()

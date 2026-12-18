@@ -157,69 +157,135 @@ impl Feeds {
 }
 
 impl Lease {
-    pub async fn wait(&self, app: &App, actor: &Actor, job: &str, point: Checkpoint, scoped: bool) {
+    pub async fn wait(
+        &self,
+        app: &App,
+        actor: &Actor,
+        job: &str,
+        point: Checkpoint,
+        scoped: bool,
+    ) -> Result<()> {
         if !scoped && app.credentials.lock().await.get(&actor.user) != Some(&actor.token) {
-            return;
+            return Ok(());
         }
         tokio::select! {
             biased;
-            _ = self.interrupt.notified() => {}
-            _ = self.observe(app, actor, job, point) => {}
+            _ = self.interrupt.notified() => Ok(()),
+            result = self.observe(app, actor, job, point, scoped) => result,
         }
     }
 
-    async fn observe(&self, app: &App, actor: &Actor, job: &str, point: Checkpoint) {
-        if self.feeds.cooling(job, &point.position) {
-            tokio::time::sleep(FALLBACK).await;
-            return;
-        }
-        let Ok(agent) = app.core.agent(&actor.token, &point.provider) else {
-            tokio::time::sleep(FALLBACK).await;
-            return;
-        };
-        let (tx, rx) = watch::channel(Vec::new());
-        self.feeds
-            .active
-            .lock()
-            .unwrap()
-            .get_mut(&self.chat)
-            .unwrap()
-            .feed = Some((job.to_owned(), point.clone(), rx));
-        let progress = Notify::new();
-        let mut through = None;
-        let feed = replay::walk(
-            &agent,
-            job,
-            &point.position,
-            &point.generation,
-            None,
-            |event| {
-                let urgent = point.urgent(&event);
-                if urgent {
-                    through = event["sequence"]
-                        .as_str()
-                        .and_then(|n| n.parse::<u64>().ok());
-                }
-                if live::visible(&event) {
-                    tx.send_modify(|events| events.push(Arc::new(event)));
-                }
-                progress.notify_one();
-                std::future::ready(!urgent)
-            },
-        );
-        let checkpoint = async {
-            progress.notified().await;
-            tokio::time::sleep(PROGRESS).await;
-        };
-        tokio::select! {
-            _ = tokio::time::sleep(IDLE) => return,
-            _ = checkpoint => return,
-            _ = feed => {}
-        }
-        // Check immediately, then back off on gaps/EOF or if the provider's
-        // snapshot still precedes the event that caused this wake-up.
+    fn cool(&self, job: &str, through: Option<u64>) {
         let mut retry = self.feeds.retry.lock().unwrap();
         retry.retain(|_, (until, _)| *until > Instant::now());
         retry.insert(job.to_owned(), (Instant::now() + RETRY_STREAM, through));
+    }
+
+    async fn observe(
+        &self,
+        app: &App,
+        actor: &Actor,
+        job: &str,
+        initial: Checkpoint,
+        scoped: bool,
+    ) -> Result<()> {
+        if self.feeds.cooling(job, &initial.position) {
+            tokio::time::sleep(FALLBACK).await;
+            return Ok(());
+        }
+        let Ok(agent) = app.core.agent(&actor.token, &initial.provider) else {
+            tokio::time::sleep(FALLBACK).await;
+            return Ok(());
+        };
+        // One bounded, validated prefix supplies both late viewers and
+        // recovery. Poll the same walk across authoritative snapshot reads.
+        let (tx, mut rx) = watch::channel(Vec::new());
+        let feed = replay::walk(
+            &agent,
+            job,
+            &initial.position,
+            &initial.generation,
+            None,
+            |event| {
+                tx.send_modify(|events| events.push(Arc::new(event)));
+                std::future::ready(true)
+            },
+        );
+        tokio::pin!(feed);
+        let mut point = initial.clone();
+        let mut seen = 0;
+        loop {
+            self.feeds
+                .active
+                .lock()
+                .unwrap()
+                .get_mut(&self.chat)
+                .unwrap()
+                .feed = Some((job.to_owned(), point.clone(), rx.clone()));
+            let mut deadline = Instant::now() + IDLE;
+            let mut urgent = None;
+            let mut ended = false;
+            let saved = replay::number(&point.position["lastSequence"]);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    _ = rx.changed() => {
+                        let events = rx.borrow_and_update();
+                        for event in &events[seen..] {
+                            let sequence = replay::number(&event["sequence"]);
+                            if sequence > saved {
+                                deadline = deadline.min(Instant::now() + PROGRESS);
+                                if point.urgent(event) {
+                                    urgent = sequence;
+                                }
+                            }
+                        }
+                        seen = events.len();
+                        if urgent.is_some() {
+                            break;
+                        }
+                    }
+                    _ = &mut feed => {
+                        // Final frames and EOF can arrive together. Reconcile
+                        // the validated prefix before dropping the feed.
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+            let buffered = rx.borrow().clone();
+            let Some(next) = engine::refresh(
+                app,
+                actor,
+                &self.chat,
+                job,
+                scoped,
+                &point.provider,
+                &buffered,
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            if next.generation != point.generation || next.provider != point.provider {
+                return Ok(());
+            }
+            if ended || urgent > replay::number(&next.position["lastSequence"]) {
+                // A gap or unexpected EOF needs a cooldown. A stale
+                // snapshot can recover as soon as it covers the event.
+                self.cool(job, if ended { None } else { urgent });
+                self.feeds
+                    .active
+                    .lock()
+                    .unwrap()
+                    .get_mut(&self.chat)
+                    .unwrap()
+                    .feed = None;
+                tokio::time::sleep(FALLBACK).await;
+                return Ok(());
+            }
+            point = next;
+        }
     }
 }

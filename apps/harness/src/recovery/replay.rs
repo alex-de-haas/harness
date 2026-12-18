@@ -8,7 +8,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_EVENTS: u64 = 8192;
 
-fn number(v: &Value) -> Option<u64> {
+pub(super) fn number(v: &Value) -> Option<u64> {
     v.as_str()?.parse().ok()
 }
 
@@ -17,6 +17,16 @@ pub async fn restore(
     job: &str,
     old: &Value,
     next: &mut Value,
+) -> Result<()> {
+    restore_from(agent, job, old, next, &[]).await
+}
+
+pub async fn restore_from(
+    agent: &hosty_app::Agent,
+    job: &str,
+    old: &Value,
+    next: &mut Value,
+    buffered: &[Arc<Value>],
 ) -> Result<()> {
     if !old.is_null()
         && (old["generation"] != next["generation"]
@@ -59,8 +69,11 @@ pub async fn restore(
                 } else {
                     old
                 };
-                if let Ok(Some(events)) =
-                    tokio::time::timeout(Duration::from_secs(2), read(agent, job, from, next)).await
+                if let Ok(Some(events)) = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    read(agent, job, from, next, buffered),
+                )
+                .await
                 {
                     for event in events {
                         order.note(&event);
@@ -91,19 +104,29 @@ pub async fn restore(
         } else {
             old
         };
-        let mut batch =
-            tokio::time::timeout(Duration::from_secs(3), read(agent, job, from, next)).await;
+        let mut batch = tokio::time::timeout(
+            Duration::from_secs(3),
+            read(agent, job, from, next, buffered),
+        )
+        .await;
         let mut rebuilt = repair;
         if !matches!(batch, Ok(Some(_))) && repair && old["lastSequence"] != next["lastSequence"] {
             // The start may have expired or exceeded the replay budget.
             // Preserve the known prefix and recover the new events before
             // advancing the checkpoint, keeping the previous gap visible.
             rebuilt = false;
-            batch = tokio::time::timeout(Duration::from_secs(3), read(agent, job, old, next)).await;
+            batch = tokio::time::timeout(
+                Duration::from_secs(3),
+                read(agent, job, old, next, buffered),
+            )
+            .await;
         } else if !matches!(batch, Ok(Some(_))) && next["stopConfirmed"] == true {
             // A terminal snapshot won't be polled again.
-            batch =
-                tokio::time::timeout(Duration::from_secs(3), read(agent, job, from, next)).await;
+            batch = tokio::time::timeout(
+                Duration::from_secs(3),
+                read(agent, job, from, next, buffered),
+            )
+            .await;
         }
         if let Ok(Some(events)) = batch {
             if rebuilt {
@@ -137,24 +160,52 @@ pub async fn restore(
     Ok(())
 }
 
+fn transcript(event: &Value) -> bool {
+    event["type"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("message.") || s.starts_with("tool."))
+}
+
 async fn read(
     agent: &hosty_app::Agent,
     job: &str,
     old: &Value,
     next: &Value,
+    buffered: &[Arc<Value>],
 ) -> Option<Vec<Value>> {
+    // walk already verified the entire contiguous prefix for this job and
+    // generation. Never join a partial interval to a second journal read.
+    let after = if old.is_null() {
+        0
+    } else {
+        number(&old["lastSequence"])?
+    };
+    let end = number(&next["lastSequence"])?;
+    if let Some(first) = buffered.first()
+        && first["runId"] == job
+        && first["generation"] == next["generation"]
+        && let Some(base) = number(&first["sequence"])?.checked_sub(1)
+        && base <= after
+        && after < end
+        && end - base <= buffered.len() as u64
+    {
+        return Some(
+            buffered[(after - base) as usize..(end - base) as usize]
+                .iter()
+                .filter(|event| transcript(event))
+                .map(|event| (**event).clone())
+                .collect(),
+        );
+    }
     let mut events = vec![];
     walk(
         agent,
         job,
         old,
         &next["generation"],
-        Some(number(&next["lastSequence"])?),
+        Some(end),
         |event: Value| {
-            if event["type"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("message.") || s.starts_with("tool."))
-            {
+            if transcript(&event) {
                 events.push(event);
             }
             std::future::ready(true)

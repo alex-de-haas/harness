@@ -65,7 +65,7 @@ async fn schedule(
 ) {
     // Register before claim so a concurrent stop/check cannot be lost.
     let lease = app.feeds.reserve(chat, actor.as_ref());
-    let Ok(Some(row)) = claim(&app, owner, chat, actor.is_none()).await else {
+    let Ok(Some(row)) = claim(&app, owner, chat, actor.is_none(), None).await else {
         return;
     };
     let user = owner.to_owned();
@@ -101,26 +101,71 @@ async fn schedule(
                 }
             }
         };
-        let result = advance(&app, &actor, &row, scoped).await;
+        let result = advance(&app, &actor, &row, scoped, &[]).await;
         drop(row);
-        match result {
-            Ok(Some(checkpoint)) => {
-                lease.wait(&app, &actor, &job, checkpoint, scoped).await;
-                drop(lease);
-                app.wake.notify_one();
-            }
-            Ok(_) => {}
-            Err(problem) => {
-                if scoped && matches!(problem.0, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
-                    external::invalidate(&app, &job).await;
+        let result = match result {
+            Ok(Some(point)) => {
+                let result = lease.wait(&app, &actor, &job, point, scoped).await;
+                if result.is_ok() {
+                    drop(lease);
+                    app.wake.notify_one();
                 }
-                let _ = defer(&app, &job, problem).await;
+                result
             }
+            Ok(None) => return,
+            Err(problem) => Err(problem),
+        };
+        if let Err(problem) = result {
+            if scoped && matches!(problem.0, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
+                external::invalidate(&app, &job).await;
+            }
+            let _ = defer(&app, &job, problem).await;
         }
     });
 }
 
-async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Option<SqliteRow>> {
+// A stream may span many observations. Recheck the same authority and
+// current queue head before each read, just as on a fresh scheduler pass.
+pub(super) async fn refresh(
+    app: &App,
+    actor: &Actor,
+    chat: &str,
+    job: &str,
+    scoped: bool,
+    provider: &Value,
+    buffered: &[Arc<Value>],
+) -> Result<Option<recovery::Checkpoint>> {
+    if !scoped {
+        if app.credentials.lock().await.get(&actor.user) != Some(&actor.token) {
+            return Ok(None);
+        }
+        if !matches!(auth::verify(app, &actor.token).await, Ok((a, _)) if a.user == actor.user) {
+            return Ok(None);
+        }
+    }
+    let Some(row) = claim(app, &actor.user, chat, scoped, Some(job)).await? else {
+        return Ok(None);
+    };
+    if saved(&row, "binding")?["provider"] != *provider {
+        return Ok(None);
+    }
+    if scoped {
+        match external::token(app, job, row.get("launch_ref"), false).await {
+            Ok(token) if token == actor.token => {}
+            Ok(_) | Err(Problem(StatusCode::FORBIDDEN, _)) => return Ok(None),
+            Err(problem) => return Err(problem),
+        }
+    }
+    advance(app, actor, &row, scoped, buffered).await
+}
+
+async fn claim(
+    app: &App,
+    owner: &str,
+    chat: &str,
+    scoped: bool,
+    following: Option<&str>,
+) -> Result<Option<SqliteRow>> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let Some(row)=sqlx::query("SELECT j.*,c.paused, g.launch_ref, EXISTS(SELECT 1 FROM external_launches l WHERE l.job=j.id AND l.owner=c.owner) AS external_start,c.selection AS current_selection,c.session_id AS current_session,
         c.binding AS current_binding, r.source,r.request,r.response,r.control,r.reserved,
@@ -147,6 +192,11 @@ async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Optio
         .bind(chat).bind(owner).bind(scoped).fetch_optional(&mut *tx).await? else{return Ok(None)};
     let opening = row.get::<bool, _>("external_start");
     let status = row.get::<&str, _>("state");
+    if let Some(job) = following
+        && (status != "running" || row.get::<&str, _>("id") != job)
+    {
+        return Ok(None);
+    }
     if scoped != row.get::<Option<&str>, _>("launch_ref").is_some() {
         return Ok(None);
     }
@@ -200,6 +250,7 @@ async fn advance(
     actor: &Actor,
     row: &SqliteRow,
     scoped: bool,
+    buffered: &[Arc<Value>],
 ) -> Result<Option<recovery::Checkpoint>> {
     let job = row.get::<&str, _>("id");
     let chat = row.get::<&str, _>("chat");
@@ -503,7 +554,14 @@ async fn advance(
     if snapshot["ref"]["id"] != job || snapshot["sessionId"] != sid {
         return Err(providers::unavailable());
     }
-    recovery::restore(&agent, job, &saved(row, "snapshot")?, &mut snapshot).await?;
+    recovery::restore_from(
+        &agent,
+        job,
+        &saved(row, "snapshot")?,
+        &mut snapshot,
+        buffered,
+    )
+    .await?;
     save(app, job, chat, &sid, &binding, &selection, &snapshot).await
 }
 
