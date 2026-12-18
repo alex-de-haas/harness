@@ -3,7 +3,7 @@
   "id": "haas.claude-code-provider",
   "name": "Claude Code Provider",
   "description": "Run the installed Claude Code CLI with isolated connections, Core tools and command approvals.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -23,7 +23,7 @@
       "apps/ollama-provider/Cargo.toml",
       "apps/ollama-provider/src/main.rs"
     ],
-    "commit": "3d997aceb4216a6100d4ca89638a32c1881aa027"
+    "commit": "183e15140cb927124c552b0309b60df1dccce595"
   },
   "runtimeProfiles": [
     {
@@ -56,8 +56,8 @@
         "release": {
           "type": "localCommand",
           "workingDirectory": "apps/claude-code-provider",
-          "setup": "node ../../scripts/install.mjs claude-code-provider windows 3d997aceb4216a6100d4ca89638a32c1881aa027 x86_64-pc-windows-msvc:9f9fc51ba2d52de7b35388814999e15f05156097ab8c231e90027673ac22af47",
-          "command": ".\\dist\\haas-claude-code-provider-3d997aceb4216a6100d4ca89638a32c1881aa027.exe",
+          "setup": "node ../../scripts/install.mjs claude-code-provider windows 183e15140cb927124c552b0309b60df1dccce595 x86_64-pc-windows-msvc:a3cbe05dfc3c3174b3d5fcff7fec61a4f33fa9bf5b46c9eb71c9db986d7bbbd9",
+          "command": ".\\dist\\haas-claude-code-provider-183e15140cb927124c552b0309b60df1dccce595.exe",
           "ports": [
             {
               "key": "http",
@@ -96,8 +96,8 @@
         "release-unix": {
           "type": "localCommand",
           "workingDirectory": "apps/claude-code-provider",
-          "setup": "node ../../scripts/install.mjs claude-code-provider unix 3d997aceb4216a6100d4ca89638a32c1881aa027 x86_64-unknown-linux-gnu:b15d848357a34467affff46ad73aaadea65b128c55aa6f2db075d8e2216f8e6d aarch64-unknown-linux-gnu:df8270bc7d3590c74655d80e2da2f80d10246770f090fb7cc8caaf4b19d72122",
-          "command": "./dist/haas-claude-code-provider-3d997aceb4216a6100d4ca89638a32c1881aa027",
+          "setup": "node ../../scripts/install.mjs claude-code-provider unix 183e15140cb927124c552b0309b60df1dccce595 x86_64-unknown-linux-gnu:aa7221c874a39c48aba3cc2e82b78abc8feecf0bcce3ce6a1b5a3446a004103c aarch64-unknown-linux-gnu:7dacd366886c9810cd1808fc7c00445ca8317fbd9a758bd3408076f8065a85ae",
+          "command": "./dist/haas-claude-code-provider-183e15140cb927124c552b0309b60df1dccce595",
           "ports": [
             {
               "key": "http",
