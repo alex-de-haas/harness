@@ -70,6 +70,7 @@ function useNarrow(max: number) {
 const pages = { pulls: 'Pull requests', profiles: 'Настройки', attention: 'Требует внимания', diagnostics: 'Диагностика' }
 type Page = keyof typeof pages | ''
 type Panel = 'area' | 'pins' | ''
+type SelectOptions = { area?: string; panel?: Panel; draft?: string; message?: string }
 
 function initialView() {
   const url = new URL(location.href)
@@ -83,7 +84,7 @@ function initialView() {
     ...current, screen, analysisProfile: undefined as Profile | undefined,
     section: screen === 'profiles' ? url.searchParams.get('section') ?? '' : '',
     area: !current.chat && /^[\w-]+$/.test(workspace) ? workspace : '',
-    panel: (panel === 'pins' && current.chat || panel === 'area' ? panel : '') as Panel,
+    panel: (panel === 'pins' && current.chat || panel === 'area' ? panel : undefined) as Panel | undefined,
   }
 }
 
@@ -94,7 +95,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const [collapsed, collapse] = useState(false)
   const [drawer, showDrawer] = useState(false)
   const [anchor, jump] = useState('')
-  const { screen, panel } = view
+  const { screen } = view
   const [action, manage] = useState<ChatAction | null>(null)
   const [areaAction, manageArea] = useState<AreaAction | null>(null)
   const [openCount, setOpenCount] = useState<number>()
@@ -112,6 +113,8 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const answers = useAnswers(history.data, history.started)
   const areaId = active?.workspaceId || history.data?.chat.workspaceId || view.area
   const area = areas.find(item => item.id === areaId)
+  // An explicit choice (including closing the panel) lasts until the next selection.
+  const panel = view.panel ?? (area && !overlay ? 'area' : '')
   const connections = useData<{ connections: Connection[] }>('connections')
   const appearance = useData<Appearance>(connections.data?.connections.some(c => c.appId) ||
     history.data?.authors || history.data?.draft ? 'appearance' : null)
@@ -120,7 +123,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const current = useRef(view)
   current.current = view
 
-  function select(chat: string, area = '', panel: Panel = '', draft = '', message = '') {
+  function select(chat: string, { area = '', panel, draft = '', message = '' }: SelectOptions = {}) {
     showDrawer(false)
     jump(message)
     setView(previous => ({ ...previous, chat, area, panel, screen: '', section: '', draft, analysisProfile: undefined }))
@@ -143,13 +146,13 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   })
   const followLink = (chat: string, draft = '') => {
     chats.refresh()
-    select(chat, '', '', draft)
+    select(chat, { draft })
   }
 
   useEffect(() => {
     const url = new URL(location.href)
     const params = {
-      chat: view.chat, workspace: view.chat ? '' : view.area, panel,
+      chat: view.chat, workspace: view.chat ? '' : view.area, panel: view.panel,
       screen, section: view.section,
     }
     for (const [key, value] of Object.entries(params)) {
@@ -159,21 +162,21 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
     url.searchParams.delete('draft')
     url.hash = ''
     window.history.replaceState(null, '', url)
-  }, [view, panel, screen])
+  }, [view, screen])
 
   const controls: AreaControls = {
     open: id => {
       const chat = id === areaId ? view.chat : list?.find(chat => chat.workspaceId === id)?.id
-      select(chat ?? '', id, 'area')
+      select(chat ?? '', { area: id, panel: 'area' })
     },
-    start: id => select('', id),
+    start: id => select('', { area: id }),
     manage: manageArea,
     update: (area, patch) => mutation.run(async () => {
       await api(workspacePath(area.id), 'PATCH', patch)
       chats.refresh()
     }),
   }
-  const togglePanel = (next: Panel) => setView(old => ({ ...old, panel: old.panel === next ? '' : next }))
+  const togglePanel = (next: Panel) => setView(old => ({ ...old, panel: panel === next ? '' : next }))
   const pinCount = history.data?.messages.filter(m => m.pinned).length ?? 0
   const pinTitle = 'Закреплённые сообщения · ' + pinCount
 
@@ -182,7 +185,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
     chats.refresh()
     const latest = current.current
     if (latest.chat !== view.chat || latest.area !== view.area || latest.screen) return
-    if (newId) select(newId, areaId, latest.panel)
+    if (newId) select(newId, { area: areaId, panel: latest.panel })
     else history.refresh()
   }
   const error = history.error || connections.error || profiles.error
@@ -198,7 +201,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
       showPulls={() => visit('pulls')} attention={screen === 'attention'} showAttention={() => visit('attention')}
       settingsActive={screen === 'profiles'}
       mobile={mobile} open={open} close={() => mobile ? showDrawer(false) : collapse(true)}
-      select={(chat, message) => select(chat, '', '', '', message)} settings={() => openSettings()}
+      select={(chat, message) => select(chat, { message })} settings={() => openSettings()}
       logout={logout} />
     <main className="flex min-w-0 flex-1 flex-col">
       <header className="bar gap-2 border-b px-3 sm:px-5">
@@ -237,7 +240,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
           onChat={followLink} catalog={catalog} onAnalyze={(profileId, draft) => {
             const profile = catalog.profiles.find(p => p.id === profileId)
             if (!profile) return
-            select('', area?.completed || area?.deleteRequestId ? '' : areaId, '', draft)
+            select('', { area: area?.completed || area?.deleteRequestId ? '' : areaId, draft })
             setView(previous => ({ ...previous, analysisProfile: profile }))
           }} />
       </Suspense> : screen === 'pulls' ? <Suspense fallback={<Loading />}>
@@ -274,7 +277,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
           </Suspense>}
           {panel === 'area' && area && <Suspense fallback={<Loading />}>
             <WorkspacePanel key={area.id} area={area} controls={controls}
-              openChat={id => select(id, area.id, overlay ? '' : 'area')}
+              openChat={id => select(id, { area: area.id })}
               overlay={overlay} close={() => togglePanel('')} changed={chats.refresh} />
           </Suspense>}
         </div>}
@@ -282,13 +285,13 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
     {action && <ManageChat action={action} close={() => manage(null)} done={deleted => {
       manage(null)
       if (deleted) save(draftKey(user, deleted), null)
-      if (deleted === current.current.chat) select('', areaId, areaId ? 'area' : '')
+      if (deleted === current.current.chat) select('', { area: areaId, panel: areaId ? 'area' : '' })
       refresh()
     }} />}
     {areaAction && <ManageArea action={areaAction} chats={list ?? []} areas={areas} close={() => manageArea(null)}
       done={(id, chat) => {
         manageArea(null)
-        if (id) select(chat ?? '', id, 'area')
+        if (id) select(chat ?? '', { area: id, panel: 'area' })
         refresh()
       }}
       deleted={area => {
