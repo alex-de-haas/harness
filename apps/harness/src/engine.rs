@@ -216,6 +216,7 @@ async fn advance(
     let mut body = saved(row, "session_body")?;
     let mut command = saved(row, "command")?;
     let reply = decisions::is_reply(row);
+    let retrying = row.get::<bool, _>("retrying");
     if status == "stopping" && command.is_null() && row.get::<Option<&str>, _>("control").is_none()
     {
         return finish_stopped(app, job).await.map(|()| None);
@@ -233,12 +234,21 @@ async fn advance(
     }
     if binding.is_null() {
         let skills = tools::profile_skills(app, actor, &selection).await?;
+        let current = saved(row, "current_binding")?;
+        let same_skills = tools::same_skills(&current, &skills);
+        // A resumed prompt may rely entirely on native history. Never move a
+        // retry into a new session unless the user requested a fresh one.
+        if retrying && transfer.is_none() && !same_skills {
+            return Err(conflict(
+                "Навыки профиля изменились. Проверьте профиль и отправьте сообщение заново.",
+            ));
+        }
         let reuse = transfer.is_none()
             && selection == saved(row, "current_selection")?
-            && tools::same_skills(&saved(row, "current_binding")?, &skills)
-            && !saved(row, "current_binding")?.is_null();
+            && same_skills
+            && !current.is_null();
         if reuse {
-            binding = saved(row, "current_binding")?;
+            binding = current;
             sid = row.get("current_session");
         } else {
             binding = providers::resolve(app, actor, &selection).await?;
@@ -385,7 +395,7 @@ async fn advance(
                 "selection":{"model":selection["model"],"reasoningEffort":selection["effort"]}});
             let mode = if let Some(mode) = transfer {
                 mode
-            } else if row.get::<bool, _>("retrying") {
+            } else if retrying {
                 row.get("context")
             } else if selection == saved(row, "current_selection")? {
                 let previous = saved(row, "current_binding")?;
@@ -419,7 +429,7 @@ async fn advance(
                     decisions::prepare_area(app, actor, row, &mut command).await?;
                 } else {
                     areas::prepare(app, actor, chat, &mut command).await?;
-                    if row.get::<bool, _>("retrying") {
+                    if retrying {
                         // Never redirect a retry to a different worktree. Current
                         // revisions and grants still come from the normal preparation.
                         decisions::check_resources(&saved(row, "retry_resources")?, &mut command)?;

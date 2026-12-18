@@ -54,10 +54,12 @@ pub(crate) fn reason(s: &Value) -> Option<String> {
         _ => "",
     };
     let mut reason = format!("Не удалось {stage}.{detail}");
-    if error["code"] == "core_rejected"
-        && let Some(status) = error["httpStatus"]
-            .as_u64()
-            .filter(|n| (400..=599).contains(n))
+    if matches!(
+        error["code"].as_str(),
+        Some("core_rejected" | "mcp_discovery_rejected")
+    ) && let Some(status) = error["httpStatus"]
+        .as_u64()
+        .filter(|n| (400..=599).contains(n))
     {
         reason.push_str(&format!(" Код HTTP {status}."));
     }

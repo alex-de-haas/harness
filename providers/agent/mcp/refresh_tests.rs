@@ -18,6 +18,7 @@ fn rule(name: &str) -> Value {
 struct Fixture {
     url: String,
     issued: AtomicUsize,
+    pause_refresh: std::sync::OnceLock<(tokio::sync::Notify, tokio::sync::Notify)>,
     approved: AtomicUsize,
     attempts: AtomicUsize,
     change: fn(&mut Value),
@@ -37,6 +38,10 @@ async fn issue(State(f): State<Arc<Fixture>>, Json(body): Json<Value>) -> Json<V
         );
         grant["catalogRevision"] = json!("catalog");
         if n > 1 {
+            if let Some((entered, proceed)) = f.pause_refresh.get() {
+                entered.notify_one();
+                proceed.notified().await;
+            }
             grant["toolRevision"] = json!("new-rules");
             (f.change)(&mut grant);
         }
@@ -84,6 +89,7 @@ async fn setup(
     let f = Arc::new(Fixture {
         url: format!("{origin}/mcp"),
         issued: AtomicUsize::new(0),
+        pause_refresh: Default::default(),
         approved: AtomicUsize::new(0),
         attempts: AtomicUsize::new(0),
         change,
@@ -152,6 +158,27 @@ async fn stale_core_access_refreshes_once_and_cannot_grant_or_restore_another_to
     let attempts = f.attempts.load(SeqCst);
     assert_eq!(call(&mcp, &app, "write").await.unwrap_err().1, DENIED.1);
     assert_eq!(f.attempts.load(SeqCst), attempts);
+}
+
+#[tokio::test]
+async fn cancellation_during_refresh_prevents_a_second_approval_or_write() {
+    for name in ["write", "approve"] {
+        let (_dir, app, mcp, f) = setup(true, |_| {}, rotate).await;
+        let (entered, proceed) = f.pause_refresh.get_or_init(Default::default);
+        let cancel = async {
+            entered.notified().await;
+            mcp.stop();
+            proceed.notify_one();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(call(&mcp, &app, name), cancel)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err().1, CONFLICT.1);
+        assert_eq!(f.attempts.load(SeqCst), 1);
+        assert_eq!(f.approved.load(SeqCst), usize::from(name == "approve"));
+    }
 }
 
 #[tokio::test]

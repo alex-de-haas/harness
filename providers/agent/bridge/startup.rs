@@ -90,7 +90,7 @@ impl<'a> Startup<'a> {
             "code":error.1, "message":error.2, "delivery":"not_sent", "stage":self.stage,
             "attempts":self.attempts, "retryable":transient(error)
         });
-        if error.1 == "core_rejected" {
+        if matches!(error.1, "core_rejected" | "mcp_discovery_rejected") {
             detail["httpStatus"] = error.0.as_u16().into();
         }
         detail
@@ -100,7 +100,9 @@ impl<'a> Startup<'a> {
 fn transient(error: Problem) -> bool {
     match error.1 {
         "startup_timeout" | "startup_transport" | "upstream_unavailable" => true,
-        "core_rejected" => matches!(error.0.as_u16(), 408 | 500 | 502 | 503 | 504),
+        "core_rejected" | "mcp_discovery_rejected" => {
+            matches!(error.0.as_u16(), 408 | 500 | 502 | 503 | 504)
+        }
         _ => false,
     }
 }
@@ -182,6 +184,65 @@ mod tests {
         assert_eq!(calls[0], calls[1]);
         assert_eq!(calls[2], calls[3]);
         assert_ne!(calls[0], calls[2]);
+    }
+
+    #[tokio::test]
+    async fn discovery_retries_service_failure_but_not_refusal_or_invalid_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::test_app(tmp.path(), &origin).await;
+        let grant = json!({"url":format!("{origin}/mcp"), "token":"key",
+            "expiresAt":"2099-01-01T00:00:00Z","catalogRevision":"catalog","toolRevision":"rules",
+            "toolRules":[{"name":"read","mode":"run","digest":"a".repeat(64)}]});
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = requests.clone();
+        let api = Router::new()
+            .route(
+                "/api/internal/apps/{app}/agent/mcp/token",
+                post(move || async move { Json(grant) }),
+            )
+            .route(
+                "/mcp",
+                post(move |Json(body): Json<Value>| {
+                    let calls = calls.clone();
+                    async move {
+                        let result = match body["method"].as_str().unwrap() {
+                            "initialize" => json!({}),
+                            "notifications/initialized" => {
+                                return StatusCode::ACCEPTED.into_response();
+                            }
+                            "tools/list" => match calls.fetch_add(1, Ordering::SeqCst) {
+                                0 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                                1 => json!({"tools":[]}),
+                                2 => return StatusCode::FORBIDDEN.into_response(),
+                                3 => json!({"tools":false}),
+                                _ => panic!("unexpected discovery attempt"),
+                            },
+                            _ => panic!("unexpected tool execution"),
+                        };
+                        Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+                            .into_response()
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        let selection = json!({"targets":[{"target":{"kind":"core"}}]});
+        let mut start = Startup::new("run");
+        start.stage("mcp");
+        let load = || mcp::Mcp::load(&app, "run", &selection);
+        start.retry(load).await.unwrap();
+        assert_eq!(start.attempts, 2);
+        for code in ["mcp_discovery_rejected", "mcp_unavailable"] {
+            let mut start = Startup::new("run");
+            start.stage("mcp");
+            let err = start.retry(load).await.err().unwrap();
+            assert_eq!(err.1, code);
+            assert_eq!(start.attempts, 1);
+            assert_eq!(start.failure(err)["retryable"], false);
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        server.abort();
     }
 
     #[tokio::test]

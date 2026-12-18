@@ -132,6 +132,76 @@ async fn retry_uses_original_inputs_once_and_keeps_each_run_separate() {
 }
 
 #[tokio::test]
+async fn retry_rejects_profile_skill_changes_before_starting_a_new_session() {
+    let f = Fixture::new().await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let catalog = f.get("/api/connections", "owner", StatusCode::OK).await;
+    let mut profile = json!({"name":"reviewer","connectionId":catalog["connections"][0]["id"],
+        "model":"model","effort":"high","instructions":"Review"});
+    let created = f
+        .post("/api/profiles", "owner", &profile, StatusCode::OK)
+        .await;
+    let opening = json!({"requestId":id(),"connectionId":profile["connectionId"],"model":"model",
+        "effort":"high","profileId":created["id"],"text":"Propose a plan"});
+    let chat = f
+        .post("/api/chats", "owner", &opening, StatusCode::OK)
+        .await;
+    let path = format!("/api/chats/{}", chat["id"].as_str().unwrap());
+    f.finished(&path, 1).await;
+
+    f.log.lock().await.scenario = Scenario::Unsent;
+    let messages = format!("{path}/messages");
+    f.post(
+        &messages,
+        "owner",
+        &json!({"requestId":id(),"text":"Implement that plan"}),
+        StatusCode::OK,
+    )
+    .await;
+    let failed = f
+        .wait_for(&path, |v| v["messages"][2]["retryable"] == true)
+        .await;
+    let job = failed["messages"][2]["id"].as_str().unwrap();
+
+    profile["skillIds"] = json!(["a".repeat(64)]);
+    f.send(
+        Request::put(format!("/api/profiles/{}", created["id"].as_str().unwrap()))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header("X-Harness-Request", "1")
+            .body(Body::from(profile.to_string()))
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    f.log.lock().await.scenario = Scenario::Complete;
+    f.post(
+        &format!("{messages}/{job}/retry"),
+        "owner",
+        &json!({"requestId":id()}),
+        StatusCode::OK,
+    )
+    .await;
+    let result = f
+        .wait_for(&path, |v| {
+            v["chat"]["status"] == "error" || v["chat"]["status"] == "idle"
+        })
+        .await;
+    assert_eq!(result["chat"]["paused"], true);
+    assert_eq!(
+        result["chat"]["error"],
+        "Навыки профиля изменились. Проверьте профиль и отправьте сообщение заново."
+    );
+    {
+        let log = f.log.lock().await;
+        assert_eq!(log.sessions.len(), 1);
+        assert_eq!(log.turns.len(), 2);
+        assert_eq!(log.turns[1].1["continuation"], "resume");
+    }
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
 async fn rejects_uncertain_interrupted_or_superseded_retries() {
     let f = Fixture::new().await;
     f.log.lock().await.scenario = Scenario::Unsent;

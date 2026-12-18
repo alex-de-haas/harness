@@ -3,6 +3,7 @@
 use super::*;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const VERSION: &str = "2025-06-18";
@@ -18,6 +19,7 @@ const UNKNOWN: Problem = Problem(
 );
 
 pub struct Mcp {
+    stopped: AtomicBool,
     routes: Vec<Route>,
     tools: BTreeMap<String, Tool>,
 }
@@ -222,7 +224,11 @@ impl Mcp {
             }
             routes.push(route);
         }
-        Ok(Self { routes, tools })
+        Ok(Self {
+            routes,
+            tools,
+            stopped: AtomicBool::new(false),
+        })
     }
 
     pub(super) fn acquisition(&self, alias: &str) -> Option<&str> {
@@ -243,27 +249,40 @@ impl Mcp {
         self.tools.values().map(|t| t.definition.clone()).collect()
     }
 
+    // A grant refresh or approval may outlive the run. Stop new dispatches
+    // while still allowing an in-flight write to report its actual outcome.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    fn check_running(&self) -> Result<()> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(CONFLICT);
+        }
+        Ok(())
+    }
+
     pub async fn call(&self, app: &App, name: &str, args: &Value) -> Result<Value> {
+        self.check_running()?;
         let tool = self.tools.get(name).ok_or(DENIED)?;
         if !args.is_object() {
             return Err(INVALID);
         }
         let route = &self.routes[tool.index];
         let session = route.current(app, tool, None).await?;
-        let result = route.invoke(app, &session, tool, args).await;
+        let result = self.invoke(app, &session, tool, args).await;
         if !matches!(&result, Err(p) if p.1 == "mcp_access_denied") {
             return result;
         }
         // Only Core can attest rejection before dispatch. Retry once using
         // the same admission and arguments, never a previously issued ticket.
+        self.check_running()?;
         let fresh = route
             .current(app, tool, Some(&session.grant["token"]))
             .await?;
-        route.invoke(app, &fresh, tool, args).await
+        self.invoke(app, &fresh, tool, args).await
     }
-}
 
-impl Route {
     async fn invoke(
         &self,
         app: &App,
@@ -271,6 +290,8 @@ impl Route {
         tool: &Tool,
         args: &Value,
     ) -> Result<Value> {
+        self.check_running()?;
+        let route = &self.routes[tool.index];
         let original = string(&session.grant["token"])?;
         let args = json!({"name":tool.name,"arguments":args});
         let mut token = original.to_owned();
@@ -283,10 +304,10 @@ impl Route {
                     }),
                 )
                 .await;
-            if self.core() && matches!(&approval, Err(p) if p.0 == StatusCode::FORBIDDEN) {
+            if route.core() && matches!(&approval, Err(p) if p.0 == StatusCode::FORBIDDEN) {
                 // Refusal and expiry can look identical here. Do not prompt
                 // again. The next invocation must check the current grant.
-                let mut cache = self.cached.lock().await;
+                let mut cache = route.cached.lock().await;
                 if cache
                     .session
                     .as_ref()
@@ -296,11 +317,12 @@ impl Route {
                 }
             }
             let approval = approval?;
+            self.check_running()?;
             token = string(&approval["token"])?.to_owned();
             if token == original {
                 return Err(DENIED);
             }
-            if !self.core() {
+            if !route.core() {
                 // App tickets are relay-only. Only Core may redeem them, for
                 // exactly the approved arguments. Never retry a lost response.
                 let answer = app
@@ -324,7 +346,7 @@ impl Route {
         }
         match session.rpc(app, "tools/call", args, &token).await {
             Ok((result, _)) if result.is_object() => Ok(result),
-            Err(p) if self.core() && p.0 == StatusCode::FORBIDDEN => Err(p),
+            Err(p) if route.core() && p.0 == StatusCode::FORBIDDEN => Err(p),
             Err(p) if p.1 == "mcp_request_rejected" => Err(p),
             // App-provided annotations are not evidence of no effects. A
             // failed Core read can be reported to the model without replay.
@@ -336,7 +358,9 @@ impl Route {
             _ => Err(UNKNOWN),
         }
     }
+}
 
+impl Route {
     fn core(&self) -> bool {
         self.request["target"]["kind"] == "core"
     }
@@ -550,7 +574,14 @@ impl Session {
             return Err(forbidden(response).await);
         }
         if !response.status().is_success() {
-            return Err(UNAVAILABLE);
+            if method == "tools/call" {
+                return Err(UNAVAILABLE);
+            }
+            return Err(Problem(
+                response.status(),
+                "mcp_discovery_rejected",
+                UNAVAILABLE.2,
+            ));
         }
         if notification {
             return Ok((Value::Null, None));

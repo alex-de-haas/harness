@@ -40,6 +40,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
             inflight: HashMap::new(),
         };
         let result = driver.run(&job, &mut snap, &mut rx, events).await;
+        driver.tools.stop_dispatch();
         if result.is_err() {
             let _ = driver.cmd.try_send(native::Command::Cancel);
         }
@@ -341,13 +342,15 @@ impl Driver<'_> {
                         Ok(Err((stage, reason))) => eprintln!("heartbeat cancel run={run} stage={stage:?} reason={reason:?}"),
                         Err(_) => eprintln!("heartbeat cancel run={run} stage=Worker reason=TaskFailed"),
                     }
+                    self.tools.stop_dispatch();
                     stopping=true;
                     self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;
                 },
-                _=&mut deadline,if !stopping=>{stopping=true;self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;},
+                _=&mut deadline,if !stopping=>{self.tools.stop_dispatch();stopping=true;self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;},
                 Some(call)=self.calls.join_next()=>{
                     let (id,key,response)=call.map_err(|_|CONFLICT)?;
                     if response.uncertain {
+                        self.tools.stop_dispatch();
                         stopping=true;
                         s["liveInput"]=false.into();
                         s["phase"]=json!("cancelling");
@@ -379,6 +382,7 @@ impl Driver<'_> {
                 Some(input)=rx.recv(),if ended.is_none()=>{
                     let key=input.body["decisionId"].as_str().or(input.body["requestId"].as_str()).ok_or(INVALID)?.to_owned();
                     if input.op=="runs.cancel"{
+                        self.tools.stop_dispatch();
                         if !stopping{self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;}
                         stopping=true;
                         s["liveInput"]=false.into();
@@ -407,6 +411,7 @@ impl Driver<'_> {
                     let Some(event)=event else{return Ok("unknown")};
                     if stopping && event["type"]=="request"{continue}
                     ended=self.event(s,event).await?;
+                    if ended.is_some() {self.tools.stop_dispatch();}
                 }
             }
         }

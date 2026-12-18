@@ -25,6 +25,10 @@ pub struct ToolResponse {
     pub leases: Vec<Value>,
 }
 impl Bridge {
+    pub fn stop_dispatch(&self) {
+        self.mcp.stop();
+    }
+
     fn contains(&self, name: &str) -> bool {
         self.services.iter().any(|v| v["name"] == name)
     }
