@@ -124,6 +124,8 @@ async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Optio
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let Some(row)=sqlx::query("SELECT j.*,c.paused, g.launch_ref, EXISTS(SELECT 1 FROM external_launches l WHERE l.job=j.id AND l.owner=c.owner) AS external_start,c.selection AS current_selection,c.session_id AS current_session,
         c.binding AS current_binding, r.source,r.request,r.response,r.control,r.reserved,
+        x.job IS NOT NULL AS external_resume, root.command->>'configurationRevision' AS resume_configuration,
+        root.session_body AS original_body,
         r.generation,r.decision,r.revision AS decision_rev,
         json_extract(original.snapshot,'$.configurationRevision') AS configuration,
         json_extract(original.command,'$.resources') AS original_resources,
@@ -131,10 +133,12 @@ async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Optio
         json_extract(src.binding,'$.provider') AS live_provider
         FROM jobs j JOIN chats c ON c.id=j.chat
         LEFT JOIN external_launch_grants g ON g.job=j.id AND g.revoked=0
+        LEFT JOIN external_continuations x ON x.job=j.id
+        LEFT JOIN jobs root ON root.id=j.chat AND x.job IS NOT NULL
         LEFT JOIN decision_replies r ON r.job=j.id LEFT JOIN jobs original ON original.id=r.source
         LEFT JOIN live_inputs l ON l.job=j.id LEFT JOIN jobs src ON src.id=l.source
-        WHERE j.chat=? AND c.owner=? AND (?=0 OR j.id=j.chat) AND j.state IN ('queued','starting','running','stopping')
-        AND (j.state!='queued' OR l.job IS NOT NULL OR NOT EXISTS(SELECT 1 FROM areas w JOIN area_chats m ON w.id=m.area
+        WHERE j.chat=? AND c.owner=? AND (?=0 OR g.job IS NOT NULL) AND j.state IN ('queued','starting','running','stopping')
+        AND (j.state!='queued' OR l.job IS NOT NULL OR x.job IS NOT NULL OR NOT EXISTS(SELECT 1 FROM areas w JOIN area_chats m ON w.id=m.area
               WHERE m.chat=c.id AND (w.deletion IS NOT NULL OR w.preparing IS NOT NULL OR w.completed=1)))
         ORDER BY CASE WHEN j.state='stopping' THEN 0
           WHEN l.job IS NOT NULL AND j.retry_at<=unixepoch() THEN 1 ELSE 2 END,j.seq LIMIT 1")
@@ -145,7 +149,8 @@ async fn claim(app: &App, owner: &str, chat: &str, scoped: bool) -> Result<Optio
         return Ok(None);
     }
     if scoped {
-        if !opening || row.get::<&str, _>("id") != chat {
+        if !opening || (row.get::<&str, _>("id") != chat && !row.get::<bool, _>("external_resume"))
+        {
             return Ok(None);
         }
     } else if opening && matches!(status, "queued" | "starting") {
@@ -219,6 +224,10 @@ async fn advance(
         reply && !row.get::<bool, _>("reserved") && row.get::<Option<&str>, _>("control").is_some();
     if matches!(status, "queued" | "starting") && command.is_null() && !recovering_reply {
         delegation::check_assignment(&app.db, job).await?;
+    }
+    let resume = row.get::<bool, _>("external_resume");
+    if resume && (binding.is_null() || sid != chat || !body.is_null()) {
+        return Err(conflict("Исходная сессия MCP недоступна"));
     }
     if binding.is_null() {
         let skills = tools::profile_skills(app, actor, &selection).await?;
@@ -323,6 +332,23 @@ async fn advance(
             } else {
                 agent.session(&sid).await?
             };
+            if resume {
+                let target = providers::qualified(
+                    &session["ref"]["provider"],
+                    &session["configuration"]["connection"],
+                );
+                if session["nativeState"] != "available"
+                    || !session["activeRun"].is_null()
+                    || providers::fingerprint(&target) != selection["connectionId"]
+                    || session["configurationRevision"].as_str()
+                        != row.get::<Option<&str>, _>("resume_configuration")
+                    || session["configuration"] != saved(row, "original_body")?["configuration"]
+                {
+                    return Err(conflict(
+                        "Конфигурация или состояние исходной сессии MCP изменились",
+                    ));
+                }
+            }
             if reply {
                 decisions::check_session(row, &session)?;
                 let skills = tools::profile_skills(app, actor, &selection).await?;

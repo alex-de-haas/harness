@@ -5,6 +5,7 @@ use crate::{delegation, providers};
 use direct::Direct;
 use std::time::Duration;
 
+pub(super) mod continuation;
 mod direct;
 mod options;
 #[cfg(test)]
@@ -21,12 +22,15 @@ pub(super) async fn dispatch(app: &App, caller: &Caller, op: &str, input: &Value
             }
             options::list(app, caller, op == "launch.options").await
         }
+        "sessions.start" if input.get("continuation").is_some() => {
+            continuation::start(app, caller, input).await
+        }
         "sessions.start" => {
             let opening = Opening::parse(&caller.user, &caller.actor, input)?;
             opening.preflight(app, caller).await?;
             caller.revalidate(app).await?;
             opening
-                .enqueue(&app.db, grants::retain(app, caller, &opening.id))
+                .enqueue(&app.db, grants::retain(app, caller, &opening.id, None))
                 .await?;
             app.wake.notify_one();
             let reference = json!({"provider":caller.provider, "id":opening.id});
@@ -86,10 +90,7 @@ impl<'a> Opening<'a> {
             .filter(|s| !s.is_empty())
             .ok_or_else(denied)?;
         let request = uuid(&input["requestId"])?;
-        let prompt = input["prompt"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 32768)
-            .ok_or_else(invalid)?;
+        let prompt = prompt(input)?;
         let (choice, fingerprint) = if input["direct"].is_null() {
             let profile = uuid(&input["profileId"])?;
             let revision = input["profileRevision"]
@@ -120,33 +121,12 @@ impl<'a> Opening<'a> {
         })
     }
 
-    async fn replay(&self, db: &mut sqlx::SqliteConnection) -> Result<bool> {
-        if let Some((fingerprint, live)) = sqlx::query_as::<_, (String, bool)>(
-            "SELECT l.fingerprint, EXISTS(SELECT 1 FROM jobs j JOIN chats c ON c.id=j.chat
-             WHERE j.id=l.job AND j.chat=l.job AND c.owner=l.owner)
-             FROM external_launches l WHERE l.job=?",
-        )
-        .bind(&self.id)
-        .fetch_optional(db)
-        .await?
-        {
-            if fingerprint != self.fingerprint {
-                return Err(conflict());
-            }
-            if !live {
-                return Err(missing());
-            }
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     async fn preflight(&self, app: &App, caller: &Caller) -> Result<()> {
         let Choice::Direct(direct) = &self.choice else {
             return Ok(());
         };
         let mut tx = app.db.begin().await?;
-        if self.replay(&mut tx).await? {
+        if replay(&mut tx, &self.id, &self.id, &self.fingerprint).await? {
             return Ok(());
         }
         // Never consult providers for a connection without the owner's opt-in.
@@ -193,7 +173,7 @@ impl<'a> Opening<'a> {
         // Repeat receipt and consent checks under the writer lock. Grants may
         // change while the provider directory and models are being fetched.
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-        if self.replay(&mut tx).await? {
+        if replay(&mut tx, &self.id, &self.id, &self.fingerprint).await? {
             tx.commit().await?;
             return Ok(());
         }
@@ -236,19 +216,63 @@ impl<'a> Opening<'a> {
         if let Choice::Direct(direct) = &self.choice {
             direct.record(&mut tx, &self.id).await?;
         }
-        // Redeem only after all local checks and inserts. Keep the writer lock
-        // across this one bounded call so a concurrent profile revocation
-        // cannot orphan the grant. Core's retain is idempotent on a crash or
-        // lost reply before commit. Never wait for the full bridge timeout.
-        let reference = tokio::time::timeout(Duration::from_secs(3), retain)
-            .await
-            .map_err(|_| unavailable())??;
-        sqlx::query("INSERT INTO external_launch_grants(job,launch_ref) VALUES(?,?)")
-            .bind(&self.id)
-            .bind(reference)
-            .execute(&mut *tx)
-            .await?;
+        retain_grant(&mut tx, &self.id, retain).await?;
         tx.commit().await?;
         Ok(())
     }
+}
+
+fn prompt(input: &Value) -> Result<&str> {
+    input["prompt"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 32768)
+        .ok_or_else(invalid)
+}
+
+async fn replay(
+    db: &mut sqlx::SqliteConnection,
+    id: &str,
+    chat: &str,
+    expected: &str,
+) -> Result<bool> {
+    if let Some((fingerprint, live)) = sqlx::query_as::<_, (String, bool)>(
+        "SELECT l.fingerprint, EXISTS(SELECT 1 FROM jobs j JOIN chats c ON c.id=j.chat
+             WHERE j.id=l.job AND j.chat=? AND c.owner=l.owner)
+             FROM external_launches l WHERE l.job=?",
+    )
+    .bind(chat)
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    {
+        if fingerprint != expected {
+            return Err(conflict());
+        }
+        if !live {
+            return Err(missing());
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn retain_grant(
+    db: &mut sqlx::SqliteConnection,
+    id: &str,
+    retain: impl Future<Output = Result<String>>,
+) -> Result<()> {
+    // Redeem only after all local checks and inserts. Keep the writer lock
+    // across this one bounded call so a concurrent profile revocation
+    // cannot orphan the grant. Core's retain is idempotent on a crash or
+    // lost reply before commit. Never wait for the full bridge timeout.
+    let reference = tokio::time::timeout(Duration::from_secs(3), retain)
+        .await
+        .map_err(|_| unavailable())??;
+    sqlx::query("INSERT INTO external_launch_grants(job,launch_ref) VALUES(?,?)")
+        .bind(id)
+        .bind(reference)
+        .execute(db)
+        .await?;
+
+    Ok(())
 }
