@@ -18,6 +18,7 @@ test('navigation keeps related chats together and finds messages outside the vis
     const send = json => route.fulfill({ json })
     if (path === 'auth/me') return send({ active: true, userId: 'u1', appId: 'haas.harness', hostRole: 'host.admin' })
     if (path === 'chats') return send({ chats, workspaces })
+    if (path === 'workspaces/w') return send({ workspace: workspaces[0] })
     if (path.startsWith('chats/')) return send({
       chat: chats.find(c => c.id === path.slice(6)), messages: [message], queue: [],
     })

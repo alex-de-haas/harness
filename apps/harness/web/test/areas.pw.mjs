@@ -127,6 +127,42 @@ async function progressFixture(page) {
   return { state, calls }
 }
 
+test('workspace details open alongside a workspace or its chat and respect manual choices', async ({ page }) => {
+  await mock(page)
+  await page.goto('/?workspace=w')
+  const nav = page.getByRole('navigation')
+  const details = page.getByText('feat/design')
+  const toggle = btn(page, 'Рабочая область')
+  await expect(details).toBeVisible()
+  await toggle.click()
+  const refreshed = page.waitForResponse('**/api/chats')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await refreshed
+  await expect(details).toBeHidden()
+  await nav.getByText('Активная сессия').click()
+  await expect(details).toBeVisible()
+  await btn(page, 'Закреплённые сообщения · 0').click()
+  await expect(page.getByText('Закреплено · 0')).toBeVisible()
+  await expect(details).toBeHidden()
+  await toggle.click()
+  await expect(details).toBeVisible()
+  await nav.getByText('Вопрос').click()
+  await expect(page.getByRole('heading', { name: 'Вопрос' })).toBeVisible()
+  await expect(details).toBeHidden()
+})
+
+test('workspace chats stay unobstructed when details would cover the conversation', async ({ page }) => {
+  await mock(page)
+  await page.setViewportSize({ width: 390, height: 800 })
+  await page.goto('/?chat=chat')
+  const toggle = btn(page, 'Рабочая область')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  await expect(page.getByRole('dialog', { name: 'Рабочая область' })).toBeVisible()
+  await btn(page, 'Закрыть панель').click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+})
+
 test('workspace progress shows parallel work and results without changing the workspace', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 920 })
   const { calls } = await progressFixture(page)
@@ -138,6 +174,7 @@ test('workspace progress shows parallel work and results without changing the wo
   await expect(plan.getByText('У документа есть несохранённые правки.')).toBeVisible()
   await expect(plan.getByText(/Выбрать, сохранять ли черновик/)).toBeVisible()
   await expect(plan.getByText('Определить сценарии сравнения')).toBeHidden()
+  await expect(plan.getByText('Проверить на телефоне')).toBeHidden()
   await page.evaluate(() => document.fonts.ready)
   await page.locator('.workspace-detail').screenshot({ path: testInfo.outputPath('progress.png') })
   await plan.getByText('Подготовка').click()
@@ -150,6 +187,40 @@ test('workspace progress shows parallel work and results without changing the wo
   await expect(plan.getByText('Подсветить правки в тексте')).toBeHidden()
   await expect(plan.getByRole('progressbar')).toBeVisible()
   expect(calls).toEqual([])
+})
+
+test('progress expands each started, unfinished phase by default', async ({ page }) => {
+  const { state } = await progressFixture(page)
+  const steps = [
+    { id: 'a', title: 'Выбрать формат', phase: 'План', status: 'completed' },
+    { id: 'b', title: 'Согласовать макет', phase: 'План', status: 'completed' },
+    { id: 'c', title: 'Уточнить сроки', phase: 'План', status: 'pending' },
+    { id: 'd', title: 'Добавить историю', phase: 'Разработка', status: 'pending' },
+    { id: 'e', title: 'Проверить на телефоне', phase: 'Проверка', status: 'pending' },
+  ]
+  state.payload.progress.steps = steps
+  await page.goto('/?chat=tests')
+  const plan = page.getByRole('region', { name: 'Прогресс работы' })
+  await expect(plan.getByText('Уточнить сроки')).toBeVisible()
+  await expect(plan.getByText('Добавить историю')).toBeHidden()
+  await expect(plan.getByText('Проверить на телефоне')).toBeHidden()
+  await plan.getByText('Проверка').click()
+  await expect(plan.getByText('Проверить на телефоне')).toBeVisible()
+
+  steps[2].status = 'in_progress'
+  steps[3].status = 'in_progress'
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(plan.getByText('В работе · 2')).toBeVisible()
+  await expect(plan.getByText('Уточнить сроки')).toBeVisible()
+  await expect(plan.getByText('Добавить историю')).toBeVisible()
+  await expect(plan.getByText('Проверить на телефоне')).toBeVisible()
+
+  steps[2].status = 'skipped'
+  steps[3].status = 'blocked'
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(plan.getByText('Заблокировано · 1')).toBeVisible()
+  await expect(plan.getByText('Уточнить сроки')).toBeHidden()
+  await expect(plan.getByText('Добавить историю')).toBeVisible()
 })
 
 test('progress reflects new and closed plans, recovers from errors and forgets absent plans', async ({ page }) => {
