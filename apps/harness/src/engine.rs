@@ -679,9 +679,10 @@ async fn save(
     if !recovery::uncertain(snapshot) {
         external::record_observation(&mut tx, job, changed.rows_affected() > 0).await?;
     }
+    let mut refresh_sources = false;
     if changed.rows_affected() > 0 {
         diagnostics::observe(&mut tx, job, snapshot).await?;
-        areas::discovery::observe(&mut tx, job, snapshot, state).await?;
+        refresh_sources = areas::discovery::observe(&mut tx, job, snapshot, state).await?;
         let problem = (state == "failed").then_some(if snapshot["effects"]["unresolvedCallIds"].as_array().is_some_and(|ids|!ids.is_empty()){
             "Результат вызова инструмента неизвестен. Очередь приостановлена. Проверьте изменения перед продолжением."
         }else if snapshot["deliveryOutcome"]=="unknown"{
@@ -702,6 +703,9 @@ async fn save(
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
+    if refresh_sources {
+        app.views.invalidate().await;
+    }
     Ok(if checking {
         None
     } else {

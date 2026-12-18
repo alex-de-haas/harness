@@ -1,7 +1,8 @@
 import { useContext, useState } from 'react'
-import { AppWindow, ArrowRightLeft, Cpu, RotateCcw } from 'lucide-react'
+import { AppWindow, ArrowRightLeft, Cpu, LoaderCircle, RotateCcw } from 'lucide-react'
 import { api, HttpError, requestId } from './api'
 import { useAction } from './data'
+import { coreComponentId } from './WorkspaceSources'
 import { Checkbox } from './controls'
 import { Button, Directory, Logo, Modal, ProviderIcon, cn, iconSource } from './ui'
 import { workspacePath, type Activation, type Inspection } from './workspaces'
@@ -28,19 +29,61 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
   const directory = useContext(Directory)
   const { busy, run } = useAction()
   const [operation, setOperation] = useState<SwitchRequest>()
+  const [reviewing, preview] = useState<Set<string>>()
   const [accept, check] = useState(false)
   const path = workspacePath(data.workspace.id) + '/activation/'
   const trees = data.detail?.worktrees ?? []
   const apps = new Map(trees.flatMap(tree => tree.apps.map(app => [app.appId, app] as const)))
   const live = (data.activations ?? []).filter(a => !['returned', 'cancelled'].includes(a.phase))
   const hasCore = trees.some(tree => tree.core) || live.some(a => a.coreWorktreeId)
-  if (hasCore) apps.set('hosty:core', { appId: 'hosty:core', name: 'Ядро', installed: true })
+  const boundCore = (worktreeId?: string) => trees.some(tree => tree.core && tree.id === worktreeId)
+  if (hasCore) apps.set(coreComponentId, { appId: coreComponentId, name: 'Hosty Core', installed: true })
   const waiting = live.find(a => a.phase !== 'active')
   const active = new Set(live.filter(a => a.phase === 'active').flatMap(a => {
     const { apps, core } = targets(a)
-    return core ? [...apps, 'hosty:core'] : apps
+    return core ? [...apps, coreComponentId] : apps
   }))
 
+  const plan = (selection: Selection) => api<Review>(path + 'plan', 'POST', { selection })
+  const reviewSwitch = async (before: Review, chosen: Set<string>, id: string) => {
+    // Core defaults to all eligible apps and requires explicit exclusions for
+    // unavailable apps. Keep the payload stable for a retained preparation.
+    const excluded = before.plan.participants
+      .filter(p => p.kind === 'app' && !chosen.has(p.id))
+      .map(p => p.id).sort().map(appId => ({ appId, selected: false }))
+    const coreSelected = chosen.has(coreComponentId)
+    const selection: Selection = { coreSelected, ...(excluded.length ? { apps: excluded } : {}) }
+    try {
+      const review = await plan(selection)
+      // The digest covers the resolved checkout. Preserve the selection shape
+      // for retries, but reject a new source if the host changed between plans.
+      if (coreSelected) {
+        const expected = waiting?.coreWorktreeId ?? before.plan.participants.find(p => p.kind === 'core')?.worktreeId
+        const resolved = review.plan.participants.find(p => p.kind === 'core')
+        if (!expected || !resolved?.selected || resolved.worktreeId !== expected) {
+          setOperation(undefined)
+          refresh()
+          throw new Error('Изменилась рабочая копия ядра. Проверьте компоненты заново.')
+        }
+      }
+      const coreDenied = operation?.kind === 'apply' && operation.coreDenied
+      setOperation({ kind: 'apply', selection, requestId: id, review, coreDenied })
+    } catch (error) {
+      if (!coreSelected || !(error instanceof HttpError) || error.status !== 403 || waiting) throw error
+      const fallback = { ...selection, coreSelected: false }
+      const review = await plan(fallback)
+      setOperation({ kind: 'apply', selection: fallback, requestId: id, review, coreDenied: true })
+    }
+  }
+  const toggle = (id: string) => run(async () => {
+    if (operation?.kind !== 'apply' || waiting) return
+    const chosen = new Set(operation.review.plan.participants.filter(p => p.selected).map(p => p.id))
+    if (chosen.has(id)) chosen.delete(id)
+    else chosen.add(id)
+    preview(chosen)
+    try { await reviewSwitch(operation.review, chosen, requestId()) }
+    finally { preview(undefined) }
+  })
   const prepare = () => run(async () => {
     check(false)
     if (waiting && waiting.phase !== 'preparing') {
@@ -54,30 +97,18 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
       setOperation({ kind: 'return', commands })
       return
     }
-    // A monorepo may contain Core even when it was attached through an
-    // application. Discover it without requesting Core switch permissions.
-    let selection: Selection = { coreSelected: false }
-    const plan = () => api<Review>(path + 'plan', 'POST', { selection })
-    let review = await plan()
-    let coreDenied = false
-    const core = review.plan.participants.find(p => p.kind === 'core')
-    // Core requires explicit deselection of unavailable apps and an exact
-    // digest for the selection the user reviewed.
-    const unavailable = review.plan.participants.filter(p => p.kind === 'app' && !p.selected)
-    if (unavailable.length) {
-      selection = { ...selection, apps: unavailable.map(p => ({ appId: p.id, selected: false })) }
-      review = await plan()
-    }
-    if (core && !core.unavailable) {
-      selection = { ...selection, coreSelected: true }
-      try { review = await plan() }
-      catch (error) {
-        if (!(error instanceof HttpError) || error.status !== 403) throw error
-        selection = { ...selection, coreSelected: false }
-        coreDenied = true
-      }
-    }
-    setOperation({ kind: 'apply', selection, requestId: waiting?.id ?? requestId(), review, coreDenied })
+    // Discovery also lists Core when an app happens to share its repository.
+    // Only an explicit binding can preselect it for the user.
+    const initial = { coreSelected: false }
+    const review = await plan(initial)
+    const participants = review.plan.participants
+    const chosen = new Set(waiting?.apps ?? participants.filter(p => p.kind === 'app' && p.selected).map(p => p.id))
+    const core = participants.find(p => p.kind === 'core')
+    if (waiting ? waiting.coreWorktreeId : core && !core.unavailable && boundCore(core.worktreeId)) chosen.add(coreComponentId)
+    const id = waiting?.id ?? requestId()
+    if (!chosen.has(coreComponentId) && participants.every(p => p.kind !== 'app' || chosen.has(p.id))) {
+      setOperation({ kind: 'apply', selection: initial, requestId: id, review })
+    } else await reviewSwitch(review, chosen, id)
   })
   const submit = () => run(async () => {
     if (!operation) return
@@ -100,11 +131,11 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
 
   return <section>
     <h3 className="workspace-label">
-      Приложения<span>{apps.size}</span>
+      Компоненты<span>{apps.size}</span>
     </h3>
     {[...apps.values()].map(app => {
       const current = active.has(app.appId)
-      const Icon = app.appId === 'hosty:core' ? Cpu : AppWindow
+      const Icon = app.appId === coreComponentId ? Cpu : AppWindow
       return <div key={app.appId} className="workspace-app">
         {app.appId === 'haas.harness' ? <Logo className="size-[23px] rounded-md" />
           : iconSource(directory, app.appId) || app.appId.includes('provider')
@@ -119,34 +150,49 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
         </div>
       </div>
     })}
-    {!apps.size && <p className="text-xs text-muted">Добавьте репозиторий, чтобы подключить приложение.</p>}
+    {!apps.size && <p className="text-xs text-muted">Добавьте репозиторий, чтобы подключить ядро или приложение.</p>}
     {waiting && <p role="status" className={waiting.error ? 'text-danger' : 'text-muted'}>
-      {waiting.error || 'Переключение приложений…'}
+      {waiting.error || 'Переключение компонентов…'}
     </p>}
     {(apps.size > 0 || live.length > 0) && <Button variant="outline" size="sm" className="workspace-switch" onClick={prepare}
       disabled={busy || !!data.workspace.deleteRequestId || !!data.workspace.pendingAppId || data.activationsUnavailable}>
       {active.size && !waiting ? <RotateCcw /> : <ArrowRightLeft />}
-      {waiting ? 'Продолжить переключение' : active.size ? 'Вернуть все обратно' : 'Переключить все на эту область'}
+      {waiting ? 'Продолжить переключение' : active.size ? 'Вернуть все обратно' : 'Переключить компоненты'}
     </Button>}
     {data.activationsUnavailable && <p className="text-caution">Состояние переключения недоступно</p>}
-    {operation && <Modal title={operation.kind === 'apply' ? 'Переключить приложения?' : 'Вернуть приложения?'}
+    {operation && <Modal title={operation.kind === 'apply' ? 'Переключить компоненты?' : 'Вернуть компоненты?'}
       close={() => { if (!busy) setOperation(undefined) }}>
       <div className="space-y-4 wrap-anywhere">
         {operation.kind === 'apply' ? <>
           <p>Рабочая область «{data.workspace.title}»</p>
-          <ul className="divide-y">
-            {operation.review.plan.participants.filter(p => hasCore || p.kind !== 'core' || p.worktreeId || p.selected).map(p =>
-              <li key={p.id} className="py-2"><b>{p.name}</b>
-                {p.selected ? ' · Будет переключено' : ' · Пропустить'}
-                {p.unavailable && <p className="text-caution">{p.unavailable}</p>}
-              </li>)}
+          <ul className="divide-y" aria-busy={busy}>
+            {operation.review.plan.participants.filter(p => hasCore || p.kind !== 'core' || p.worktreeId || p.selected).map(p => {
+              const core = p.kind === 'core'
+              const name = core ? 'Hosty Core' : p.name
+              const disabled = !!p.unavailable || (core && !!operation.coreDenied)
+              return <li key={p.id} className="py-2">
+                <label className={cn('flex items-center gap-2 font-medium', disabled ? 'text-muted' : 'cursor-pointer')}>
+                  <Checkbox aria-label={name} checked={reviewing?.has(p.id) ?? p.selected} disabled={disabled || busy || !!waiting}
+                    onCheckedChange={() => toggle(p.id)} />
+                  {name}
+                </label>
+                {p.unavailable && <p className="mt-1 text-xs text-caution">{p.unavailable}</p>}
+                {core && p.worktreeId && !boundCore(p.worktreeId) &&
+                  <p className="mt-1 text-xs text-muted">Ядро найдено в репозитории приложения.</p>}
+              </li>
+            })}
           </ul>
-          {operation.coreDenied && <p className="text-caution">Недостаточно прав для переключения ядра. Оно останется на текущей версии.</p>}
-          {operation.review.consequences.map(message => <p key={message} className="text-muted">{message}</p>)}
+          {reviewing ? <p role="status" className="flex items-center gap-2 text-sm text-muted">
+            <LoaderCircle className="motion-safe:animate-spin" /> Проверяем выбранные компоненты…
+          </p> : <>
+            {operation.selection.coreSelected && <p className="text-sm text-caution">Для переключения ядра потребуется перезапуск Core.</p>}
+            {operation.coreDenied && <p className="text-caution">Недостаточно прав для переключения ядра. Оно останется на текущей версии.</p>}
+            {operation.review.consequences.map(message => <p key={message} className="text-muted">{message}</p>)}
+          </>}
         </> : <>
           <p>Вернутся к предыдущим версиям</p>
           <ul>{operation.commands.flatMap(command => command.return.core
-            ? [...command.return.apps, 'hosty:core'] : command.return.apps)
+            ? [...command.return.apps, coreComponentId] : command.return.apps)
             .map(id => <li key={id}>{apps.get(id)?.name ?? id}</li>)}</ul>
           <label className="flex items-start gap-2">
             <Checkbox checked={accept} onCheckedChange={checked => check(checked === true)} />

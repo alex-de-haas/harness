@@ -3,12 +3,14 @@
 //! signal. Core must prove the relationship from its own admission receipts.
 use super::*;
 
+// A completed preparation can also add a component to an already linked
+// workspace. Refresh its inventory after commit, even without origin recovery.
 pub async fn observe(
     db: &mut SqliteConnection,
     job: &str,
     snapshot: &Value,
     state: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let terminal = matches!(state, "failed" | "cancelled" | "succeeded");
     let preparation = snapshot["tools"]
         .as_array()
@@ -19,14 +21,14 @@ pub async fn observe(
             name.contains("workspace") && name.contains("prepare")
         });
     if !terminal && !preparation {
-        return Ok(());
+        return Ok(false);
     }
     sqlx::query("INSERT OR IGNORE INTO area_discovery(job)
         SELECT j.id FROM jobs j LEFT JOIN area_chats m ON m.chat=j.chat LEFT JOIN areas w ON w.id=m.area
         WHERE j.id=? AND w.core_id IS NULL AND EXISTS(
           SELECT 1 FROM json_each(j.command,'$.mcp.targets') WHERE json_extract(value,'$.target.kind')='core')")
         .bind(job).execute(db).await?;
-    Ok(())
+    Ok(terminal && preparation)
 }
 
 pub async fn serve(app: App) {
