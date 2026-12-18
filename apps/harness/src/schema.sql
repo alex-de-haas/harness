@@ -1,6 +1,12 @@
 CREATE TABLE IF NOT EXISTS settings (
     owner TEXT PRIMARY KEY, max_runs INTEGER NOT NULL DEFAULT 4, instructions TEXT NOT NULL DEFAULT ''
 );
+-- Account identity includes the native installation, implementation and connection revision.
+-- A fresh grant revision prevents queued work surviving a revoke/re-enable cycle.
+CREATE TABLE IF NOT EXISTS external_connection_access (
+    owner TEXT NOT NULL, connection_id TEXT NOT NULL, revision TEXT NOT NULL,
+    PRIMARY KEY(owner, connection_id)
+);
 CREATE TABLE IF NOT EXISTS profiles (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, data TEXT NOT NULL
 );

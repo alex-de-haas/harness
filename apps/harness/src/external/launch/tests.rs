@@ -105,6 +105,134 @@ async fn start_checks_owner_consent_and_revision_and_rechecks_when_launch_is_def
     db.close().await;
 }
 
+fn direct_request() -> Value {
+    json!({"requestId":crate::id(),"prompt":"Review",
+        "direct":{
+            "provider":{"appId":"fixture.agent","installationId":"installation","key":"default"},
+            "connectionId":"a".repeat(64),"bindingRevision":"b".repeat(64),
+            "model":"small"
+        }
+    })
+}
+
+#[test]
+fn direct_selection_is_closed_and_part_of_the_receipt() {
+    let identity = actor(&crate::id());
+    let body = direct_request();
+    let opening = Opening::parse("owner", &identity, &body).unwrap();
+    let mut explicit = body.clone();
+    explicit["direct"]["effort"] = Value::Null;
+    let same = Opening::parse("owner", &identity, &explicit).unwrap();
+    assert_eq!(opening.fingerprint, same.fingerprint);
+    for (field, value) in [
+        ("effort", json!("high")),
+        ("model", json!("other")),
+        ("connectionId", json!("f".repeat(64))),
+        ("bindingRevision", json!("e".repeat(64))),
+    ] {
+        let mut changed = body.clone();
+        changed["direct"][field] = value;
+        let other = Opening::parse("owner", &identity, &changed).unwrap();
+        assert_ne!(opening.fingerprint, other.fingerprint);
+    }
+    let mut named = body.clone();
+    named["direct"]["provider"]["implementationId"] = json!("another");
+    let other = Opening::parse("owner", &identity, &named).unwrap();
+    assert_ne!(opening.fingerprint, other.fingerprint);
+    for (field, value) in [
+        (
+            "provider",
+            json!(["fixture.agent", "installation", "default", null]),
+        ),
+        (
+            "provider",
+            json!({"appId":"fixture.agent","installationId":"installation","key":"default","extra":true}),
+        ),
+        ("provider", json!({"appId":"fixture.agent","key":"default"})),
+        ("effort", json!(42)),
+        ("model", json!(" ")),
+        ("connectionId", json!("A".repeat(64))),
+        ("bindingRevision", json!("a".repeat(63))),
+        ("instructions", json!("override")),
+        ("mcp", json!({})),
+    ] {
+        let mut changed = body.clone();
+        changed["direct"][field] = value;
+        assert!(Opening::parse("owner", &identity, &changed).is_err());
+    }
+    for field in ["profileId", "profileRevision", "configuration"] {
+        let mut changed = body.clone();
+        changed[field] = json!("unexpected");
+        assert!(Opening::parse("owner", &identity, &changed).is_err());
+    }
+}
+
+#[tokio::test]
+async fn direct_grant_is_checked_at_commit_and_cannot_be_restored_by_a_new_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.sqlite");
+    let db = crate::database(&file).await.unwrap();
+    let job = crate::id();
+    let identity = actor(&job);
+    let body = direct_request();
+    let opening = Opening::parse("owner", &identity, &body).unwrap();
+    let retain = || std::future::ready(Ok("c".repeat(64)));
+    sqlx::query(
+        "INSERT INTO external_connection_access(owner,connection_id,revision) VALUES('other',?,?)",
+    )
+    .bind("a".repeat(64))
+    .bind("b".repeat(64))
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(matches!(
+        opening.enqueue(&db, retain()).await,
+        Err(Fault(StatusCode::FORBIDDEN, _, _))
+    ));
+    sqlx::query(
+        "INSERT INTO external_connection_access(owner,connection_id,revision) VALUES('owner',?,?)",
+    )
+    .bind("a".repeat(64))
+    .bind("f".repeat(64))
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(matches!(
+        opening.enqueue(&db, retain()).await,
+        Err(Fault(StatusCode::CONFLICT, _, _))
+    ));
+    sqlx::query("UPDATE external_connection_access SET revision=? WHERE owner='owner'")
+        .bind("b".repeat(64))
+        .execute(&db)
+        .await
+        .unwrap();
+    opening.enqueue(&db, retain()).await.unwrap();
+    db.close().await;
+    let db = crate::database(&file).await.unwrap();
+    delegation::check_assignment(&db, &job).await.unwrap();
+    sqlx::query("DELETE FROM external_connection_access WHERE owner='owner'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(delegation::check_assignment(&db, &job).await.is_err());
+    sqlx::query(
+        "INSERT INTO external_connection_access(owner,connection_id,revision) VALUES('owner',?,?)",
+    )
+    .bind("a".repeat(64))
+    .bind("d".repeat(64))
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(delegation::check_assignment(&db, &job).await.is_err());
+    // Retrying the identical request returns only its old receipt.
+    opening
+        .enqueue(&db, std::future::ready(Err(denied())))
+        .await
+        .unwrap();
+    assert!(delegation::check_assignment(&db, &job).await.is_err());
+    db.close().await;
+}
+
 #[tokio::test]
 async fn simultaneous_retries_admit_once_and_a_replay_cannot_recreate_a_deleted_chat() {
     let dir = tempfile::tempdir().unwrap();

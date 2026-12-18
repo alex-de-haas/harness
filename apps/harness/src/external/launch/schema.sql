@@ -11,3 +11,10 @@ CREATE TABLE IF NOT EXISTS external_launch_grants (
     job TEXT PRIMARY KEY REFERENCES external_launches(job), launch_ref TEXT NOT NULL UNIQUE,
     retry_at INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0
 );
+
+-- A direct choice has no profile. Keep the approved revision independently
+-- of current access, so revoking and re-enabling cannot revive a queued job.
+CREATE TABLE IF NOT EXISTS external_direct_launches (
+    job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    connection_id TEXT NOT NULL, binding_revision TEXT NOT NULL
+);

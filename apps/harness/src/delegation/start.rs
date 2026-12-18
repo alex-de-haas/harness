@@ -21,7 +21,14 @@ impl From<StartError> for Problem {
 }
 impl From<Problem> for StartError {
     fn from(problem: Problem) -> Self {
-        Self(problem, "")
+        if matches!(
+            problem,
+            Problem(StatusCode::CONFLICT, REVOKED | CONNECTION_REVOKED)
+        ) {
+            Self(problem, "assignment_revoked")
+        } else {
+            Self(problem, "")
+        }
     }
 }
 fn busy(code: &str) -> &'static str {
@@ -99,13 +106,7 @@ pub(crate) async fn start_run(
     job: &str,
     command: &Value,
 ) -> std::result::Result<Value, StartError> {
-    check_assignment(&app.db, job).await.map_err(|problem| {
-        if matches!(problem, Problem(StatusCode::CONFLICT, REVOKED)) {
-            StartError(problem, "assignment_revoked")
-        } else {
-            problem.into()
-        }
-    })?;
+    check_assignment(&app.db, job).await?;
     let saved: Option<(String, String, String)> = sqlx::query_as(
         "SELECT COALESCE(w.workflow,'null'),c.id,c.title FROM jobs j JOIN chats c ON c.id=j.chat
          LEFT JOIN workflow_admissions w ON j.id=w.job LEFT JOIN external_launches e ON e.job=j.id
@@ -173,6 +174,9 @@ pub(crate) async fn start_run(
         {
             return Err(conflict("Запуск с делегированием больше недоступен").into());
         }
+        // A grant can change while Core authorizes the operation. Only gate
+        // new submissions (including a retry), never observation or fencing.
+        check_assignment(&app.db, job).await?;
         let base = provider_url(&auth)?;
         let response = app
             .bridge

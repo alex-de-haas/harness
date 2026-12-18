@@ -83,7 +83,7 @@ fn counted_core_routes(provider: String, checks: Arc<AtomicUsize>) -> Router {
         .route(
             "/api/internal/apps/haas.harness/providers/agent",
             get(async move |headers: HeaderMap, uri: Uri| {
-                assert!(matches!(headers["x-hosty-user-token"].to_str().unwrap(), "owner" | "hosty_provider.2.fixture"));
+                assert!(matches!(headers["x-hosty-user-token"].to_str().unwrap(), "owner" | "hosty_provider.2.fixture" | external_tests::START_TOKEN));
                 assert_eq!(uri.query(), Some("named=true"));
                 Json(json!({"providers":[descriptor]}))
             }),
@@ -91,7 +91,11 @@ fn counted_core_routes(provider: String, checks: Arc<AtomicUsize>) -> Router {
         .route(
             "/api/internal/apps/haas.harness/agent/authorize",
             post(async move |headers: HeaderMap, Json(body): Json<Value>| {
-                assert!(matches!(headers["x-hosty-user-token"].to_str().unwrap(), "owner" | "hosty_provider.2.fixture"));
+                if headers["x-hosty-user-token"] == external_tests::START_TOKEN {
+                    assert!(matches!(body["operation"].as_str(), Some("connections.list" | "connections.models")));
+                } else {
+                    assert!(matches!(headers["x-hosty-user-token"].to_str().unwrap(), "owner" | "hosty_provider.2.fixture"));
+                }
                 if headers["x-hosty-user-token"]=="hosty_provider.2.fixture" && body["operation"]=="runs.start" {
                     assert_eq!(body["runId"], body["sessionId"]);
                     assert_eq!(body["conversation"]["sessionId"],body["runId"]);

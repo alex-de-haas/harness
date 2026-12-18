@@ -19,6 +19,7 @@ mod tests;
 
 const LIMIT: usize = 1024 * 1024;
 const REVOKED: &str = "Профиль удалён, изменён или больше не доступен через MCP";
+const CONNECTION_REVOKED: &str = "Доступ MCP к подключению изменён или отозван";
 
 pub fn routes() -> Router<App> {
     Router::new().route(
@@ -130,16 +131,29 @@ pub(crate) async fn record(
 }
 
 pub(crate) async fn check_assignment(db: &SqlitePool, job: &str) -> Result<()> {
-    let result: Option<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT d.revision,p.data FROM delegated_chats d JOIN chats c ON c.id=d.child
+    let result: Option<(i64, Option<String>, Option<bool>)> = sqlx::query_as(
+        "SELECT d.revision,p.data,NULL FROM delegated_chats d JOIN chats c ON c.id=d.child
          LEFT JOIN profiles p ON p.id=d.profile AND p.owner=c.owner
          JOIN assignment_turns a ON a.child=d.child WHERE a.job=?
-         UNION ALL SELECT l.revision,p.data FROM external_launches l LEFT JOIN profiles p ON p.id=l.profile AND p.owner=l.owner WHERE l.job=?",
+         UNION ALL SELECT l.revision,p.data,CASE WHEN l.profile='' THEN EXISTS(
+           SELECT 1 FROM external_direct_launches x JOIN jobs j ON j.id=x.job
+           JOIN external_connection_access a ON a.connection_id=x.connection_id AND a.owner=l.owner
+           WHERE x.job=l.job AND a.revision=x.binding_revision
+             AND json_extract(j.selection,'$.connectionId')=x.connection_id
+             AND json_extract(j.selection,'$.profileId') IS NULL
+         ) END FROM external_launches l LEFT JOIN profiles p ON p.id=l.profile AND p.owner=l.owner WHERE l.job=?",
     )
     .bind(job).bind(job)
     .fetch_optional(db)
     .await?;
-    if let Some((approved, raw)) = result {
+    if let Some((approved, raw, direct)) = result {
+        if let Some(allowed) = direct {
+            return if allowed {
+                Ok(())
+            } else {
+                Err(conflict(CONNECTION_REVOKED))
+            };
+        }
         let raw = raw.ok_or_else(|| conflict(REVOKED))?;
         if revision(&raw) != approved || read_json(&raw)?["mcpLaunch"] != true {
             return Err(conflict(REVOKED));
