@@ -45,7 +45,7 @@ Harness orders replies and tool groups by their first provider event. On opening
 
 ### Core source in a workspace
 
-With Core 0.199.0 or later, grant Harness the optional `core.workspace.prepare` permission and configure the Core source repository. Select **Hosty Core** under **Компоненты** when creating a workspace or use **Репозитории и PR → Добавить репозиторий** in an existing one. You can select Core by itself or alongside apps. When the configured source is a tag, specify the development branch.
+With Core 0.200.0 or later, grant Harness the optional `core.workspace.prepare` permission and configure the Core source repository. Select **Hosty Core** under **Компоненты** when creating a workspace or use **Репозитории и PR → Добавить репозиторий** in an existing one. You can select Core by itself or alongside apps. When the configured source is a tag, specify the development branch.
 
 Adding Core retains the running versions. A test environment uses the selected checkout's Core project. Live activation is a separate decision. If an app shares the repository, the inspector distinguishes the explicit Core binding from a possible activation candidate.
 
