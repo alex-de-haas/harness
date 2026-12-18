@@ -12,7 +12,7 @@ async fn options(f: &Fixture) -> Value {
     external(f, OPTIONS, &json!({"provider":harness()}), StatusCode::OK).await
 }
 
-async fn toggle(f: &Fixture, body: Value, status: StatusCode) -> Value {
+pub(super) async fn toggle(f: &Fixture, body: Value, status: StatusCode) -> Value {
     toggle_as(f, "owner", &body, status).await
 }
 
@@ -26,7 +26,7 @@ async fn toggle_as(f: &Fixture, actor: &str, body: &Value, status: StatusCode) -
     f.send(req, status).await
 }
 
-async fn approve(f: &Fixture, connection: &Value) -> Value {
+pub(super) async fn approve(f: &Fixture, connection: &Value) -> Value {
     let saved = toggle(
         f,
         json!({"connectionId":connection,"enabled":true}),
@@ -55,7 +55,7 @@ fn request(connection: &Value, revision: &Value) -> Value {
             "model":"reviewer","effort":"high"}})
 }
 
-async fn setup() -> (Fixture, Arc<Grants>, Value) {
+pub(super) async fn setup() -> (Fixture, Arc<Grants>, Value) {
     let grants = Arc::<Grants>::default();
     let f = Fixture::with_routes(external_routes(grants.clone())).await;
     let catalog = f.get("/api/connections", "owner", StatusCode::OK).await;

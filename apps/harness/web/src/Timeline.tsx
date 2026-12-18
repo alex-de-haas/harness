@@ -1,5 +1,6 @@
 import { Fragment, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { AssistantText } from './AssistantText'
+import { UserText } from './MessageText'
 import { Check, ChevronRight, CircleHelp, Download, History as Earlier, LoaderCircle, Terminal, X } from 'lucide-react'
 import { attachmentFile } from './api'
 import { useAction } from './data'
@@ -42,8 +43,8 @@ function Sent({ message, chat }: { message: Message; chat: string }) {
   const files = message.files ?? []
   const { busy, run } = useAction()
   const text = message.text === files.map(f => '📎 ' + f.name).join('\n') ? '' : message.text
-  return <article className="user-message">
-    {text}
+  return <article className="user-message prose">
+    {text && <UserText text={text} appIds={message.appIds} />}
     {message.deliveryUnknown && <p role="status" className="mt-1 text-xs text-caution">
       Провайдер не подтвердил доставку. Повторно сообщение не отправлялось.
     </p>}

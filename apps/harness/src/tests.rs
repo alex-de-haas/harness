@@ -97,8 +97,9 @@ fn counted_core_routes(provider: String, checks: Arc<AtomicUsize>) -> Router {
                     assert!(matches!(headers["x-hosty-user-token"].to_str().unwrap(), "owner" | "hosty_provider.2.fixture"));
                 }
                 if headers["x-hosty-user-token"]=="hosty_provider.2.fixture" && body["operation"]=="runs.start" {
-                    assert_eq!(body["runId"], body["sessionId"]);
-                    assert_eq!(body["conversation"]["sessionId"],body["runId"]);
+                    assert_eq!(body["sessionId"], external_tests::OPENING);
+                    assert_eq!(body["conversation"]["sessionId"], body["sessionId"]);
+                    assert_eq!(body["path"],format!("/sessions/{}/runs/{}",external_tests::OPENING,body["runId"].as_str().unwrap()));
                     assert!(body["ceiling"]["mcp"].is_null());
                     assert!(body["ceiling"]["workflow"].is_null());
                 }else{assert_eq!(body["provider"], provider_ref());}

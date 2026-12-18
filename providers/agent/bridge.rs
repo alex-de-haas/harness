@@ -1,7 +1,9 @@
 //! Only Core can grant resources to a run. Native tools receive public
 //! schemas and bounded results, never admission references or service tokens.
 mod acquired;
+mod heartbeat;
 use super::*;
+pub(super) use heartbeat::renew;
 use sessions::Job;
 use std::path::Path;
 use std::sync::{
@@ -108,11 +110,6 @@ async fn workspace(app: &App, admission: &str, op: &str, input: Value) -> Result
         &json!({"admissionRef":admission,"operation":op,"input":input}),
     )
     .await
-}
-pub async fn renew(app: &App, admission: &str, leases: &[Value], status: &str) -> Result<()> {
-    app.service("/agent/renew", &json!({"admissionRef":admission}))
-        .await?;
-    check_activity(app, admission, leases, status).await
 }
 
 pub(super) fn local_path(path: &Path) -> Result<PathBuf> {
