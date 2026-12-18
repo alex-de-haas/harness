@@ -11,6 +11,7 @@ import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { InputSettings } from './InputSettings'
 import { SkillLibrary, SkillPicker, useProfileSkills } from './Skills'
 import { McpSettings } from './McpSettings'
+import { McpConnections } from './McpConnections'
 import { McpBadge } from './McpCatalog'
 import { DiagnosticSettings } from './DiagnosticSettings'
 import './preferences.css'
@@ -139,8 +140,9 @@ const pages = {
 type Page = keyof typeof pages | 'profiles'
 const profileIcons = [CodeXml, Waypoints, ScanSearch]
 
-export function Preferences({ catalog, refresh, close, section, running }: {
+export function Preferences({ catalog, refresh, close, section, running, refreshConnections }: {
   catalog: Catalog; refresh: () => void; close: () => void; section?: string; running?: number
+  refreshConnections?: () => void
 }) {
   const [id, select] = useState<string>()
   const initial = section === 'presets' ? 'prompts' : section === 'mcp-new' ? 'mcp' : section
@@ -180,6 +182,7 @@ export function Preferences({ catalog, refresh, close, section, running }: {
           page === 'runs' || page === 'instructions' ? <Global runs={page === 'runs'} running={running} /> :
           page === 'mcp' ? <McpSettings showNew={section === 'mcp-new'} /> : page === 'skills' ? <SkillLibrary /> :
           page === 'diagnostics' ? <DiagnosticSettings /> : <InputSettings section={page} />}
+        {page === 'runs' && <McpConnections connections={catalog.connections} refreshConnections={refreshConnections} />}
       </div>
     </div>
   </section>

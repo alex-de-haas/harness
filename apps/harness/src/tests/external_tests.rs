@@ -4,13 +4,16 @@ use super::*;
 use std::sync::atomic::AtomicBool;
 use tokio::task::JoinHandle;
 
+mod direct;
+
 const TOKEN: &str = "hosty_provider.2.fixture";
-const START_TOKEN: &str = "hosty_provider.2.initial-request-only";
+pub(super) const START_TOKEN: &str = "hosty_provider.2.initial-request-only";
 const OPENING: &str = "8e3724aa-9832-4c7f-9dea-9f8c5756e237";
 const LAUNCH: &str = "/api/agent-sessions/v1/sessions/start";
 
 #[derive(Default)]
 struct Grants {
+    retains: AtomicUsize,
     renewals: AtomicUsize,
     releases: AtomicUsize,
     revoked: AtomicBool,
@@ -44,6 +47,7 @@ fn external_routes(grants: Arc<Grants>) -> Router {
             let reference = "a".repeat(64);
             if operation == "retain" {
                 assert_eq!(body["token"], START_TOKEN);
+                grants.retains.fetch_add(1, Ordering::SeqCst);
                 return Json(json!({"launchRef":reference})).into_response();
             }
             assert_eq!(body["launchRef"], reference);
@@ -280,6 +284,10 @@ async fn revoked_outputs_settle_without_a_browser_and_release_the_grant() {
 async fn restart(f: &mut Fixture, worker: JoinHandle<()>) {
     worker.abort();
     let _ = worker.await;
+    reopen(f).await;
+}
+
+async fn reopen(f: &mut Fixture) {
     f.app.db.close().await;
     let file = f._dir.path().join("test.sqlite3");
     let bytes = tokio::fs::read(&file).await.unwrap();

@@ -54,6 +54,35 @@ fn unavailable_row(provider: &Value, name: &str, reason: &str) -> Vec<Value> {
         "ready":false, "models":[], "reason":reason
     })]
 }
+pub(crate) async fn models(agent: &hosty_app::Agent, connection: &Value) -> Result<Vec<Value>> {
+    if connection["ready"] != true {
+        return Ok(vec![]);
+    }
+    let catalog = agent
+        .models(connection["id"].as_str().ok_or_else(unavailable)?)
+        .await?;
+    let mut models = vec![];
+    for model in catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["unavailableReason"].is_null() && m["id"].is_string())
+    {
+        let efforts: Vec<_> = model["reasoningEfforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let label = model["name"]
+            .as_str()
+            .unwrap_or_else(|| model["id"].as_str().unwrap());
+        models.push(json!({"id":model["id"],"name":label,"efforts":efforts,"defaultEffort":model["defaultReasoningEffort"]}));
+    }
+    models.sort_by_key(|m| m["id"] != catalog["defaultModel"]);
+    Ok(models)
+}
+
 async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
     let name = provider_name(&provider);
     let unavailable = || unavailable_row(&provider, name, "Провайдер недоступен");
@@ -75,29 +104,7 @@ async fn options(app: App, actor: Actor, provider: Value) -> Vec<Value> {
     }
     let mut out = vec![];
     for c in connections {
-        let mut models = vec![];
-        if c["ready"] == true
-            && let Ok(catalog) = agent.models(c["id"].as_str().unwrap()).await
-        {
-            for model in catalog["models"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|m| m["unavailableReason"].is_null() && m["id"].is_string())
-            {
-                let efforts: Vec<_> = model["reasoningEfforts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                let label = model["name"]
-                    .as_str()
-                    .unwrap_or_else(|| model["id"].as_str().unwrap());
-                models.push(json!({"id":model["id"],"name":label,"efforts":efforts,"defaultEffort":model["defaultReasoningEffort"]}));
-            }
-            models.sort_by_key(|m| m["id"] != catalog["defaultModel"]);
-        }
+        let models = models(&agent, &c).await.unwrap_or_default();
         let mut item = json!({"id":fingerprint(&qualified(&provider,&c)),"appId":provider["appId"],"provider":name,"name":c["name"],
             "ready":!models.is_empty(),"models":models});
         if models.is_empty() {
