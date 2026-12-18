@@ -290,7 +290,9 @@ impl Driver<'_> {
         rx: &mut mpsc::Receiver<controls::Input>,
         mut events: mpsc::Receiver<Value>,
     ) -> Result<&'static str> {
+        let run = string(&job.snapshot["ref"]["id"])?;
         let mut tick = tokio::time::interval(Duration::from_secs(25));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tick.tick().await;
         let mut renew = JoinSet::new();
         let mut acks = JoinSet::new();
@@ -313,16 +315,26 @@ impl Driver<'_> {
                 }
                 return Ok(status);
             }
+            if stopping || ended.is_some() {
+                renew.abort_all();
+            }
             tokio::select! {
                 _=tick.tick(),if !stopping&&renew.is_empty()&&ended.is_none()=>{
                     let app=self.app.clone();
                     let admission=string(&job.auth["admissionRef"])?.to_owned();
                     let status=string(&s["state"])?.to_owned();
                     let leases=self.leases.clone();
-                    renew.spawn(async move{bridge::renew(&app,&admission,&leases,&status).await});
+                    let run=run.to_owned();
+                    renew.spawn(async move{bridge::renew(&app,&run,&admission,&leases,&status).await});
                 },
-                Some(outcome)=renew.join_next()=>{
-                    if !matches!(outcome,Ok(Ok(()))){stopping=true;self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;}
+                Some(outcome)=renew.join_next(),if !stopping&&ended.is_none()=>{
+                    match outcome {
+                        Ok(Ok(())) => continue,
+                        Ok(Err((stage, reason))) => eprintln!("heartbeat cancel run={run} stage={stage:?} reason={reason:?}"),
+                        Err(_) => eprintln!("heartbeat cancel run={run} stage=Worker reason=TaskFailed"),
+                    }
+                    stopping=true;
+                    self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;
                 },
                 _=&mut deadline,if !stopping=>{stopping=true;self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;},
                 Some(call)=self.calls.join_next()=>{
