@@ -24,7 +24,7 @@ async fn resolve(app: &App, caller: &Caller, input: &Value) -> Result<File> {
         return Err(missing());
     }
     let row=sqlx::query("SELECT f.name,f.mime,length(f.data) AS size,f.digest,NULL AS storage_key
-        FROM input_files f JOIN jobs j ON j.id=f.job JOIN chats c ON c.id=j.chat
+        FROM message_files f JOIN jobs j ON j.id=f.job JOIN chats c ON c.id=j.chat
         WHERE c.owner=?1 AND f.owner=c.owner AND c.id=?2 AND j.id=?3 AND f.id=?4 AND j.state!='queued'
         UNION ALL SELECT o.name,o.mime,o.size,o.digest,o.storage_key
         FROM outputs o JOIN jobs j ON j.id=o.job JOIN chats c ON c.id=j.chat
@@ -86,7 +86,7 @@ pub(super) async fn dispatch(
                 .map_err(|_| unavailable())?;
             data
         } else {
-            sqlx::query_scalar::<_,Vec<u8>>("SELECT substr(data,?,?) FROM input_files WHERE id=? AND owner=? AND job=? AND digest=?")
+            sqlx::query_scalar::<_,Vec<u8>>("SELECT substr(data,?,?) FROM message_files WHERE id=? AND owner=? AND job=? AND digest=?")
                 .bind(offset as i64+1).bind(length as i64)
                 .bind(input["attachmentId"].as_str()).bind(&caller.user)
                 .bind(input["entry"]["id"].as_str()).bind(&file.digest).fetch_one(&app.db).await?

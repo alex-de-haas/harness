@@ -11,9 +11,13 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     let dir = app.data.join(format!("turn-{run}"));
     let mut leases = vec![];
     let mut workspace = !array(&job.input["resources"]).is_empty();
+    let mut start = bridge::Startup::new(&run);
+    let mut unsent = None;
     let result = async {
         let prepared = tokio::select! {
-            result=bridge::prepare(&app,&job,&dir,&mut leases)=>result?,
+            result=bridge::prepare(&app,&job,&dir,&mut leases,&mut start)=>{
+                result.inspect_err(|error| unsent = Some(start.failure(*error)))?
+            },
             Some(input)=rx.recv()=>{
                 controls::settle(&app,&mut snap,input,"applied").await?;
                 return Ok("cancelled")
@@ -22,6 +26,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
         let (config, turn, tools) = prepared;
         let (cmd, recv) = mpsc::channel(32);
         let (send, events) = mpsc::channel(128);
+        start.stage("native.start");
         let mut task = tokio::spawn(native::run(config, turn, recv, send));
         let mut driver = Driver {
             app: &app,
@@ -44,16 +49,18 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
             Ok(Ok(Err(e))) => {
                 // Only absence of the durable send fence proves the prompt
                 // could not have reached the CLI. PID zero denotes in-process HTTP.
-                let before_send = sqlx::query_scalar::<_, bool>(
-                    "SELECT process_id IS NULL OR process_id=0 FROM runs WHERE id=?",
-                )
-                .bind(&run)
-                .fetch_one(&app.db)
-                .await;
-                return if matches!(before_send, Ok(true)) {
-                    Err(e)
-                } else {
-                    Ok("unknown")
+                let pid =
+                    sqlx::query_scalar::<_, Option<i64>>("SELECT process_id FROM runs WHERE id=?")
+                        .bind(&run)
+                        .fetch_one(&app.db)
+                        .await;
+                return match pid {
+                    Ok(None) => {
+                        unsent = Some(start.failure(e));
+                        Err(e)
+                    }
+                    Ok(Some(0)) => Err(e),
+                    _ => Ok("unknown"),
                 };
             }
             Ok(_) => return Ok("unknown"),
@@ -69,7 +76,8 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     let mut status = match result {
         Ok(status) => status,
         Err(p) => {
-            snap["result"] = json!({"status":"failed","error":{"code":p.1,"message":p.2}});
+            let error = unsent.unwrap_or_else(|| json!({"code":p.1,"message":p.2}));
+            snap["result"] = json!({"status":"failed","error":error});
             "failed"
         }
     };

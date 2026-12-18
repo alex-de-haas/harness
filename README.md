@@ -44,6 +44,10 @@ The open chat listens for live updates to the current run. Short bursts of text 
 
 Harness orders replies and tool groups by their first provider event. On opening a previously saved chat, Harness attempts to recover missing positions in the background using the original provider and the signed-in owner's access. If that journal has expired, the saved messages and calls remain available in snapshot order. A combined result from the provider does not add another copy of the displayed answers. A handoff of the last answer includes only the final reply.
 
+If the provider confirms the prompt never reached the agent, Harness shows **Сообщение не отправлено** under the message and identifies the failed step. For a temporary failure on the latest interactive message, **Отправить повторно** submits the saved text, attachments and app mentions with a new run ID. Harness rechecks access and the worktree selection. The button requires a confirmed stop, a closed writer scope and an empty queue. **Продолжить** only resumes queued messages. Typing “повтори” sends a new prompt.
+
+Older failures without delivery evidence and uncertain tool outcomes do not offer this retry. When a tool might have made changes, check its result before continuing.
+
 ### Core source in a workspace
 
 With Core 0.201.0 or later, grant Harness the optional `core.workspace.prepare` permission and configure the Core source repository. Select **Hosty Core** under **Компоненты** when creating a workspace or use **Репозитории и PR → Добавить репозиторий** in an existing one. You can select Core by itself or alongside apps. When the configured source is a tag, specify the development branch.
@@ -59,6 +63,8 @@ Upgrade Core to 0.196.0 and agent providers to releases with reviewed tool suppo
 Open **Настройки → Инструменты MCP → Новые**. Select tools individually or in groups and review the exact changes in the separate Core confirmation window. Explicitly choosing **Отключено** acknowledges a new tool. Simply opening the list leaves it new. **Спрашивать** requires a separate Core notification and confirmation for each invocation. The prompt expires after two minutes. The catalog refreshes on startup, when opening MCP settings, after review and on manual refresh.
 
 Each new run uses the approved names for available sources within the provider limits. Harness skips sources that exceed the request budget and checks saved revisions before replaying prepared requests. Core enforces current grants on each invocation. Unavailable sources keep their approved rules.
+
+When Core explicitly rejects a stale MCP grant before dispatch (`403 mcp_access_denied`), the provider can refresh it once for the same call. The target, catalog and reviewed tool rule must still match. Newly enabled tools remain unavailable to the running turn. An approval is valid for one invocation only. A failed Core read returns an error to the agent. Loss of a write response still pauses the queue for inspection.
 
 ### Workspace progress
 

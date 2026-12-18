@@ -1,8 +1,8 @@
 import { Fragment, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { AssistantText } from './AssistantText'
 import { UserText } from './MessageText'
-import { Check, ChevronRight, CircleHelp, Download, History as Earlier, LoaderCircle, Terminal, X } from 'lucide-react'
-import { attachmentFile } from './api'
+import { Check, ChevronRight, CircleHelp, Download, History as Earlier, LoaderCircle, RotateCw, Terminal, X } from 'lucide-react'
+import { api, attachmentFile, requestId } from './api'
 import { useAction } from './data'
 import { groupMessages, settingsOf } from './model'
 import type { Catalog, History, Message } from './model'
@@ -11,7 +11,7 @@ import { NativeAgents, Recovery } from './NativeAgents'
 import { Respond, decisionKey } from './Decisions'
 import { Output } from './Output'
 import { Playback, SpeakButton } from './Voice'
-import { cn, Directory, Logo, ProviderIcon } from './ui'
+import { Button, cn, Directory, Logo, ProviderIcon } from './ui'
 
 function Tools({ group, inspect }: { group: Message[]; inspect: () => void }) {
   const ms = group.reduce((sum, item) => sum + (item.durationMs ?? 0), 0)
@@ -39,7 +39,42 @@ function Tools({ group, inspect }: { group: Message[]; inspect: () => void }) {
   </details>
 }
 
-function Sent({ message, chat }: { message: Message; chat: string }) {
+type SentProps = { message: Message; history: History; refresh: () => void }
+
+function FailedDelivery({ message, history, refresh }: SentProps) {
+  const { busy, run } = useAction()
+  const [id] = useState(requestId)
+  const [accepted, setAccepted] = useState(false)
+  const { chat, queue } = history
+  const paused = chat.paused && !history.recovery && chat.status === 'error'
+  const retry = () => run(async () => {
+    // The server owns the original prompt, attachments and selection. Reuse
+    // this attempt's key if the acknowledgement is lost.
+    const path = ['chats', chat.id, 'messages', message.id, 'retry'].map(encodeURIComponent).join('/')
+    try {
+      const result = await api<{ id: string; ok: boolean }>(path, 'POST', { requestId: id })
+      if (result?.ok !== true || result.id !== chat.id) throw new Error('Harness не подтвердил повторную отправку.')
+      setAccepted(true)
+    } finally { refresh() }
+  })
+  if (accepted && message.retryable) return <p role="status" className="text-sm text-active">Сообщение добавлено в очередь.</p>
+  return <div className="flex flex-wrap items-center gap-2 border-t pt-2 text-[13px] leading-5">
+    <div role="status" className="min-w-0 flex-auto basis-44">
+      <strong className="text-danger">Сообщение не отправлено.</strong>{' '}
+      <span className="text-muted">{message.failureReason}</span>
+      {paused && !!queue.length && history.messages.at(-1)?.id === message.id &&
+        <p>«Продолжить» отправит только сообщения в очереди.</p>}
+    </div>
+    {message.retryable && paused && !queue.length &&
+      <Button size="sm" variant="outline" disabled={busy} onClick={retry}>
+        {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : <RotateCw />}
+        Отправить повторно
+      </Button>}
+  </div>
+}
+
+function Sent({ message, history, refresh }: SentProps) {
+  const chat = history.chat.id
   const files = message.files ?? []
   const { busy, run } = useAction()
   const text = message.text === files.map(f => '📎 ' + f.name).join('\n') ? '' : message.text
@@ -63,6 +98,8 @@ function Sent({ message, chat }: { message: Message; chat: string }) {
         <Download /><span className="truncate">{file.name}</span>
       </button>)}
     </div>}
+    {!message.deliveryUnknown && message.failureReason &&
+      <FailedDelivery message={message} history={history} refresh={refresh} />}
   </article>
 }
 
@@ -116,7 +153,7 @@ function Entry({ group, history, catalog, refresh, select, inspect, calls }: Opt
   if (first.role === 'output' && first.output) return <Output chatId={chatId} output={first.output} />
   const actions = <MessageActions message={first} chat={history.chat} catalog={catalog} refresh={refresh} select={select} />
   if (first.role === 'user') return <div id={messageAnchor(first.id)} className="mine flex items-center justify-end gap-1.5">
-    {actions}<Sent message={first} chat={chatId} />
+    {actions}<Sent message={first} history={history} refresh={refresh} />
   </div>
   if (first.role === 'system') return <p className={cn('text-sm whitespace-pre-wrap text-muted', first.failed && 'text-danger')}>{first.text}</p>
   const live = history.live?.job

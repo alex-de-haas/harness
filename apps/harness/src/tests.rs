@@ -20,6 +20,7 @@ mod live_tests;
 mod output_tests;
 mod platform_tests;
 mod recovery_tests;
+mod retry_tests;
 mod settings_tests;
 use platform_tests::{context_text, platform_routes};
 mod steering_tests;
@@ -142,6 +143,7 @@ enum Scenario {
     Complete,
     KeepRunning,
     RejectStart,
+    Unsent,
     Busy,
     LoseReplies,
     MissingAdmission,
@@ -235,6 +237,7 @@ async fn start_run(
             Json(json!({"error":{"code":"provider_busy","retryable":true}})),
         )
             .into_response(),
+        Scenario::Unsent => retry_tests::unsent(&session, &run).into_response(),
         Scenario::RejectStart => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error":{"code":"invalid_input","retryable":false}})),
@@ -345,6 +348,7 @@ fn agent_routes(log: SharedLog) -> Router {
             assert_eq!(log.session["ref"]["id"], id);
             Json(log.session.clone())
         }))
+        .route("/attachments/{file}/chunks/{index}", put(retry_tests::upload))
         .route("/sessions/{id}/runs/{run}", put(start_run))
         .route("/runs/{id}", get(read_run))
         .route("/runs/{id}/responses", post(decision_tests::respond))
