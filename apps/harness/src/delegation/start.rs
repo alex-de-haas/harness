@@ -23,7 +23,10 @@ impl From<Problem> for StartError {
     fn from(problem: Problem) -> Self {
         if matches!(
             problem,
-            Problem(StatusCode::CONFLICT, REVOKED | CONNECTION_REVOKED)
+            Problem(
+                StatusCode::CONFLICT,
+                REVOKED | CONNECTION_REVOKED | CONTINUATION_REVOKED
+            )
         ) {
             Self(problem, "assignment_revoked")
         } else {

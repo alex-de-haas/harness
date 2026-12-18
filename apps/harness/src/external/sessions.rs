@@ -107,7 +107,8 @@ async fn sessions(
          json_group_array(j.id) FILTER (WHERE j.state IN ('queued','starting','running','stopping')) AS active
          FROM jobs j JOIN chats c ON c.id=j.chat JOIN history_jobs h ON h.job=j.id
          WHERE c.owner=?1 AND j.session_id IS NOT NULL AND (?2 IS NULL OR j.chat=?2)
-         AND (?3 IS NULL OR j.session_id=?3) AND (j.command IS NOT NULL OR j.snapshot IS NOT NULL)
+         AND (?3 IS NULL OR j.session_id=?3) AND (j.command IS NOT NULL OR j.snapshot IS NOT NULL
+              OR EXISTS(SELECT 1 FROM external_continuations x WHERE x.job=j.id))
          GROUP BY j.session_id,j.chat)
          SELECT *,COUNT(*) OVER() AS total,MAX(first_job) OVER() AS newest
          FROM grouped ORDER BY session_id LIMIT ?4 OFFSET ?5"
@@ -143,12 +144,26 @@ async fn sessions(
             return Err(budget());
         }
         let runs: Vec<_> = active.iter().map(|id| reference(caller, id)).collect();
+        let mut capabilities = vec!["session.read", "session.list", "run.cancel", "run.events"];
+        if active.is_empty() && row.get::<&str, _>("session_id") == row.get::<&str, _>("chat") {
+            let mut db = app.db.acquire().await?;
+            if launch::continuation::available(
+                &mut db,
+                row.get("chat"),
+                &caller.user,
+                row.get("revision"),
+            )
+            .await
+            {
+                capabilities.push("session.continue");
+            }
+        }
         list.push(json!({
             "ref":reference(caller,row.get("session_id")),
             "revision":row.get::<i64,_>("revision").to_string(),
             "conversation":reference(caller,row.get("chat")),
             "activeRuns":runs,
-            "capabilities":["session.read","session.list","run.cancel","run.events"]
+            "capabilities":capabilities
         }));
     }
     if native.is_some() {
@@ -183,7 +198,9 @@ async fn row(db: &mut SqliteConnection, caller: &Caller, id: &str) -> Result<Sql
     sqlx::query(
         "SELECT j.chat,j.state,CASE WHEN j.state='succeeded' AND j.pending>0 THEN
          EXISTS(SELECT 1 FROM open_decisions d WHERE d.id=j.id) ELSE 0 END AS question_open,h.revision,coalesce(h.observed,h.updated) AS updated,
-         CASE WHEN j.command IS NOT NULL OR j.snapshot IS NOT NULL THEN j.session_id END AS native,
+         CASE WHEN j.command IS NOT NULL OR j.snapshot IS NOT NULL
+              OR EXISTS(SELECT 1 FROM external_continuations x WHERE x.job=j.id)
+              THEN j.session_id END AS native,
          (j.snapshot IS NULL AND (j.command IS NULL OR (j.state='cancelled' AND j.stop_id IS NULL))) AS local,
          j.snapshot->>'state' AS observed,
          j.snapshot->>'phase' AS phase,j.snapshot->>'freshness' AS freshness,

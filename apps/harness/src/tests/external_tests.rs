@@ -4,15 +4,19 @@ use super::*;
 use std::sync::atomic::AtomicBool;
 use tokio::task::JoinHandle;
 
+mod continuation;
 mod direct;
 
 const TOKEN: &str = "hosty_provider.2.fixture";
 pub(super) const START_TOKEN: &str = "hosty_provider.2.initial-request-only";
-const OPENING: &str = "8e3724aa-9832-4c7f-9dea-9f8c5756e237";
+pub(super) const OPENING: &str = "8e3724aa-9832-4c7f-9dea-9f8c5756e237";
 const LAUNCH: &str = "/api/agent-sessions/v1/sessions/start";
 
 #[derive(Default)]
 struct Grants {
+    resources: Mutex<HashMap<String, Value>>,
+    active: Mutex<std::collections::HashSet<String>>,
+    other_user: AtomicBool,
     retains: AtomicUsize,
     renewals: AtomicUsize,
     releases: AtomicUsize,
@@ -22,8 +26,9 @@ struct Grants {
 }
 
 fn external_routes(grants: Arc<Grants>) -> Router {
+    let caller = grants.clone();
     Router::new().route("/api/internal/apps/haas.harness/provider/introspect-v2",post(
-        async |headers:HeaderMap,Json(check):Json<Value>| {
+        async move |headers:HeaderMap,Json(check):Json<Value>| {
             assert_eq!(headers["authorization"],"Bearer service");
             assert!(!headers.contains_key("x-hosty-user-token"));
             assert_eq!(check["key"],"default");
@@ -35,7 +40,10 @@ fn external_routes(grants: Arc<Grants>) -> Router {
                 "profiles.list"|"launch.options"|"sessions.query"|"conversations.query"|"search"|"capabilities" =>json!([]),
                 _=>json!([OPENING])
             };
-            Json(json!({"version":2,"hostRole":"host.admin","userId":"alice","principalId":"principal",
+            let resources = caller.resources.lock().await.get(check["bodyHash"].as_str().unwrap())
+                .cloned().unwrap_or(resources);
+            let user = if caller.other_user.load(Ordering::SeqCst) { "bob" } else { "alice" };
+            Json(json!({"version":2,"hostRole":"host.admin","userId":user,"principalId":"principal",
                 "kind":check["kind"],"key":"default","operation":op,"resourceIds":resources}))
         }
     )).route(
@@ -43,10 +51,16 @@ fn external_routes(grants: Arc<Grants>) -> Router {
         post(async move |Param(operation): Param<String>, headers: HeaderMap, Json(body): Json<Value>| {
             assert_eq!(headers["authorization"], "Bearer service");
             assert!(!headers.contains_key("x-hosty-user-token"));
-            assert_eq!(body["runId"], OPENING);
-            let reference = "a".repeat(64);
+            let run = body["runId"].as_str().unwrap();
+            let reference = providers::fingerprint(&body["runId"]);
             if operation == "retain" {
                 assert_eq!(body["token"], START_TOKEN);
+                if run != OPENING {
+                    for field in ["appId", "installationId", "key", "implementationId"] {
+                        assert_eq!(body["executor"][field], provider_ref()[field]);
+                    }
+                }
+                grants.active.lock().await.insert(reference.clone());
                 grants.retains.fetch_add(1, Ordering::SeqCst);
                 return Json(json!({"launchRef":reference})).into_response();
             }
@@ -56,6 +70,7 @@ fn external_routes(grants: Arc<Grants>) -> Router {
                 if grants.defer_release.swap(false, Ordering::SeqCst) {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
+                grants.active.lock().await.remove(&reference);
                 grants.releases.fetch_add(1, Ordering::SeqCst);
                 return Json(json!({"released":true})).into_response();
             }
@@ -64,7 +79,7 @@ fn external_routes(grants: Arc<Grants>) -> Router {
             if grants.unavailable_once.swap(false, Ordering::SeqCst) {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            if grants.revoked.load(Ordering::SeqCst) || grants.releases.load(Ordering::SeqCst) != 0 {
+            if grants.revoked.load(Ordering::SeqCst) || !grants.active.lock().await.contains(&reference) {
                 return StatusCode::FORBIDDEN.into_response();
             }
             let expires = (time::OffsetDateTime::now_utc()+time::Duration::seconds(120))
@@ -163,6 +178,10 @@ async fn wait_run(f: &Fixture, receipt: &Value, expected: &str) -> Value {
 }
 
 async fn wait_release(f: &Fixture, grants: &Grants) {
+    wait_releases(f, grants, 1).await;
+}
+
+async fn wait_releases(f: &Fixture, grants: &Grants, expected: usize) {
     tokio::time::timeout(Duration::from_secs(15), async {
         while sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM external_launch_grants)")
             .fetch_one(&f.app.db)
@@ -175,7 +194,8 @@ async fn wait_release(f: &Fixture, grants: &Grants) {
     })
     .await
     .expect("unreleased launch reference");
-    assert_eq!(grants.releases.load(Ordering::SeqCst), 1);
+    assert_eq!(grants.releases.load(Ordering::SeqCst), expected);
+    assert!(grants.active.lock().await.is_empty());
     assert!(f.app.credentials.lock().await.is_empty());
 }
 
