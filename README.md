@@ -30,7 +30,7 @@ When embedded, Harness follows the Shell theme as it changes. In a separate wind
 - Configure **Инструменты MCP** for this Harness installation across all chats, profiles and agent providers. Core confirms and stores each tool's mode.
 - General instructions ask agents to create or reuse the task’s leased Core workspace before editing code. Users can edit or clear this default in Settings. Upgrade seeds only previously empty instructions once. This guidance does not enforce filesystem isolation.
 - Harness loads the built-in `hosty-platform` skill and its introduction from Core for every new native session, including chats without a profile. Existing sessions receive missing guidance in their turn context. If Core cannot supply the required skill, Harness does not send an ungrounded turn. Profiles select additional skills. Changing the selection starts a fresh native session on the next turn with the last exchange. A package update takes effect in a new native session.
-- Group chats in a workspace, attach an application's repositories, review local changes and PRs, and manage test environments. The activation dialog shows the exact set of eligible apps and Core before switching. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. If another client already deleted the workspace, choose **Удалить** and confirm local cleanup. Harness checks again that the workspace is absent, then removes the workspace entry, chats and attachments from this installation only. Hosted pull requests and remote branches remain on GitHub.
+- Group chats in a workspace, attach source repositories, review local changes and PRs, and manage test environments. The activation dialog lets you choose which components to switch and refreshes the plan before confirmation. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. If another client already deleted the workspace, choose **Удалить** and confirm local cleanup. Harness checks again that the workspace is absent, then removes the workspace entry, chats and attachments from this installation only. Hosted pull requests and remote branches remain on GitHub.
 - The pull request list reads current open PRs from Core in pages of 100. The history view adds PRs linked to retained workspaces. While visible, the page listens for Core changes and falls back to timed refreshes. The Core GitHub scheduler determines how fresh the observations are.
 
 ### Reading a turn
@@ -43,7 +43,15 @@ The open chat listens for live updates to the current run. Short bursts of text 
 
 Harness orders replies and tool groups by their first provider event. On opening a previously saved chat, Harness attempts to recover missing positions in the background using the original provider and the signed-in owner's access. If that journal has expired, the saved messages and calls remain available in snapshot order. A combined result from the provider does not add another copy of the displayed answers. A handoff of the last answer includes only the final reply.
 
+### Core source in a workspace
+
+With Core 0.199.0 or later, grant Harness the optional `core.workspace.prepare` permission and configure the Core source repository. Select **Hosty Core** under **Компоненты** when creating a workspace or use **Репозитории и PR → Добавить репозиторий** in an existing one. You can select Core by itself or alongside apps. When the configured source is a tag, specify the development branch.
+
+Adding Core retains the running versions. A test environment uses the selected checkout's Core project. Live activation is a separate decision. If an app shares the repository, the inspector distinguishes the explicit Core binding from a possible activation candidate.
+
 ### MCP access
+
+Review the updated `prepare_workspace` and `list_workspaces` definitions after upgrading Core. For Core source, agents send `target: {"kind":"core"}` and omit `appId`. The short query `{"summary":true,"hasCore":true}` finds bound worktrees without inspecting Git.
 
 Upgrade Core to 0.196.0 and agent providers to releases with reviewed tool support before upgrading Harness. Grant `apps.mcp.use` during the app update. This lets Harness discover the catalog even if no provider is running. Every Core and app tool starts disabled, including tools previously covered by a blanket grant. No previous automatic exception transfers to a new installation or a changed definition.
 

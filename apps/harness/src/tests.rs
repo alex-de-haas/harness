@@ -141,6 +141,7 @@ enum Scenario {
     LoseReplies,
     MissingAdmission,
     Diagnostics,
+    PrepareWorkspace,
     Output,
 }
 
@@ -305,6 +306,12 @@ async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Re
     if matches!(log.scenario, Scenario::Diagnostics) {
         let mut data = snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase);
         data.0["tools"] = diagnostic_storage_tests::provider_tools();
+        return data.into_response();
+    }
+    if matches!(log.scenario, Scenario::PrepareWorkspace) {
+        let mut data = snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase);
+        data.0["tools"] = json!([{"id":"preparation","name":"mcp_abc__prepare_workspace",
+            "state":"completed","source":{"agentId":"self"}}]);
         return data.into_response();
     }
     snapshot(log.session["ref"]["id"].as_str().unwrap(), &run, phase).into_response()

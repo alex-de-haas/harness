@@ -340,14 +340,14 @@ test('switches all reviewed participants, accepts compatibility, controls test e
   const calls = await mock(page)
   await page.goto('/?chat=chat&panel=area')
   await expect(page.getByText('Файлов с правками', { exact: false })).toBeVisible()
-  await btn(page, 'Переключить все на эту область').click()
+  await btn(page, 'Переключить компоненты').click()
   await expect(page.getByText('Тест переключения')).toBeVisible()
   await btn(page, 'Переключить').click()
   await btn(page, 'Вернуть все обратно').click()
   await expect(btn(page, 'Вернуть')).toBeDisabled()
   await page.getByRole('checkbox').check()
   await btn(page, 'Вернуть').click()
-  await expect(btn(page, 'Переключить все на эту область')).toBeVisible()
+  await expect(btn(page, 'Переключить компоненты')).toBeVisible()
   expect(calls[1].body).toMatchObject({ selection: calls[0].body.selection, planDigest: 'digest' })
   expect(calls[2].body).toMatchObject({ activationId: 'act', return: { apps: ['app'], core: false, acceptDataChanges: true } })
   await btn(page, 'Остановить окружение').click()
@@ -457,7 +457,7 @@ test('pull requests filter, paginate and navigate to the linked workspace on mob
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
-test('discovers a Core participant from an attached app and excludes unavailable apps on the reviewed request', async ({ page }) => {
+test('keeps incidental Core deselected until explicitly chosen and excludes unavailable apps from the reviewed request', async ({ page }) => {
   const calls = await mock(page)
   let lastSelection
   await page.route('**/api/workspaces/w/activation/plan', route => {
@@ -472,12 +472,93 @@ test('discovers a Core participant from an attached app and excludes unavailable
     } })
   })
   await page.goto('/?chat=chat&panel=area')
-  await btn(page, 'Переключить все на эту область').click()
+  await btn(page, 'Переключить компоненты').click()
   await expect(page.getByText('Нет профиля разработки')).toBeVisible()
-  await expect(page.getByText('Ядро')).toBeVisible()
+  const core = page.getByRole('checkbox', { name: 'Hosty Core' })
+  await expect(core).not.toBeChecked()
+  await expect(btn(page, 'Переключить')).toBeDisabled()
+  expect(lastSelection).toEqual({ coreSelected: false, apps: [{ appId: 'app', selected: false }] })
+  await core.click()
+  await expect(core).toBeChecked()
+  await expect(btn(page, 'Переключить')).toBeEnabled()
   expect(lastSelection).toEqual({ coreSelected: true, apps: [{ appId: 'app', selected: false }] })
   await btn(page, 'Переключить').click()
   await expect.poll(() => calls.at(-1)?.body).toMatchObject({ selection: lastSelection, planDigest: 'review-core' })
+})
+
+test('Core can be the only component during creation, even when no apps are installed', async ({ page }) => {
+  const calls = await mock(page)
+  await page.route('**/api/workspace-apps', route => route.fulfill({ json: {
+    apps: [], core: { available: true, sourceRevision: 'rev', sourceRef: 'v1' },
+  } }))
+  await page.route('**/api/workspaces/new', route => route.fulfill({ json: {
+    workspace: { id: 'new', title: 'Ядро' }, activations: [], environments: [],
+    detail: { worktrees: [{ id: 'core-tree', core: true, repository: 'acme/platform.git',
+      branch: 'feat/core', apps: [], pullRequests: [] }] },
+  } }))
+  await page.goto('/')
+  await btn(page, 'Варианты создания чата и области').click()
+  await item(page, 'Новая рабочая область').click()
+  await page.getByLabel('Название', { exact: true }).fill('Ядро')
+  await page.getByRole('checkbox', { name: 'Hosty Core' }).check()
+  await page.getByLabel(/Ветка ядра/).fill('main')
+  await btn(page, 'Создать').click()
+  await expect(page.locator('.workspace-app')).toHaveText(/Hosty Core/)
+  expect(calls.map(call => call.path)).toEqual(['workspaces', 'workspaces/new/repositories'])
+  expect(calls[1].body).toEqual({ requestId: expect.any(String),
+    target: { kind: 'core', sourceRevision: 'rev' }, targetBranch: 'main' })
+  await btn(page, 'Добавить репозиторий').click()
+  await expect(page.getByText('Нет подходящих компонентов')).toBeVisible()
+})
+
+test('mobile component search keeps the current selections and does not create an area on Enter', async ({ page }, testInfo) => {
+  const calls = await mock(page)
+  const apps = Array.from({ length: 10 }, (_, n) => ({ id: 'dev.app' + n, name: 'Проект ' + (n + 1) }))
+  await page.route('**/api/workspace-apps', route => route.fulfill({ json: {
+    apps, core: { available: true, sourceRevision: 'rev', sourceRef: 'main' },
+  } }))
+  await page.goto('/')
+  await btn(page, 'Варианты создания чата и области').click()
+  await item(page, 'Новая рабочая область').click()
+  await page.setViewportSize({ width: 340, height: 755 })
+  const modal = page.getByRole('dialog', { name: 'Новая рабочая область' })
+  await modal.getByLabel('Название', { exact: true }).fill('Сборка')
+  await modal.getByText('Ядро платформы').click()
+  const search = modal.getByRole('searchbox')
+  await search.fill('app8')
+  await search.press('Enter')
+  await modal.getByRole('checkbox', { name: 'Проект 9' }).check()
+  await search.clear()
+  await expect(modal.getByRole('checkbox', { name: 'Hosty Core' })).toBeChecked()
+  await expect(modal.getByText('Выбрано · 2')).toBeVisible()
+  expect(await modal.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await modal.screenshot({ path: testInfo.outputPath('mobile-components.png') })
+  await btn(page, 'Создать').click()
+  await expect.poll(() => calls.map(c => c.path)).toEqual([
+    'workspaces', 'workspaces/new/repositories', 'workspaces/new/repositories',
+  ])
+  expect(calls[1].body.target.kind).toBe('core')
+  expect(calls[2].body.appId).toBe('dev.app8')
+})
+
+test('Core is offered in an existing workspace and does not masquerade as an app on retry', async ({ page }) => {
+  const calls = await mock(page)
+  await page.route('**/api/workspace-apps', route => route.fulfill({ json: {
+    apps: [{ id: 'app', name: 'Demo' }], core: { available: true, sourceRevision: 'rev' },
+  } }))
+  await page.goto('/?chat=chat&panel=area')
+  await btn(page, 'Добавить репозиторий').click()
+  await page.getByRole('radio', { name: 'Hosty Core' }).check()
+  await btn(page, 'Добавить').click()
+  await expect.poll(() => calls.at(-1)).toEqual({ path: 'workspaces/w/repositories',
+    body: { requestId: expect.any(String), target: { kind: 'core', sourceRevision: 'rev' } } })
+  await page.route('**/api/workspaces/w', route => route.fulfill({ json: {
+    workspace: { id: 'w', title: 'Редактор', pendingAppId: 'hosty:core' }, activations: [], environments: [],
+  } }))
+  await page.reload()
+  await expect(page.getByText('Подключение Hosty Core не завершено.')).toBeVisible()
+  await btn(page, 'Повторить подключение').click()
+  await expect.poll(() => calls.at(-1)?.body).toEqual({ requestId: expect.any(String), target: { kind: 'core' } })
 })
 
 test('empty local workspaces can resume pending repository preparation after a reload', async ({ page }) => {

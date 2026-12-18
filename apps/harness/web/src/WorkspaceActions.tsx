@@ -8,6 +8,7 @@ import { api, HttpError, read, requestId, save } from './api'
 import { useAction, useData } from './data'
 import type { Chat, History } from './model'
 import { Input, Select } from './controls'
+import { attachSource, SourcePicker, useSources } from './WorkspaceSources'
 import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { progressCounts, type ProgressSnapshot } from './progress'
 import { repositoryName, workspacePath, type Workspace } from './workspaces'
@@ -203,6 +204,7 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
   const chat = 'chat' in action ? action.chat : undefined
   const [name, rename] = useState((area?.title ?? chat?.title ?? '').slice(0, 120))
   const [selected, select] = useState('')
+  const sources = useSources(action.type === 'create')
   if (action.type === 'complete') return <Modal title="Завершить рабочую область?" close={() => { if (!busy) close() }}>
     <div className="fields wrap-anywhere">
       <ProgressNotice warning={action.warning} />
@@ -223,7 +225,8 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
     : action.type === 'add' ? areas.filter(a => !a.completed && !a.deleteRequestId && !a.pendingAppId) : null
   const title = { create: 'Новая рабочая область', rename: 'Переименовать область',
     attach: 'Добавить из чатов', add: 'Добавить в область' }[action.type]
-  const valid = options ? options.some(option => option.id === selected) : !!name.trim()
+  const valid = options ? options.some(option => option.id === selected)
+    : !!name.trim() && sources.valid && (!sources.choices.length || !sources.error)
   return <Modal title={title} close={() => { if (!busy) close() }}>
     <form className="fields" onSubmit={event => {
       event.preventDefault()
@@ -231,7 +234,17 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
       void run(async () => {
         if (action.type === 'create') {
           const result = await api<{ id: string }>('workspaces', 'POST', { title: name.trim(), chatId: chat?.id })
-          done(result.id, chat?.id)
+          // Creating the area is already durable. Open it even if preparation
+          // fails, so a retry never creates another area or moves the chat twice.
+          try {
+            for (const choice of sources.choices) {
+              try { await attachSource(workspacePath(result.id), choice) }
+              catch (error) {
+                const cause = error instanceof Error ? ' ' + error.message : ''
+                throw new Error('Область создана. Подключение остановлено на «' + choice.name + '».' + cause)
+              }
+            }
+          } finally { done(result.id, chat?.id) }
         } else if (action.type === 'rename') {
           await api(workspacePath(action.area.id), 'PATCH', { title: name.trim() })
           done()
@@ -247,12 +260,14 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
         <Select required value={selected} onValueChange={select} placeholder="Выберите из списка"
           options={options.map(item => ({ value: item.id, label: item.title }))} />
       </label> : <p>{addChat ? 'Нет свободных чатов без активного запуска.' : 'Сначала создайте или откройте рабочую область.'}</p>
-        : <label>Название<Input required maxLength={120} value={name} onChange={event => rename(event.target.value)} /></label>}
+        : <label>Название<Input required disabled={busy} maxLength={120} value={name} onChange={event => rename(event.target.value)} /></label>}
+      {action.type === 'create' && <SourcePicker sources={sources} multiple busy={busy} />}
       {(chat || addChat) && !!(options?.length ?? true) &&
         <p className="text-sm text-muted">Чат перейдёт в рабочую область вместе с историей. Отвязать его не получится.</p>}
       <div className="flex justify-end gap-2">
         <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
-        <Button type="submit" disabled={busy || !valid}>{options ? 'Добавить' : action.type === 'create' ? 'Создать' : 'Сохранить'}</Button>
+        <Button type="submit" disabled={busy || !valid}>{options ? 'Добавить' : action.type === 'create'
+          ? busy ? 'Создаём…' : 'Создать' : 'Сохранить'}</Button>
       </div>
     </form>
   </Modal>

@@ -154,6 +154,269 @@ async fn native_preparation_requires_proof_before_moving_a_chat() {
 fn tree_id() -> String {
     "b".repeat(64)
 }
+
+#[tokio::test]
+async fn core_discovery_checks_the_actor_and_only_projects_source_metadata() {
+    let responses = Router::new().route(
+        "/workspace-core-target",
+        get(async |h: HeaderMap| {
+            assert_eq!(h[header::AUTHORIZATION], "Bearer service");
+            if h["x-hosty-user-token"] != "owner" {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            Json(
+                json!({"available":true,"sourceRevision":"r1","sourceRef":"tag",
+                "repositoryUrl":"private","connectionId":"private"}),
+            )
+            .into_response()
+        }),
+    );
+    let f = Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", responses))
+        .await;
+    let url = "/api/workspace-apps";
+    let data = f.get(url, "owner", StatusCode::OK).await;
+    assert_eq!(
+        data["core"],
+        json!({"available":true,"sourceRevision":"r1","sourceRef":"tag"})
+    );
+    let other = f.get(url, "other", StatusCode::OK).await;
+    assert_eq!(other["core"]["available"], false);
+    assert!(other["core"]["sourceRef"].is_null());
+    assert_eq!(other["apps"], data["apps"]);
+    let legacy = Fixture::new().await.get(url, "owner", StatusCode::OK).await;
+    assert_eq!(legacy, json!({"apps":data["apps"]}));
+}
+
+fn core_tree() -> Value {
+    json!({"id":tree_id(),"workspaceId":core_id(),"apps":[],"state":"active",
+        "targetBranch":"main","branch":"feature","path":"/example",
+        "core":{"sourceRevision":"r1","projectPath":"Example.csproj"}})
+}
+
+#[tokio::test]
+async fn native_preparation_refreshes_an_existing_area_without_creating_another() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let routes = sources()
+        .route(
+            "/workspace-inspection",
+            get(async move || {
+                let attached = calls.fetch_add(1, Ordering::SeqCst) > 0;
+                Json(json!({"workspaces":[{"id":core_id(),"worktrees":[
+                    {"id":tree_id(),"apps":[{"appId":"example.app"}],"core":attached}
+                ]}]}))
+            }),
+        )
+        .route(
+            "/workspace-inspection/{id}/participants",
+            get(async || Json(json!({"id":core_id(),"revision":1}))),
+        );
+    let (f, path, chat) = linked_area(routes).await;
+    let before = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(before["detail"]["worktrees"][0]["core"], false);
+    f.log.lock().await.scenario = Scenario::PrepareWorkspace;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    f.finished(&format!("/api/chats/{chat}"), 1).await;
+    let after = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(after["detail"]["worktrees"][0]["core"], true);
+    assert_eq!(after["workspace"]["id"], before["workspace"]["id"]);
+    assert_eq!(after["workspace"]["coreId"], core_id());
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn ambiguous_core_retry_cannot_succeed_on_an_unrelated_receipt() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let routes = Router::new().route(
+        "/sessions/{id}/workspaces",
+        post(async move || {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::CONFLICT
+            }
+        })
+        .get(async || {
+            let mut tree = core_tree();
+            tree["operations"] = json!([{"id":id(),"kind":"prepare","state":"succeeded"}]);
+            Json(json!({"workspaces":[tree]}))
+        }),
+    );
+    let f =
+        Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", routes)).await;
+    let (path, _) = area(&f).await;
+    for status in [StatusCode::BAD_GATEWAY, StatusCode::CONFLICT] {
+        f.post(
+            &format!("{path}/repositories"),
+            "owner",
+            &json!({"requestId":id(),"target":{"kind":"core"}}),
+            status,
+        )
+        .await;
+    }
+    let ws = &f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"][0];
+    assert!(ws["pendingAppId"].is_null());
+    assert_eq!(ws["coreId"], core_id());
+}
+
+#[tokio::test]
+async fn core_only_area_drives_agent_and_preview_from_the_bound_tree() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = calls.clone();
+    let routes = Router::new()
+        .route(
+            "/sessions/{id}/workspaces",
+            post(async |Param(area): Param<String>, Json(cmd): Json<Value>| {
+                assert_eq!(cmd["sessionId"], area);
+                assert_eq!(cmd["name"], "Build");
+                assert_eq!(cmd["target"], json!({"kind":"core","sourceRevision":"r1"}));
+                assert_eq!(cmd["targetBranch"], "main");
+                for key in ["workspaceId", "appId", "projectPath", "repositoryUrl"] {
+                    assert!(cmd.get(key).is_none());
+                }
+                Json(core_tree())
+            })
+            .get(async move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"workspaces":[core_tree()]}))
+            }),
+        )
+        .route(
+            "/workspace-inspection",
+            get(async || {
+                Json(json!({"workspaces":[{"id":core_id(),"worktrees":[
+                    {"id":tree_id(),"apps":[],"core":true}
+                ]}]}))
+            }),
+        )
+        .route(
+            "/workspace-inspection/{id}/participants",
+            get(async || Json(json!({"id":core_id(),"revision":7}))),
+        )
+        .route(
+            "/core-environments",
+            post(async |Json(cmd): Json<Value>| {
+                assert_eq!(cmd["worktreeIds"], json!([tree_id()]));
+                assert_eq!(cmd["coreWorktreeId"], tree_id());
+                assert_eq!(cmd["mode"], "source");
+                assert!(cmd.get("projectPath").is_none());
+                Json(json!({"id":"env"}))
+            }),
+        );
+    let f =
+        Fixture::with_routes(Router::new().nest("/api/internal/apps/haas.harness", routes)).await;
+    let (path, chat) = area(&f).await;
+    let attach = format!("{path}/repositories");
+    let mut command = json!({"requestId":id(),"workspaceId":"foreign","repositoryUrl":"forged",
+        "projectPath":"/untrusted","target":{"kind":"core","sourceRevision":"r1"},"targetBranch":"main"});
+    f.post(&attach, "other", &command, StatusCode::NOT_FOUND)
+        .await;
+    command["appId"] = json!("example.app");
+    f.post(&attach, "owner", &command, StatusCode::BAD_REQUEST)
+        .await;
+    command.as_object_mut().unwrap().remove("appId");
+    f.post(&attach, "owner", &command, StatusCode::OK).await;
+    let data = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(data["workspace"]["coreId"], core_id());
+    assert_eq!(data["detail"]["worktrees"][0]["core"], true);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let actor = auth::Actor {
+        user: "alice".into(),
+        token: "owner".into(),
+    };
+    let mut launch = json!({});
+    areas::prepare(&f.app, &actor, &chat, &mut launch)
+        .await
+        .unwrap();
+    assert_eq!(
+        launch["resources"],
+        json!([{"kind":"worktree","id":tree_id(),"revision":"7"}])
+    );
+    assert!(
+        launch["context"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"core\":true")
+    );
+    f.post(
+        &format!("{path}/environments"),
+        "owner",
+        &json!({"requestId":id(),"label":"Test","projectPath":"/untrusted","coreWorktreeId":"foreign"}),
+        StatusCode::OK,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn core_preparation_preserves_the_original_request_and_existing_area_on_retry() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    let request = id();
+    let receipt = request.clone();
+    let routes = Router::new().route(
+        "/sessions/{id}/workspaces",
+        post(async move |Json(cmd): Json<Value>| {
+            if cmd["appId"] == "example.app" {
+                return Json(json!({"workspaceId":core_id(),"id":tree_id()})).into_response();
+            }
+            let mut requests = requests.lock().await;
+            requests.push(cmd);
+            if requests.len() == 1 {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::CONFLICT
+            }
+            .into_response()
+        })
+        .get(async move || {
+            let mut tree = core_tree();
+            tree["apps"] = json!([{"appId":"example.app"}]);
+            tree["operations"] = json!([{"id":receipt,"kind":"prepare","state":"succeeded"}]);
+            Json(json!({"workspaces":[tree]}))
+        }),
+    );
+    let (f, path, _) = linked_area(routes).await;
+    let attach = format!("{path}/repositories");
+    let target = json!({"kind":"core","sourceRevision":"r1"});
+    f.post(
+        &attach,
+        "owner",
+        &json!({"target":target,"requestId":request,"targetBranch":"main","workspaceId":"forged"}),
+        StatusCode::BAD_GATEWAY,
+    )
+    .await;
+    let ws = &f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"][0];
+    assert_eq!(ws["pendingAppId"], "hosty:core");
+    for (app, status) in [
+        ("hosty:core", StatusCode::BAD_REQUEST),
+        ("example.app", StatusCode::CONFLICT),
+    ] {
+        f.post(
+            &attach,
+            "owner",
+            &json!({"appId":app,"requestId":id()}),
+            status,
+        )
+        .await;
+    }
+    f.post(
+        &attach,
+        "owner",
+        &json!({"target":{"kind":"core"},"requestId":id()}),
+        StatusCode::OK,
+    )
+    .await;
+    let ws = &f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"][0];
+    assert!(ws["pendingAppId"].is_null());
+    assert_eq!(ws["coreId"], core_id());
+    let requests = seen.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["workspaceId"], core_id());
+    assert_eq!(requests[0]["requestId"], request);
+    assert_eq!(requests[0]["target"], target);
+    assert_eq!(requests[0]["targetBranch"], "main");
+    assert_eq!(requests[0], requests[1]);
+}
+
 fn sources() -> Router {
     Router::new()
     .route("/sessions/{id}/workspaces",post(async |Param(id):Param<String>,h:HeaderMap,Json(v):Json<Value>|{
