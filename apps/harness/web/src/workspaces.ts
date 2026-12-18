@@ -65,15 +65,17 @@ export function groupChats(chats: Chat[], areas: Workspace[]) {
     const group = chat.workspaceId ? groups.get(chat.workspaceId) : undefined
     ;(group ?? loose).push(chat)
   }
-  const folders = [...areas]
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned))
-    .map(area => {
-      const members = groups.get(area.id)!
-      return {
-        area, members, pending: members.reduce((n, chat) => n + (chat.pendingCount ?? 0), 0),
-        running: members.some(chat => chat.status === 'running'),
-      }
-    })
+  const folders = areas.map(area => {
+    const members = groups.get(area.id)!
+    const finished = area.completed || !!area.deleteRequestId
+    const running = !finished && members.some(chat => chat.status === 'running' && !chat.pendingCount)
+    const pending = members.reduce((n, chat) => n + (chat.pendingCount ?? 0), 0)
+    return { area, members, pending, running, finished }
+  })
+  // The API already returns the most recently updated workspaces first within each pin state.
+  folders.sort((a, b) => Number(b.running) - Number(a.running)
+    || Number(a.finished) - Number(b.finished)
+    || Number(b.area.pinned) - Number(a.area.pinned))
   return { loose, folders }
 }
 

@@ -106,10 +106,8 @@ function FolderRow({ folder, controls, expanded, toggle, active, select }: {
   folder: ReturnType<typeof groupChats>['folders'][number]; controls: AreaControls
   expanded: boolean; toggle: () => void; active: boolean; select: SidebarProps['select']
 }) {
-  const { area, members, pending } = folder
+  const { area, members, pending, running, finished: quickDelete } = folder
   const removing = !!area.deleteRequestId
-  const quickDelete = removing || area.completed
-  const running = !quickDelete && members.some(chat => chat.status === 'running' && !chat.pendingCount)
   const Icon = quickDelete ? CircleCheck : expanded ? FolderOpen : Folder
   const label = removing ? 'Удаление' : running ? 'Агент работает' : area.completed ? 'Завершена' : 'Открыта'
   return <ContextMenu.Root>
