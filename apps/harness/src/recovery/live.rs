@@ -34,11 +34,11 @@ pub(super) async fn stream(
     let shared = app.feeds.preview(&chat, &job, &actor.token, &snapshot);
     let agent = app.core.agent(&actor.token, &binding["provider"])?;
     let cooling = app.feeds.cooling(&job, &snapshot);
-    let sequence = snapshot["lastSequence"]
+    let through = snapshot["lastSequence"]
         .as_str()
         .and_then(|n| n.parse::<u64>().ok())
-        .ok_or_else(missing)?
-        .to_string();
+        .ok_or_else(missing)?;
+    let sequence = through.to_string();
     let mode = if shared.is_some() {
         "shared"
     } else if cooling {
@@ -74,6 +74,11 @@ pub(super) async fn stream(
                     let batch = previews.borrow_and_update()[index..].to_vec();
                     index += batch.len();
                     for event in batch {
+                        // The worker can keep the same stream across several
+                        // commits. Each viewer starts at its own saved state.
+                        if !visible(&event) || replay::number(&event["sequence"]) <= Some(through) {
+                            continue;
+                        }
                         if tx.send((*event).clone()).await.is_err() {
                             return;
                         }
