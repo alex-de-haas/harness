@@ -22,7 +22,8 @@ async fn source(
 ) -> Result<SqliteRow> {
     let row = sqlx::query(
         "SELECT l.profile,l.revision,j.selection,j.binding,p.data,x.connection_id,x.binding_revision,
-          a.revision AS access, s.instructions,
+          a.revision AS access, s.instructions, pending.command IS NOT NULL AS prepared,
+          (SELECT value->>'text' FROM json_each(pending.command,'$.context') WHERE value->>'id'='general') AS pending_instructions,
           (SELECT value->>'text' FROM json_each(j.command,'$.context') WHERE value->>'id'='general') AS instructions_at_start,
           (SELECT MAX(h.revision) FROM jobs t JOIN history_jobs h ON h.job=t.id
            WHERE t.chat=c.id AND t.session_id=c.id AND t.id IS NOT ?3) AS version,
@@ -44,6 +45,7 @@ async fn source(
          FROM external_launches l JOIN jobs j ON j.id=l.job AND j.chat=l.job
          JOIN chats c ON c.id=j.chat AND c.owner=l.owner
          LEFT JOIN settings s ON s.owner=c.owner
+         LEFT JOIN jobs pending ON pending.id=?3
          LEFT JOIN profiles p ON p.id=l.profile AND p.owner=c.owner
          LEFT JOIN external_direct_launches x ON x.job=j.id
          LEFT JOIN external_connection_access a ON a.connection_id=x.connection_id AND a.owner=c.owner
@@ -60,11 +62,21 @@ async fn source(
     {
         return Err(conflict());
     }
-    let instructions = row
-        .get::<Option<&str>, _>("instructions")
-        .unwrap_or(crate::api::DEFAULT_INSTRUCTIONS);
-    if row.get::<Option<&str>, _>("instructions_at_start")
-        != (!instructions.trim().is_empty()).then_some(instructions)
+    let opening = row.get::<Option<&str>, _>("instructions_at_start");
+    // Upgrades can change the built-in text. Only recognize known defaults
+    // when no settings exist. Even an explicit empty edit must still match.
+    let saved = row.get::<Option<&str>, _>("instructions");
+    let effective = saved.unwrap_or(crate::api::DEFAULT_INSTRUCTIONS);
+    let general = (!effective.trim().is_empty()).then_some(effective);
+    let previous_default =
+        saved.is_none() && opening == Some(crate::api::DEFAULT_INSTRUCTIONS_PRE_017);
+    if opening != general && !previous_default {
+        return Err(conflict());
+    }
+    // A prepared command may have survived a restart. Its original digest
+    // must remain valid, so fence a stale PUT instead of changing the body.
+    if row.get::<bool, _>("prepared")
+        && row.get::<Option<&str>, _>("pending_instructions") != general
     {
         return Err(conflict());
     }
