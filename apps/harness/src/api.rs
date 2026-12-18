@@ -339,8 +339,9 @@ async fn history(
     let mut files = outputs::history(&mut tx, &id).await?;
     let rows = sqlx::query(
         "SELECT id,selection,text,state,reason,snapshot,binding IS NOT NULL AS bound,
-        json_extract(binding,'$.provider.appId') AS provider,l.source,l.anchor
-        FROM jobs j LEFT JOIN live_inputs l ON l.job=j.id WHERE chat=? ORDER BY seq",
+        json_extract(binding,'$.provider.appId') AS provider,l.source,l.anchor,a.apps
+        FROM jobs j LEFT JOIN live_inputs l ON l.job=j.id
+        LEFT JOIN input_apps a ON a.job=j.id WHERE chat=? ORDER BY seq",
     )
     .bind(&id)
     .fetch_all(&mut *tx)
@@ -382,7 +383,11 @@ async fn history(
                 "appId":j.get::<Option<&str>,_>("provider")
             }),
         );
-        messages.push(json!({"id":job,"role":"user","text":text,"failed":state=="failed"}));
+        let mut prompt = json!({"id":job,"role":"user","text":text,"failed":state=="failed"});
+        if let Some(apps) = j.get::<Option<&str>, _>("apps") {
+            prompt["appIds"] = read_json(apps)?;
+        }
+        messages.push(prompt);
         if let Some(items) = files.remove(job) {
             messages.extend(items);
         }

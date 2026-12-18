@@ -64,7 +64,12 @@
   .menu :is([role=menuitem], [role=menuitemradio]) { @apply flex cursor-pointer items-center gap-2 rounded-md p-2 outline-none data-highlighted:bg-soft; }
   .fields { @apply flex flex-col gap-4; }
   .fields label { @apply flex min-w-0 flex-col gap-1.5 font-medium; }
-  .user-message { @apply w-fit max-w-[84%] rounded-[14px] rounded-br-[5px] border bg-soft px-[17px] py-[13px] leading-[23px] whitespace-pre-wrap; }
+  .user-message { @apply min-w-0 w-fit max-w-[84%] rounded-[14px] rounded-br-[5px] border bg-soft px-[17px] py-[13px] leading-[23px]; }
+  .app-context { @apply flex flex-wrap gap-1.5; }
+  .app-mention {
+    @apply inline-flex max-w-full items-center gap-1.5 rounded-lg border border-input/70 bg-paper py-0.5 pl-1 pr-1.5 align-middle text-[13px] leading-[17px] font-medium text-nav;
+  }
+  .app-mention[data-attached=true] { @apply border-active/25 bg-selected font-semibold text-active; }
   .thread-divider { @apply flex items-center gap-3.5 text-xs text-muted; }
   .thread-divider::before, .thread-divider::after { content: ''; @apply h-px flex-1 bg-line; }
   .thread-title { @apply flex min-w-0 flex-1 items-center gap-2; }
@@ -115,6 +120,8 @@
   .prose :is(h1,h2) { @apply text-lg; }
   .prose pre { @apply overflow-auto rounded-xl border bg-panel p-4 text-[13px]; }
   .prose :not(pre) > code { @apply rounded bg-soft px-1 py-0.5 text-[13px] text-link; }
+  .user-message :not(pre) > code { @apply bg-paper; }
+  .user-message .app-context + * { margin-top: .5em; }
   .prose a { @apply text-link hover:underline; }
   .prose table { @apply block max-w-full overflow-auto; }
   .prose td, .prose th { @apply border px-3 py-1 text-left; }

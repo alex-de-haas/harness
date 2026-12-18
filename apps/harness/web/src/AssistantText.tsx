@@ -1,17 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-
-const plugins = [remarkGfm]
-
-// A history refresh should not reparse every earlier reply on each delta.
-const Body = memo(function Body({ text }: { text: string }) {
-  return <div className="prose">
-    <Markdown remarkPlugins={plugins} skipHtml
-      components={{ a: props => <a href={props.href} target="_blank" rel="noopener noreferrer">{props.children}</a>,
-        img: props => <span>{props.alt}</span> }}>{text}</Markdown>
-  </div>
-})
+import { ReplyBody } from './MessageText'
 
 // Split only a short new suffix and only at whitespace. This preserves the
 // original Markdown, including indentation, and never divides a surrogate pair.
@@ -67,11 +55,11 @@ function LiveText({ text }: { text: string }) {
     }
   }, [])
   useLayoutEffect(() => { receive.current(text) }, [text])
-  return <Body text={visible} />
+  return <ReplyBody text={visible} />
 }
 
 // Switching out of live mode unmounts the buffer and paints the authoritative
 // text in the same commit, including corrections and interrupted final drafts.
 export const AssistantText = memo(function AssistantText({ text, streaming }: { text: string; streaming: boolean }) {
-  return streaming ? <LiveText text={text} /> : <Body text={text} />
+  return streaming ? <LiveText text={text} /> : <ReplyBody text={text} />
 })

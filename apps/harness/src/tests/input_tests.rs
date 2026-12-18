@@ -32,6 +32,25 @@ async fn shortcuts_are_private_and_reject_duplicate_aliases() {
 }
 
 #[tokio::test]
+async fn history_preserves_only_the_apps_attached_to_each_prompt() {
+    let f = Fixture::new().await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let text = "**@shell** and @other.app";
+    let path = f.new_chat(text).await;
+    f.finished(&path, 1).await;
+    let body = json!({"requestId":id(),"text":text,"appIds":["shell","other.app"]});
+    f.post(&format!("{path}/messages"), "owner", &body, StatusCode::OK)
+        .await;
+    let messages = f.finished(&path, 2).await;
+    assert_eq!(messages[0]["text"], text);
+    assert!(messages[0].get("appIds").is_none());
+    assert_eq!(messages[2]["text"], text);
+    assert_eq!(messages[2]["appIds"], body["appIds"]);
+    assert!(messages[3].get("appIds").is_none());
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
 async fn inputs_bound_once_and_uploaded_under_actor_authority() {
     let mut f = Fixture::new().await;
     let provider = serve_local(Router::new().route("/attachments/{file}/chunks/{index}",
@@ -89,6 +108,7 @@ async fn inputs_bound_once_and_uploaded_under_actor_authority() {
         .get(&format!("/api/chats/{chat}"), "owner", StatusCode::OK)
         .await;
     assert_eq!(history["messages"][0]["files"][0], uploaded);
+    assert_eq!(history["messages"][0]["appIds"], input["appIds"]);
     let path = format!(
         "/api/chats/{chat}/inputs/{job}/{}",
         uploaded["id"].as_str().unwrap()

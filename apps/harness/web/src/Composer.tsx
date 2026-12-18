@@ -190,7 +190,8 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
       <Textarea ref={textArea} rows={1} placeholder={waiting ? 'Добавить сообщение в очередь…' : 'Напишите сообщение…'} aria-label="Сообщение"
         aria-controls={menu.choices} aria-activedescendant={menu.active}
         value={text} readOnly={busy || recording} onChange={event => {
-          modify({ text: event.target.value })
+          const value = event.target.value
+          modify({ text: value, appIds: mentions(value, appIds) })
           menu.typed(event.target)
         }}
         onPaste={event => {

@@ -23,8 +23,15 @@ export function trigger(value: string, end: number): Trigger | undefined {
 // Merely pasting a string containing @ must not attach an application's
 // metadata. Only explicit picks and preselected Shell entries are eligible.
 export function mentions(text: string, ids: string[]) {
-  const tokens = new Set(text.split(/\s+/).map(s => s.replace(/[,;:!?)]*$/, '')))
-  return [...new Set(ids.filter(id => tokens.has('@' + id) || tokens.has('@' + id + '.')))]
+  if (!ids.length) return []
+  // Keep the explicit selection when wrapping a reference in Markdown.
+  const tokens = new Set<string>()
+  for (const match of text.matchAll(/(?:^|[\s([|«“"'])([*_`~]*)@([\w.-]{1,128})(?=$|[\s\])|»”"',;:!?*~`])/gu)) {
+    const id = match[2].replace(/\.+$/, '')
+    tokens.add(id)
+    if (match[1].endsWith('_')) tokens.add(id.replace(/_+$/, ''))
+  }
+  return [...new Set(ids.filter(id => tokens.has(id)))]
 }
 
 export function AttachedFiles({ items, busy, discard, appIds, detach }: {
