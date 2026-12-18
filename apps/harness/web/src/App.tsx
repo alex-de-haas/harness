@@ -229,7 +229,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
       </header>
       {screen === 'profiles' ? <Suspense fallback={<Loading />}>
         <Preferences key={view.section} catalog={catalog} refresh={profiles.refresh} close={() => visit('')} section={view.section}
-          running={list?.filter(chat => chat.status === 'running').length} />
+          running={list?.filter(chat => chat.status === 'running').length} refreshConnections={connections.refresh} />
       </Suspense> : screen === 'attention' ?
         <Attention chats={list} areas={areas} select={followLink} refresh={() => { chats.refresh(); history.refresh() }} /> :
       screen === 'diagnostics' ? <Suspense fallback={<Loading />}>

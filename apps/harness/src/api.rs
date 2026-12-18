@@ -8,6 +8,7 @@ use axum::{
 };
 use sqlx::{Row, sqlite::SqliteRow};
 
+mod connection_access;
 mod navigation;
 
 pub fn routes(app: App) -> Router<App> {
@@ -28,6 +29,10 @@ pub fn routes(app: App) -> Router<App> {
             put(update_profile).delete(remove_profile),
         )
         .route("/api/settings", get(settings).put(update_settings))
+        .route(
+            "/api/settings/mcp-connections",
+            get(connection_access::list).put(connection_access::update),
+        )
         .route("/api/chats", get(chats).post(create))
         .route("/api/chats/{id}", get(history).patch(rename).delete(remove))
         .route("/api/chats/{id}/messages", post(send))

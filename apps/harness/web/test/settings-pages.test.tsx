@@ -15,6 +15,68 @@ const catalog = {
   connections: [{ id: 'c', provider: 'Test', name: 'Local', models: [{ id: 'm', name: 'Test', efforts: [] }] }],
 }
 
+it('grants direct MCP launches per connection without changing a profile or the run limit', async () => {
+  const [first] = catalog.connections
+  const connections = [
+    { ...first, appId: 'legacy.codex' }, { ...first, id: 'new', appId: 'haas.codex' },
+    { ...first, id: 'off', ready: false, name: 'Offline', models: [] },
+  ]
+  const bodies: unknown[] = []
+  let grants: { connectionId: string; bindingRevision: string }[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/settings' && init.method === 'GET') return Response.json({ maxRuns: 4, instructions: '' })
+    if (url !== '/api/settings/mcp-connections') throw new Error('Unexpected request')
+    if (init.method === 'PUT') {
+      const body = JSON.parse(String(init.body))
+      bodies.push(body)
+      grants = body.enabled ? [{ connectionId: body.connectionId, bindingRevision: 'current' }] : []
+    }
+    return Response.json({ connections: grants })
+  })
+  render(<Preferences catalog={{ ...catalog, connections }} refresh={() => {}} close={() => {}} section="runs" />)
+  const pick = (app: string) => screen.getByRole('checkbox', { name: new RegExp(app) })
+  await screen.findByText(/haas.codex/)
+  expect(pick('legacy.codex').getAttribute('aria-checked')).toBe('false')
+  expect(pick('haas.codex').getAttribute('aria-checked')).toBe('false')
+  expect(pick('Offline').hasAttribute('disabled')).toBe(true)
+  fireEvent.click(pick('haas.codex'))
+  await waitFor(() => expect(pick('haas.codex').getAttribute('aria-checked')).toBe('true'))
+  expect(pick('legacy.codex').getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(pick('haas.codex'))
+  await waitFor(() => expect(pick('haas.codex').getAttribute('aria-checked')).toBe('false'))
+  expect(bodies).toEqual([
+    { connectionId: 'new', enabled: true },
+    { connectionId: 'new', enabled: false, bindingRevision: 'current' },
+  ])
+})
+
+it('lets the owner revoke a vanished connection and reconciles a stale binding after a conflict', async () => {
+  const connectionId = 'a'.repeat(64)
+  const bodies: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/settings') return Response.json({ maxRuns: 4, instructions: '' })
+    if (init.method === 'PUT') {
+      bodies.push(JSON.parse(String(init.body)))
+      if (bodies.length === 1) return Response.json({ error: 'Доступ изменился' }, { status: 409 })
+      return Response.json({ connections: [] })
+    }
+    return Response.json({ connections: [{ connectionId, bindingRevision: bodies.length ? 'latest' : 'old' }] })
+  })
+  const refresh = vi.fn()
+  render(<Preferences catalog={{ profiles: [], connections: [] }} refresh={() => {}} close={() => {}}
+    section="runs" refreshConnections={refresh} />)
+  const revoke = await screen.findByRole('checkbox', { name: /Подключение a{12}/ })
+  expect(revoke.getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(revoke)
+  await waitFor(() => expect(refresh).toHaveBeenCalled())
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Подключение a{12}/ }))
+  await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull())
+  expect(bodies).toEqual([
+    { connectionId, enabled: false, bindingRevision: 'old' },
+    { connectionId, enabled: false, bindingRevision: 'latest' },
+  ])
+})
+
 it('keeps unsaved instructions separate from the run limit and preserves the saved limit', async () => {
   const bodies: unknown[] = []
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
