@@ -127,6 +127,33 @@ async function progressFixture(page) {
   return { state, calls }
 }
 
+test('sidebar moves workspaces with activity and keeps the selected workspace expanded', async ({ page }) => {
+  await mock(page)
+  const workspaces = [
+    { id: 'done', title: 'Архив', completed: true, pinned: true },
+    { id: 'idle', title: 'План', completed: false, pinned: false },
+    { id: 'w', title: 'Редактор', completed: false, pinned: false },
+  ]
+  const chat = { ...target, id: 'chat', title: 'Проверка', workspaceId: 'w', status: 'running' }
+  await page.route('**/api/chats', route => route.fulfill({ json: { workspaces, chats: [chat] } }))
+  await page.goto('/?workspace=w')
+  const nav = page.getByRole('navigation')
+  const rows = nav.locator('.nav-folder-link')
+  const member = nav.getByText('Проверка', { exact: true })
+  await expect(rows).toHaveText(['Редактор', 'План', 'Архив'])
+  await expect(member).toBeVisible()
+
+  chat.status = 'idle'
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(rows).toHaveText(['План', 'Редактор', 'Архив'])
+  await expect(member).toBeVisible()
+
+  workspaces[2].completed = true
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(rows).toHaveText(['План', 'Архив', 'Редактор'])
+  await expect(member).toBeVisible()
+})
+
 test('workspace details open alongside a workspace or its chat and respect manual choices', async ({ page }) => {
   await mock(page)
   await page.goto('/?workspace=w')
