@@ -3,7 +3,7 @@
   "id": "haas.codex-provider",
   "name": "Codex Provider",
   "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. Optional dictation and read-aloud use API keys.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -22,7 +22,7 @@
       "apps/ollama-provider/Cargo.toml",
       "apps/ollama-provider/src/main.rs"
     ],
-    "commit": "00b537901c6a5f3f31cd28f6eea8d1adee9e373e"
+    "commit": "3d997aceb4216a6100d4ca89638a32c1881aa027"
   },
   "runtimeProfiles": [
     {
@@ -55,8 +55,8 @@
         "release": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node ../../scripts/install.mjs codex-provider windows 00b537901c6a5f3f31cd28f6eea8d1adee9e373e x86_64-pc-windows-msvc:1d7fcfe55e6f200e5299f602aa3dc97fddb5c49dd929510a5bb6a1a37a544300",
-          "command": ".\\dist\\haas-codex-provider-00b537901c6a5f3f31cd28f6eea8d1adee9e373e.exe",
+          "setup": "node ../../scripts/install.mjs codex-provider windows 3d997aceb4216a6100d4ca89638a32c1881aa027 x86_64-pc-windows-msvc:e1fbb218b2e51227581793ffbdfc65220b0b8d069bccc63726e91573e46e7115",
+          "command": ".\\dist\\haas-codex-provider-3d997aceb4216a6100d4ca89638a32c1881aa027.exe",
           "ports": [
             {
               "key": "http",
@@ -95,8 +95,8 @@
         "release-unix": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node ../../scripts/install.mjs codex-provider unix 00b537901c6a5f3f31cd28f6eea8d1adee9e373e x86_64-unknown-linux-gnu:af53ea2ecbdd33424e240fa0f61abaacf008bfb6129c1350d1daef8cf4ab048c aarch64-unknown-linux-gnu:618dd4f2a761b7d80711a2e8d713b801e37c529ab57143ebb2629531aeb79494",
-          "command": "./dist/haas-codex-provider-00b537901c6a5f3f31cd28f6eea8d1adee9e373e",
+          "setup": "node ../../scripts/install.mjs codex-provider unix 3d997aceb4216a6100d4ca89638a32c1881aa027 x86_64-unknown-linux-gnu:9e8b203a0590f07da5aba759e90de8d25b38aca1829185cefb450f83d5161d8a aarch64-unknown-linux-gnu:209b435c8f74c12aae280c990f3bb917a9204cc8a6db2d8393b0e1d5370f5543",
+          "command": "./dist/haas-codex-provider-3d997aceb4216a6100d4ca89638a32c1881aa027",
           "ports": [
             {
               "key": "http",
