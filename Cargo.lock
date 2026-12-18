@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "haas-claude-code-provider"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "haas-codex-provider"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "haas-ollama-provider"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -12,14 +12,19 @@ use tokio::sync::Mutex;
 
 pub(crate) type Grants = Arc<Mutex<HashMap<String, (String, Instant)>>>;
 
-pub(super) async fn retain(app: &App, caller: &Caller, job: &str) -> Result<String> {
+pub(super) async fn retain(
+    app: &App,
+    caller: &Caller,
+    job: &str,
+    executor: Option<&Value>,
+) -> Result<String> {
+    let mut request = json!({"token": caller.token, "runId":job});
+    if let Some(executor) = executor {
+        request["executor"] = executor.clone();
+    }
     let grant = app
         .bridge
-        .service(
-            Method::POST,
-            "/agent/launch/retain",
-            Some(&json!({"token": caller.token, "runId":job})),
-        )
+        .service(Method::POST, "/agent/launch/retain", Some(&request))
         .await?;
     grant["launchRef"]
         .as_str()
@@ -31,9 +36,10 @@ pub(super) async fn retain(app: &App, caller: &Caller, job: &str) -> Result<Stri
 // Claim a slot before renewing. An arbitrarily long queue needs no tokens.
 pub(crate) async fn pending(app: &App) -> crate::Result<Vec<(String, String)>> {
     Ok(sqlx::query_as(
-        "SELECT g.job,c.owner FROM external_launch_grants g JOIN external_launches l ON l.job=g.job
+        "SELECT j.chat,c.owner FROM external_launch_grants g JOIN external_launches l ON l.job=g.job
          JOIN jobs j ON j.id=g.job JOIN chats c ON c.id=j.chat AND l.owner=c.owner
-         WHERE g.job=c.id AND g.revoked=0 AND j.retry_at<=unixepoch()
+         WHERE (g.job=c.id OR EXISTS(SELECT 1 FROM external_continuations WHERE job=g.job))
+           AND g.revoked=0 AND j.retry_at<=unixepoch()
            AND (j.state IN ('starting','running','stopping') OR (j.state='queued' AND c.paused=0))
          ORDER BY j.seq",
     )
@@ -76,7 +82,7 @@ async fn revoke(app: &App, job: &str, reference: &str, queued: bool) -> crate::R
     .rows_affected()
         == 1;
     sqlx::query("UPDATE chats SET updated=?,paused=CASE WHEN ? THEN 1 ELSE paused END,problem=?
-        WHERE id=? AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND (state IN ('starting','running','stopping') OR ?))")
+        WHERE id=(SELECT chat FROM jobs WHERE id=?) AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND (state IN ('starting','running','stopping') OR ?))")
         .bind(crate::now()).bind(rejected).bind(REVOKED).bind(job).bind(job).bind(rejected)
         .execute(&mut *tx).await?;
     tx.commit().await?;

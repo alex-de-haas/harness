@@ -38,7 +38,9 @@ Attach repositories in Harness before starting a turn. Core resolves each worktr
 - Without an initial worktree, Codex starts in a temporary directory for that turn. Save durable changes in a worktree. On resume the provider sets the working directory again from the current run's resources. A previous shell's directory and temporary files are not persistent project state.
 - If Core grants `prepare_workspace` or `acquire_workspace_lease` through MCP, the agent can acquire a worktree during a turn. The current directory stays unchanged. Use the returned absolute path for command working directories and patches. In a sandboxed mode Codex requests write access with `request_permissions`. The provider rechecks the lease with Core and grants access only to the exact leased directory for that turn.
 
-The provider checks execution authority and lease activity with Core during the run, then requests lease release at the end. Stopping a run does not undo changes. Inspect the worktree before retrying an interrupted operation.
+Every 25 seconds the provider checks execution authority and workspace activity with Core. Each run allows at most two retries per cycle across its admission check and all worktrees. Only temporary network errors and HTTP 408, 500, 502, 503 or 504 qualify. The provider waits 250 ms before the first retry and 750 ms before the second. Each retry has a five-second timeout. An explicit stop, a rejected grant or a changed lease interrupts execution immediately. Tool calls and permission decisions do not inherit this retry policy.
+
+Look for `heartbeat retry` and `heartbeat cancel` in the provider log. Each entry identifies the run, the step that failed and the error category. The provider requests lease release at the end of the run. Stopping a run does not undo changes. Inspect the worktree before retrying an interrupted operation.
 
 ## Data and access
 
@@ -56,6 +58,6 @@ After an unexpected provider restart an interrupted run is marked unknown. Check
 
 ## Build
 
-The [source manifest](https://raw.githubusercontent.com/alex-de-haas/harness/main/apps/codex-provider/manifest.json) on `main` builds locally with stable Rust, Cargo and a C compiler. Its **dev** runtime supports an editable checkout. Run `cargo test --locked -p haas-codex-provider`, `cargo build --release --locked -p haas-codex-provider` and `node --test apps/codex-provider/scripts/install.test.mjs` from the repository root. Settings HTML, CSS and JavaScript are embedded in the binary.
+The [source manifest](https://raw.githubusercontent.com/alex-de-haas/harness/main/apps/codex-provider/manifest.json) on `main` builds locally with stable Rust, Cargo and a C compiler. Its **dev** runtime supports an editable checkout. Run `cargo test --locked -p haas-codex-provider`, `cargo build --release --locked -p haas-codex-provider` and `node --test scripts/install.test.mjs` from the repository root. Settings HTML, CSS and JavaScript are embedded in the binary.
 
 The Codex Provider CI workflow tests and builds each native target, publishes a commit-specific GitHub prerelease and checks anonymous download integrity before updating the separate `codex-provider-preview` channel. The native binaries still require a separate Codex CLI and Core's runtime environment. See [the icon notice](assets/NOTICE.txt) for trademark information.

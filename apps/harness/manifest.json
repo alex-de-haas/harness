@@ -64,7 +64,7 @@
   "interfaces": {
     "agent-sessions": [
       { "key": "default", "endpoint": "http", "path": "/api/agent-sessions/v1", "version": 1, "capabilities": [
-        "session.read", "session.list", "session.profiles", "session.launch-options", "session.start",
+        "session.read", "session.list", "session.profiles", "session.launch-options", "session.start", "session.continue",
         "run.cancel", "run.events", "session.subagents"
       ] }
     ],

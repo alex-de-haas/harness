@@ -18,3 +18,9 @@ CREATE TABLE IF NOT EXISTS external_direct_launches (
     job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
     connection_id TEXT NOT NULL, binding_revision TEXT NOT NULL
 );
+
+-- Only an explicitly authorized continuation may reuse an opening session.
+CREATE TABLE IF NOT EXISTS external_continuations (
+    job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL
+);
