@@ -10,15 +10,41 @@ const chat: Chat = {
 const url = 'https://github.com/acme/demo/pull/42'
 
 describe('workspace navigation', () => {
-  it('pins workspaces first, groups chats once and aggregates current work and decisions separately', () => {
+  it('groups chats once and aggregates current work and decisions separately', () => {
     const target = { ...area, pinned: true, id: 'a' }
     const running = { ...chat, id: 'running', workspaceId: 'a', status: 'running' as const }
-    const question = { ...chat, id: 'question', workspaceId: 'a', pendingCount: 2 }
+    const question = { ...running, id: 'question', pendingCount: 2 }
     const { loose, folders } = groupChats([chat, running, question], [area, target])
     expect(loose).toEqual([chat])
     expect(folders).toEqual([
-      { area: target, members: [running, question], pending: 2, running: true },
-      { area, members: [], pending: 0, running: false },
+      { area: target, members: [running, question], pending: 2, running: true, finished: false },
+      { area, members: [], pending: 0, running: false, finished: false },
+    ])
+  })
+
+  it('orders workspaces by activity, keeping pins and the API order within each group', () => {
+    const areas = [
+      { ...area, id: 'done-pinned', completed: true, pinned: true },
+      { ...area, id: 'idle-pinned', pinned: true },
+      { ...area, id: 'done-new', completed: true },
+      { ...area, id: 'waiting' },
+      { ...area, id: 'active' },
+      { ...area, id: 'queued' },
+      { ...area, id: 'done-old', completed: true },
+      { ...area, id: 'active-pinned', pinned: true },
+      { ...area, id: 'active-older' },
+    ]
+    const running = (workspaceId: string): Chat => ({ ...chat, id: workspaceId, workspaceId, status: 'running' })
+    const { folders } = groupChats([
+      running('active-older'), running('active-pinned'), running('done-pinned'),
+      { ...running('waiting'), pendingCount: 1 },
+      { ...running('queued'), status: 'queued' },
+      running('active'),
+    ], areas)
+    expect(folders.map(folder => folder.area.id)).toEqual([
+      'active-pinned', 'active', 'active-older',
+      'idle-pinned', 'waiting', 'queued',
+      'done-pinned', 'done-new', 'done-old',
     ])
   })
 
