@@ -85,7 +85,10 @@ export async function* liveUpdates(chat: string, job: string, signal: AbortSigna
         if (frame.job === job && typeof frame.sequence === 'string' && /^\d{1,20}$/.test(frame.sequence)
           && (message?.job == null || message.job === job)
           && typeof message?.id === 'string' && message.id.startsWith(job + ':')
-          && ['assistant', 'tool', 'system'].includes(message.role) && typeof message.text === 'string')
+          && typeof message.text === 'string'
+          && (['assistant', 'tool', 'system'].includes(message.role) ||
+            (message.role === 'output' && message.output?.kind === 'image' && message.output.state === 'generating'
+              && resourceId.test(message.output.id) && message.id === job + ':output:' + message.output.id)))
           yield { sequence: BigInt(frame.sequence), message }
       }
     }
