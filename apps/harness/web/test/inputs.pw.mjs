@@ -77,6 +77,27 @@ test('direct picks, shortcuts and pasted screenshots are staged before a single 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
 })
 
+test('the app picker and draft show Core icons and fall back for missing icons', async ({ page }) => {
+  const { data } = await fixture(page)
+  const origin = 'https://core.test'
+  const icon = '/api/apps/demo.app/assets/icon.svg'
+  data.appearance = { origin, apps: { 'demo.app': { icon }, 'other.app': {} } }
+  data['inputs/apps'].apps.push({ id: 'other.app', displayName: 'Другое' })
+  await page.route(origin + icon, route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32"/></svg>',
+  }))
+  await page.reload()
+  await editor(page).fill('@')
+  const demo = page.getByRole('option', { name: /Демо/ })
+  await expect(demo.locator('img')).toHaveAttribute('src', origin + icon)
+  await expect(demo.locator('img')).toHaveJSProperty('naturalWidth', 32)
+  await expect(page.getByRole('option', { name: /Другое/ }).locator('svg')).toBeVisible()
+  await demo.click()
+  await expect(page.locator('.draft-item img')).toHaveAttribute('src', origin + icon)
+  await expect(page.locator('.draft-item img')).toHaveJSProperty('naturalWidth', 32)
+})
+
 test('removed references are not sent, inline @ is available without the menu', async ({ page }) => {
   const { submitted } = await fixture(page)
   const field = editor(page)

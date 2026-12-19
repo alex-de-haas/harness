@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "haas-harness"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
