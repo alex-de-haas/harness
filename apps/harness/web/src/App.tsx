@@ -116,8 +116,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   // An explicit choice (including closing the panel) lasts until the next selection.
   const panel = view.panel ?? (area && !overlay ? 'area' : '')
   const connections = useData<{ connections: Connection[] }>('connections')
-  const appearance = useData<Appearance>(connections.data?.connections.some(c => c.appId) ||
-    history.data?.authors || history.data?.draft ? 'appearance' : null)
+  const appearance = useData<Appearance>('appearance')
   const profiles = useData<{ profiles: Profile[] }>('profiles')
   const catalog = { connections: connections.data?.connections ?? [], profiles: profiles.data?.profiles ?? [] }
   const current = useRef(view)

@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { useData } from './data'
 import { api } from './api'
 import { Input } from './controls'
-import { Button, IconButton, Retry, cn } from './ui'
+import { AppIcon, Button, IconButton, Retry, cn } from './ui'
 import type { Prompt } from './InputSettings'
 
 export type Attachment = { id: string; name: string; sizeBytes: number; mediaType: string }
@@ -40,7 +40,7 @@ export function AttachedFiles({ items, busy, discard, appIds, detach }: {
   if (!items.length && !appIds.length) return null
   return <div className="draft-items">
     {appIds.map(id => <span className="draft-item" key={'app:' + id}>
-      <Blocks />
+      <AppIcon appId={id} className="size-4 rounded-[4px]" />
       <span className="truncate" title={'Контекст приложения · ' + id}>{id}</span>
       <IconButton title={'Убрать из контекста · ' + id} size="xs" disabled={busy} onClick={() => detach(id)}><X /></IconButton>
     </span>)}
@@ -200,7 +200,7 @@ export function useInputMenu({ ref, busy, files, appIds, change, prompts }: Prop
                 visible.map((item, i) => <button key={item.app || item.title} id={'shortcut-' + i}
                   className={cn('draft-option', i === current && 'bg-soft')} onMouseMove={() => highlight(i)}
                   onMouseDown={e => e.preventDefault()} role="option" aria-selected={i === current} onClick={() => pick(item)}>
-                  {apps ? <Blocks /> : <FileText />}
+                  {item.app ? <AppIcon appId={item.app} /> : <FileText />}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{item.title}</span>
                     <span className="block truncate text-xs text-muted">{item.info}</span>
