@@ -57,6 +57,10 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
   return data
 }
 
+export function sidebarEvents(signal: AbortSignal) {
+  return request('sidebar/events', 'GET', undefined, signal, 'text/event-stream')
+}
+
 // A frame is a full message, not a delta. Ignore a torn final line and
 // let the next history poll reconcile it, without committing partial text.
 export async function* liveUpdates(chat: string, job: string, signal: AbortSignal, opened: (headers: Headers) => void) {

@@ -78,6 +78,7 @@ async fn workflow_bound_to_owner_admission_and_original_turn() {
         )]))),
         launches: Default::default(),
         feeds: Default::default(),
+        sidebar: Default::default(),
         wake: Default::default(),
     };
     sqlx::query(
