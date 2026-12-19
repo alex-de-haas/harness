@@ -44,7 +44,8 @@ impl Checkpoint {
     fn urgent(&self, event: &Value) -> bool {
         let kind = event["type"].as_str().unwrap_or_default();
         let next = &event["data"]["snapshot"];
-        kind.starts_with("decision.")
+        timeline::output_event(event).is_some()
+            || kind.starts_with("decision.")
             || matches!(kind, "control.updated" | "result.available")
             || (kind == "run.updated"
                 && (next["state"] != self.state

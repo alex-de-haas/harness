@@ -87,6 +87,26 @@ async fn migration_preserves_observation_times_and_stable_revisions() {
 }
 
 #[tokio::test]
+async fn ready_files_keep_their_chat_position_in_external_history() {
+    let (_dir, app, mut caller) = setup().await;
+    let order = json!({"tool:\"call\"":1,"output:pic":2,"message:\"a\"":3});
+    sqlx::query("UPDATE jobs SET snapshot=json_set(snapshot,'$.timeline',json(?)) WHERE id='job'")
+        .bind(order.to_string())
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let input = json!({"conversation":{"provider":caller.provider,"id":"a"}});
+    caller.actor["resourceIds"] = json!(["a"]);
+    let page = dispatch(&app, &caller, "entries.query", &input)
+        .await
+        .unwrap();
+    let entries = &page["entries"];
+    assert_eq!(entries[2]["data"]["kind"], "tool_result");
+    assert_eq!(entries[3]["ref"]["id"], "job:output:pic");
+    assert_eq!(entries[4]["data"]["kind"], "message");
+}
+
+#[tokio::test]
 async fn read_projects_only_public_fields_and_invalidates_changed_revisions() {
     let (_dir, app, mut caller) = setup().await;
     let input = json!({"conversation":{"provider":caller.provider,"id":"a"}});

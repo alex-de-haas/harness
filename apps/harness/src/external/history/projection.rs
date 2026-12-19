@@ -170,12 +170,12 @@ pub(super) fn entries(caller: &Caller, row: &SqliteRow) -> Result<Vec<Value>> {
     let mut messages = vec![
         json!({"role":"user","id":job,"text":row.get::<&str,_>("text"),"failed":state=="failed"}),
     ];
-    let outputs: Vec<Value> =
+    let mut outputs: Vec<Value> =
         serde_json::from_str(row.get("outputs")).map_err(|_| unavailable())?;
-    for file in outputs {
-        messages.push(json!({"role":"output","id":format!("{job}:output:{}",file[0].as_str().ok_or_else(unavailable)?),"file":file}));
+    for file in &mut outputs {
+        *file = json!({"role":"output","id":format!("{job}:output:{}",file[0].as_str().ok_or_else(unavailable)?),"file":file});
     }
-    api::transcript(&mut messages, job, &s);
+    api::transcript_with_outputs(&mut messages, job, &s, outputs);
     let applied: Vec<(String, String, Value)> =
         serde_json::from_str(row.get("applied")).map_err(|_| unavailable())?;
     steering::interleave(&mut messages, applied);

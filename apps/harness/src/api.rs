@@ -299,7 +299,19 @@ pub(crate) fn message(job: &str, s: &Value, m: &Value) -> Option<Value> {
     )
 }
 pub(super) fn transcript(messages: &mut Vec<Value>, job: &str, s: &Value) {
+    // Text-only consumers still need the same anchors for live user input.
+    let anchors = outputs::entries(s)
+        .map(|(id, _)| json!({"id":format!("{job}:output:{id}"),"role":"output"}));
+    transcript_with_outputs(messages, job, s, anchors);
+}
+pub(super) fn transcript_with_outputs(
+    messages: &mut Vec<Value>,
+    job: &str,
+    s: &Value,
+    outputs: impl IntoIterator<Item = Value>,
+) {
     let start = messages.len();
+    messages.extend(outputs);
     messages.extend(
         entries(s, "tools")
             .filter(|t| recovery::root(t))
@@ -421,10 +433,8 @@ async fn history(
             }
         }
         messages.push(prompt);
-        if let Some(items) = files.remove(job) {
-            messages.extend(items);
-        }
-        if let Some(snapshot) = snapshot {
+        let items = files.remove(job).unwrap_or_default();
+        if let Some(mut snapshot) = snapshot {
             if state == "running" && steering::supported(&mut tx, job, &snapshot).await? {
                 live_input = true;
             }
@@ -436,17 +446,25 @@ async fn history(
                 && snapshot["lastSequence"].is_string()
             {
                 live = json!({"job":job,"sequence":snapshot["lastSequence"]});
-            } else if !active
-                && j.get::<bool, _>("bound")
-                && recovery::timeline::needs_backfill(&snapshot)
-            {
-                backfill = Some(job.to_owned());
+            } else if !active && j.get::<bool, _>("bound") {
+                // Older snapshots stored output IDs only in the transfer table.
+                if snapshot["outputs"].is_null() && !items.is_empty() {
+                    snapshot["outputs"] = items
+                        .iter()
+                        .map(|m| json!({"id":m["output"]["id"]}))
+                        .collect();
+                }
+                if recovery::timeline::needs_backfill(&snapshot) {
+                    backfill = Some((job.to_owned(), snapshot["outputs"].take()));
+                }
             }
             metrics = diagnostics::metrics(&snapshot);
-            transcript(&mut messages, job, &snapshot);
+            transcript_with_outputs(&mut messages, job, &snapshot, items);
             if active && recovery::uncertain(&snapshot) {
                 recovery_info = json!({"job":job,"interrupted":true,"stopping":state=="stopping"});
             }
+        } else {
+            messages.extend(items);
         }
     }
     steering::interleave(&mut messages, applied);
@@ -477,8 +495,8 @@ async fn history(
         result["draft"] = json!({"prompt":prompt,"appIds":read_json(&ids)?});
     }
     tx.commit().await?;
-    if let Some(job) = backfill {
-        recovery::timeline::schedule(app, a, job);
+    if let Some((job, outputs)) = backfill {
+        recovery::timeline::schedule(app, a, job, outputs);
     }
     Ok(Json(result))
 }

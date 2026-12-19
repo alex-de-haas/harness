@@ -144,7 +144,7 @@ pub(super) async fn stream(
 
 pub(super) fn visible(event: &Value) -> bool {
     event["source"]["agentId"] == "root"
-        && matches!(
+        && (matches!(
             event["type"].as_str(),
             Some(
                 "message.started"
@@ -153,7 +153,13 @@ pub(super) fn visible(event: &Value) -> bool {
                     | "tool.started"
                     | "tool.completed"
             )
-        )
+        ) || generating_image(event).is_some())
+}
+
+fn generating_image(event: &Value) -> Option<&str> {
+    let id = timeline::output_event(event)?;
+    let output = &event["data"]["output"];
+    (output["kind"] == "image" && output["state"] == "generating").then_some(id)
 }
 
 struct View {
@@ -196,6 +202,15 @@ fn update(job: &str, event: &Value, messages: &mut Blocks, tools: &mut Blocks) -
     let kind = event["type"].as_str()?;
     let data = &event["data"];
     match kind {
+        "extension" => {
+            // Only reserve a place. Files, names and URLs must come from
+            // the authenticated history after the transfer worker saves them.
+            let id = generating_image(event)?;
+            Some(
+                json!({"id":format!("{job}:output:{id}"),"role":"output","text":"",
+                "output":{"id":id,"kind":"image","state":"generating"}}),
+            )
+        }
         "message.started" | "message.delta" | "message.completed" => {
             let id = data["messageId"].as_str()?;
             messages.event(event, "messageId", kind);

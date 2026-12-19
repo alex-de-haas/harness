@@ -26,6 +26,32 @@ async function setup(page, messages, file) {
   })
 }
 
+test('a live image stays between replies after delivery and reload', async ({ page }) => {
+  const body = await page.screenshot({ clip: { x: 0, y: 0, width: 180, height: 120 } })
+  const prompt = { role: 'user', text: 'Draw', id: job }
+  const before = { role: 'assistant', text: 'Before', id: job + ':message:a' }
+  const after = { role: 'assistant', text: 'After', id: job + ':message:b' }
+  const placeholder = { ...output({ id, kind: 'image', state: 'generating' }), id: job + ':output:' + id }
+  const frames = [before, placeholder, after].map((message, index) =>
+    JSON.stringify({ job, sequence: String(index + 2), message }) + '\n').join('')
+  let history = { chat: { ...chat, status: 'running' }, messages: [prompt], queue: [], live: { job, sequence: '1' } }
+  await setup(page, [], route => route.fulfill({ contentType: 'application/octet-stream', body }))
+  await page.route('**' + historyUrl, route => route.fulfill({ json: history }))
+  await page.route('**' + historyUrl + '/live/' + job, route =>
+    route.fulfill({ contentType: 'application/x-ndjson', body: frames }))
+  await page.goto('/?chat=' + chat.id)
+  const order = page.locator('.chat-body article .prose, .chat-body .aurora, .chat-body figure img')
+  await expect(order).toHaveText(['Before', '', 'After'])
+  await expect(page.locator('.aurora')).toBeVisible()
+  history = { chat, messages: [prompt, before, { ...placeholder, output: ready }, after], queue: [] }
+  await refresh(page)
+  await expect(page.getByRole('img', { name: ready.name })).toBeVisible()
+  await expect(order).toHaveText(['Before', '', 'After'])
+  await page.reload()
+  await expect(page.getByRole('img', { name: ready.name })).toBeVisible()
+  await expect(order).toHaveText(['Before', '', 'After'])
+})
+
 test('one image per run output, from waiting to full screen, copy and download', async ({ page }) => {
   await page.setContent('<style>body{background:linear-gradient(45deg, steelblue, lightblue, palegreen)}</style>')
   const body = await page.screenshot({ clip: { x: 0, y: 0, width: 640, height: 480 } })

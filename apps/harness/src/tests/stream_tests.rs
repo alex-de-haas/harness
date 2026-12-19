@@ -301,6 +301,109 @@ async fn saved_through(f: &Fixture, job: &str, sequence: &str) -> Value {
 }
 
 #[tokio::test]
+async fn image_keeps_its_live_position_through_later_messages_and_delivery() {
+    let (f, worker, path, job) = start().await;
+    let mut frames = tab(&f, &format!("{path}/live/{job}"), "1")
+        .await
+        .into_data_stream();
+    let session = f.log.lock().await.session["ref"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut state = super::output_tests::image(&session, &job, false).0;
+    let mut image = state["outputs"][0].clone();
+    let position = format!("output:{}", image["id"].as_str().unwrap());
+    let key = format!("{job}:{position}");
+    state["lastSequence"] = json!("4");
+    state["cursor"] = json!("4");
+    state["messages"] = json!([{"id":"a","role":"assistant","text":"Planning"}]);
+    state["tools"] = json!([{"id":"t","name":"read"}]);
+    {
+        let mut log = f.log.lock().await;
+        let feed = log.stream.as_mut().unwrap();
+        feed.observation = Some(state.clone());
+        feed.send(
+            &job,
+            2,
+            "root",
+            "message.started",
+            json!({"messageId":"a","text":"Planning"}),
+        );
+        feed.send(
+            &job,
+            3,
+            "root",
+            "tool.started",
+            json!({"toolCallId":"t","name":"read"}),
+        );
+        image["url"] = json!("secret");
+        feed.send(&job, 4, "root", "extension", json!({"output":image}));
+    }
+    for role in ["assistant", "tool", "output"] {
+        let bytes = timeout(Duration::from_secs(3), frames.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let frame: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(frame["message"]["role"], role);
+        if role == "output" {
+            assert_eq!(frame["message"]["id"], key);
+            assert_eq!(frame["message"]["output"], state["outputs"][0]);
+        }
+    }
+    let saved = timeout(Duration::from_secs(3), saved_through(&f, &job, "4"))
+        .await
+        .unwrap();
+    assert_eq!(saved["timeline"][position], 4);
+    assert_eq!(saved["outputs"], json!([{"id":image["id"]}]));
+    let live = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(live["messages"][3]["id"], key);
+    assert_eq!(live["messages"][3]["output"]["state"], "generating");
+    {
+        let mut done = super::output_tests::image(&session, &job, true).0;
+        done["messages"] = state["messages"].take();
+        done["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"b","role":"assistant","text":"Next"}));
+        done["tools"] = state["tools"].take();
+        done["lastSequence"] = json!("6");
+        done["cursor"] = json!("6");
+        let mut log = f.log.lock().await;
+        let feed = log.stream.as_mut().unwrap();
+        feed.send(
+            &job,
+            5,
+            "root",
+            "message.completed",
+            json!({"messageId":"b","text":"Next"}),
+        );
+        feed.send(
+            &job,
+            6,
+            "root",
+            "extension",
+            json!({"output":done["outputs"][0]}),
+        );
+        feed.observation = Some(done);
+    }
+    let saved = f.finished(&path, 1).await;
+    assert_eq!(saved[3]["output"]["state"], "saving");
+    assert!(outputs::step(&f.app).await.unwrap());
+    let history = f.get(&path, "owner", StatusCode::OK).await;
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[1]["text"], "Planning");
+    assert_eq!(messages[2]["text"], "read");
+    assert_eq!(messages[3]["id"], key);
+    assert_eq!(messages[3]["output"]["state"], "ready");
+    assert_eq!(messages[4]["text"], "Next");
+    assert_eq!(f.log.lock().await.stream.as_ref().unwrap().opens, 1);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
 async fn progress_and_urgent_checks_reuse_one_stream_and_its_verified_history() {
     let (f, worker, path, job) = start().await;
     let uri = format!("{path}/live/{job}");
