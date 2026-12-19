@@ -48,6 +48,8 @@ If the provider confirms the prompt never reached the agent, Harness shows **С�
 
 Older failures without delivery evidence and uncertain tool outcomes do not offer this retry. When a tool might have made changes, check its result before continuing.
 
+After a confirmed automatic stop, Harness distinguishes a refused access check from an unavailable check and identifies whether it concerned the agent or the workspace. A pause icon marks interrupted work. When the run shows activity and the provider confirms that all writers stopped and tool outcomes are known, **Подготовить сообщение** fills an editable draft asking the agent to check prior changes before it continues. You decide whether to send it. If messages are already waiting, **Продолжить очередь** resumes that queue explicitly.
+
 ### Core source in a workspace
 
 With Core 0.201.0 or later, grant Harness the optional `core.workspace.prepare` permission and configure the Core source repository. Select **Hosty Core** under **Компоненты** when creating a workspace or use **Репозитории и PR → Добавить репозиторий** in an existing one. You can select Core by itself or alongside apps. When the configured source is a tag, specify the development branch.

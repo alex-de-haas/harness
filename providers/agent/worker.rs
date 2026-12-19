@@ -1,4 +1,5 @@
 use super::*;
+use bridge::StopReason;
 use sessions::Job;
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -13,6 +14,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     let mut workspace = !array(&job.input["resources"]).is_empty();
     let mut start = bridge::Startup::new(&run);
     let mut unsent = None;
+    let mut stop = None;
     let result = async {
         let prepared = tokio::select! {
             result=bridge::prepare(&app,&job,&dir,&mut leases,&mut start)=>{
@@ -34,6 +36,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
             leases,
             tools,
             cmd,
+            stop: &mut stop,
             requests: HashMap::new(),
             workflow: HashMap::new(),
             calls: JoinSet::new(),
@@ -41,7 +44,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
         };
         let result = driver.run(&job, &mut snap, &mut rx, events).await;
         driver.tools.stop_dispatch();
-        if result.is_err() {
+        if result.is_err() && driver.stop.is_none() {
             let _ = driver.cmd.try_send(native::Command::Cancel);
         }
         drop(driver);
@@ -104,13 +107,19 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
     }
     app.active.commands.lock().await.remove(&run);
     rx.close();
-    while let Ok(input) = rx.try_recv() {
+    // A control can already have reserved a permit while committing its receipt.
+    // Wait for those senders too, so a concurrent user stop takes precedence.
+    while let Some(input) = rx.recv().await {
         let action = if input.op == "runs.cancel" {
+            stop = Some(StopReason::Other);
             "applied"
         } else {
             "rejected"
         };
         let _ = controls::settle(&app, &mut snap, input, action).await;
+    }
+    if let Some(reason) = stop {
+        reason.annotate(&mut snap, status);
     }
     if journal::finish(&app, &mut snap, status).await.is_err() {
         eprintln!("Failed to commit terminal provider snapshot for {run}");
@@ -122,12 +131,23 @@ struct Driver<'a> {
     leases: Vec<Value>,
     tools: Arc<bridge::Bridge>,
     cmd: mpsc::Sender<native::Command>,
+    stop: &'a mut Option<StopReason>,
     requests: HashMap<String, Value>,
     workflow: HashMap<String, Value>,
     calls: JoinSet<(Value, String, bridge::ToolResponse)>,
     inflight: HashMap<String, controls::Input>,
 }
 impl Driver<'_> {
+    fn cancel(&mut self, reason: StopReason) -> Result<()> {
+        self.tools.stop_dispatch();
+        if self.stop.replace(reason).is_none() {
+            self.cmd
+                .try_send(native::Command::Cancel)
+                .map_err(|_| CONFLICT)?;
+        }
+        Ok(())
+    }
+
     async fn tool(&mut self, s: &mut Value, request: Value, allow: bool) -> Result<()> {
         let key = match request["params"]["callId"].as_str() {
             Some(raw) => format!("t_{}", digest(raw)),
@@ -313,9 +333,9 @@ impl Driver<'_> {
         );
         let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
-        let mut stopping = false;
         let mut ended = None;
         loop {
+            let stopping = self.stop.is_some();
             if let Some(status) = ended
                 && acks.is_empty()
             {
@@ -337,25 +357,27 @@ impl Driver<'_> {
                     renew.spawn(async move{bridge::renew(&app,&run,&admission,&leases,&status).await});
                 },
                 Some(outcome)=renew.join_next(),if !stopping&&ended.is_none()=>{
-                    match outcome {
+                    let cause = match outcome {
                         Ok(Ok(())) => continue,
-                        Ok(Err((stage, reason))) => eprintln!("heartbeat cancel run={run} stage={stage:?} reason={reason:?}"),
-                        Err(_) => eprintln!("heartbeat cancel run={run} stage=Worker reason=TaskFailed"),
-                    }
-                    self.tools.stop_dispatch();
-                    stopping=true;
-                    self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;
+                        Ok(Err((stage, reason))) => {
+                            eprintln!("heartbeat cancel run={run} stage={stage:?} reason={reason:?}");
+                            reason.stop_reason(stage)
+                        }
+                        Err(_) => {
+                            eprintln!("heartbeat cancel run={run} stage=Worker reason=TaskFailed");
+                            StopReason::AuthorizationUnavailable
+                        }
+                    };
+                    self.cancel(cause)?;
                 },
-                _=&mut deadline,if !stopping=>{self.tools.stop_dispatch();stopping=true;self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;},
+                _=&mut deadline,if !stopping=>self.cancel(StopReason::Other)?,
                 Some(call)=self.calls.join_next()=>{
                     let (id,key,response)=call.map_err(|_|CONFLICT)?;
                     if response.uncertain {
-                        self.tools.stop_dispatch();
-                        stopping=true;
+                        self.cancel(StopReason::Other)?;
                         s["liveInput"]=false.into();
                         s["phase"]=json!("cancelling");
                         journal::append(self.app,s,"run.updated",&journal::root(),json!({})).await?;
-                        self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;
                         continue;
                     }
                     journal::effect(self.app,s,&key,false).await?;
@@ -382,9 +404,7 @@ impl Driver<'_> {
                 Some(input)=rx.recv(),if ended.is_none()=>{
                     let key=input.body["decisionId"].as_str().or(input.body["requestId"].as_str()).ok_or(INVALID)?.to_owned();
                     if input.op=="runs.cancel"{
-                        self.tools.stop_dispatch();
-                        if !stopping{self.cmd.try_send(native::Command::Cancel).map_err(|_|CONFLICT)?;}
-                        stopping=true;
+                        self.cancel(StopReason::Other)?;
                         s["liveInput"]=false.into();
                         s["phase"]=json!("cancelling");
                         journal::append(self.app,s,"run.updated",&journal::root(),json!({"phase":"cancelling"})).await?;

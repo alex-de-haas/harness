@@ -229,6 +229,44 @@ test('retry a confirmed unsent turn on mobile without sending the draft or resum
   expect(calls[1].body).toEqual({ requestId: expect.any(String) })
 })
 
+test('an automatic stop offers an editable check first, without resending the command or starting a queue', async ({ page }) => {
+  const calls = await mock(page)
+  const chat = { ...target, id: 'c1', title: 'Проверка', status: 'interrupted', paused: true }
+  const history = {
+    chat, messages: [{ id: 'original', role: 'user', text: 'Измени файл' }],
+    automaticStop: { reason: 'Агент потерял доступ к рабочей области.', canContinue: true },
+    queue: [{ id: 'j1', ...target, text: 'Дальше', reason: '' }],
+  }
+  await page.route('**/api/chats/c1', route => route.fulfill({ json: history }))
+  await page.route('**/api/chats/c1/queue/j1', async route => {
+    history.queue = []
+    history.automaticStop.canContinue = false
+    await route.fallback()
+  })
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('/?chat=c1')
+  const prepare = btn(page, 'Подготовить сообщение')
+  await expect(page.getByText(history.automaticStop.reason, { exact: false })).toBeVisible()
+  await expect(btn(page, 'Продолжить очередь')).toBeVisible()
+  await expect(prepare).toHaveCount(0)
+  await btn(page, 'Отменить сообщение 1').click()
+  await expect(page.getByText(/проверьте исходное задание/)).toBeVisible()
+  await expect(prepare).toHaveCount(0)
+  await input(page).fill('Мой черновик')
+  history.automaticStop.canContinue = true
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByText(/проверьте исходное задание/)).toHaveCount(0)
+  await expect(prepare).toHaveCount(0)
+  await input(page).fill('')
+  await prepare.click()
+  await expect(input(page)).toHaveValue(/^Сначала проверь текущее состояние задачи/)
+  expect(calls.map(c => c.key)).toEqual(['DELETE chats/c1/queue/j1'])
+  await input(page).fill('Проверь текущее состояние без изменений')
+  await btn(page, 'Отправить').click()
+  await expect.poll(() => calls[1]?.key).toBe('POST chats/c1/messages')
+  expect(calls[1].body.text).toBe('Проверь текущее состояние без изменений')
+})
+
 test('profile is opt-in and removable', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/')

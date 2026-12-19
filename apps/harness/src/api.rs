@@ -478,6 +478,14 @@ async fn history(
         pending.push(navigation::decision(&row)?);
     }
     let mut result = json!({"chat":chat,"messages":messages,"queue":queue,"pending":pending});
+    if result["chat"]["paused"] == true
+        && let Some(stop) = retry::automatic_stop(&mut tx, &id).await?
+    {
+        if result["chat"]["error"] == retry::FAILED {
+            result["chat"]["error"] = Value::Null;
+        }
+        result["automaticStop"] = stop;
+    }
     result["metrics"] = metrics;
     result["authors"] = Value::Object(authors);
     result["recovery"] = recovery_info;
@@ -680,6 +688,13 @@ async fn enqueue(
         sqlx::query("UPDATE chats SET updated=?,selection=?,problem=NULL,paused=0 WHERE id=?")
             .bind(now())
             .bind(choice.to_string())
+            .bind(&chat)
+            .execute(&mut *tx)
+            .await?;
+    } else if tail.is_some() && retry::automatic_stop(&mut tx, &chat).await?.is_some() {
+        // Adding to a paused queue is not consent to run its earlier commands.
+        sqlx::query("UPDATE chats SET updated=? WHERE id=?")
+            .bind(now())
             .bind(&chat)
             .execute(&mut *tx)
             .await?;

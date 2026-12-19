@@ -77,6 +77,7 @@ export type History = {
   liveInput?: boolean
   delivering?: string | null
   recovery?: { job: string; interrupted: boolean; stopping: boolean }
+  automaticStop?: { reason: string; canContinue: boolean }
   metrics?: import('./Diagnostics').Metrics | null
   links?: import('./Links').Related[]
   messages: Message[]

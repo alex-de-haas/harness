@@ -144,6 +144,8 @@ enum Scenario {
     KeepRunning,
     RejectStart,
     Unsent,
+    AutomaticStop,
+    ReadDenied,
     Busy,
     LoseReplies,
     MissingAdmission,
@@ -238,6 +240,13 @@ async fn start_run(
         )
             .into_response(),
         Scenario::Unsent => retry_tests::unsent(&session, &run).into_response(),
+        Scenario::AutomaticStop => {
+            let mut s = snapshot(&session, &run, "cancelled");
+            s.0["messages"] = json!([{"id":"answer","role":"assistant","text":"Checking changes"}]);
+            s.0["result"]["error"] = json!({"code":"agent_authorization_unavailable",
+                "retryable":false,"message":"private details"});
+            s.into_response()
+        }
         Scenario::RejectStart => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error":{"code":"invalid_input","retryable":false}})),
@@ -284,6 +293,13 @@ async fn read_run(State(log): State<SharedLog>, Param(run): Param<String>) -> Re
     assert_eq!(log.turns.last().unwrap().0, run);
     let phase = match log.scenario {
         Scenario::KeepRunning => "running",
+        Scenario::ReadDenied => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":{"code":"agent_access_denied","message":"private reason"}})),
+            )
+                .into_response();
+        }
         Scenario::LoseReplies if log.stops.is_empty() => "running",
         Scenario::MissingAdmission if log.stops.is_empty() => {
             return (
@@ -815,6 +831,36 @@ async fn rejected_start_releases_capacity_instead_of_retrying_forever() {
 }
 
 #[tokio::test]
+async fn denied_run_read_keeps_the_run_active_until_confirmed() {
+    let f = Fixture::new().await;
+    f.log.lock().await.scenario = Scenario::ReadDenied;
+    let path = f.new_chat("Only once").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let denied = f.wait_for(&path, |v| v["chat"]["error"].is_string()).await;
+    assert_eq!(denied["chat"]["status"], "running");
+    assert_eq!(
+        denied["chat"]["error"],
+        "Нет доступа к состоянию запуска. Проверьте права Harness на доступ к провайдеру. Остановка не подтверждена."
+    );
+    assert!(denied["automaticStop"].is_null());
+    assert_eq!(denied["recovery"]["stopping"], false);
+    assert!(!denied.to_string().contains("private reason"));
+
+    f.log.lock().await.scenario = Scenario::Complete;
+    let job = denied["recovery"]["job"].as_str().unwrap();
+    f.post(
+        &format!("{path}/runs/{job}/check"),
+        "owner",
+        &json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    f.finished(&path, 1).await;
+    assert_eq!(f.log.lock().await.turns.len(), 1);
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
 async fn uncertain_start_and_lost_stop_receipt_replay_identical_stop_bytes() {
     let f = Fixture::new().await;
     f.log.lock().await.scenario = Scenario::LoseReplies;
@@ -826,8 +872,10 @@ async fn uncertain_start_and_lost_stop_receipt_replay_identical_stop_bytes() {
     assert_eq!(unknown["chat"]["status"], "running");
     f.post(&format!("{path}/stop"), "owner", &json!({}), StatusCode::OK)
         .await;
-    f.wait_for(&path, |v| v["chat"]["status"] == "interrupted")
+    let manual = f
+        .wait_for(&path, |v| v["chat"]["status"] == "interrupted")
         .await;
+    assert!(manual["automaticStop"].is_null());
     let log = f.log.lock().await;
     assert_eq!(log.turns.len(), 1);
     assert!(log.stops.len() >= 2);

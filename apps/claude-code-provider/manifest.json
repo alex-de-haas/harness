@@ -3,7 +3,7 @@
   "id": "haas.claude-code-provider",
   "name": "Claude Code Provider",
   "description": "Run the installed Claude Code CLI with isolated connections, Core tools and command approvals.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",

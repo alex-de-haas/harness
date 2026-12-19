@@ -3,7 +3,7 @@
   "id": "haas.ollama-provider",
   "name": "Ollama Provider",
   "description": "Use local Ollama models with Core tools and managed worktrees. Requires an existing Ollama server.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",

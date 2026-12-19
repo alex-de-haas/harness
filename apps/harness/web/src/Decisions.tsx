@@ -250,7 +250,7 @@ export function Attention({ chats, areas, select, refresh }: {
           </div>
           {decision && <Respond decision={decision} inbox inboxStarted={inbox.started} path={'chats/' + encodeURIComponent(chatId)}
             refresh={() => { inbox.refresh(); refresh() }} />}
-          {interrupted && <p>Связь прервалась. Проверьте состояние запуска в чате перед ответом.</p>}
+          {interrupted && <p>Состояние запуска не подтверждено. Проверьте его в чате перед ответом.</p>}
         </article>
       })}
     </div>

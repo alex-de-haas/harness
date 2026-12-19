@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bot, ChevronRight, RefreshCw, WifiOff } from 'lucide-react'
+import { Bot, ChevronRight, CircleHelp, RefreshCw } from 'lucide-react'
 import { api } from './api'
 import { AssistantText } from './AssistantText'
 import { useAction, useData } from './data'
@@ -69,7 +69,7 @@ export function Recovery({ history, path, refresh }: { history: History; path: s
   const { chat, recovery } = history
   if (!recovery) return chat.error && <p role="alert" className="text-sm text-danger">{chat.error}</p>
   return <section className="flex flex-wrap items-center gap-3 rounded-xl border bg-panel p-3 text-sm">
-    <WifiOff className="text-caution" />
+    <CircleHelp className="text-caution" />
     <div role="status" className="min-w-44 flex-1">
       <strong>{recovery.stopping ? 'Ждём подтверждения остановки' : 'Состояние запуска не подтверждено'}</strong>
       <p className="text-muted">{chat.error || 'Проверяем состояние у провайдера. Следующие сообщения останутся в очереди.'}</p>
