@@ -386,8 +386,17 @@ async fn advance(
     }
     let external = row.get::<bool, _>("external_start");
     let observe_only = external && !scoped;
-    let mut snapshot = if matches!(status, "running" | "stopping") || observe_only {
-        agent.run(job).await?
+    let active = matches!(status, "running" | "stopping");
+    let mut snapshot = if active || observe_only {
+        match agent.run(job).await {
+            Err(error) if active && error.status() == Some(403) => {
+                return Err(Problem(
+                    StatusCode::FORBIDDEN,
+                    "Нет доступа к состоянию запуска. Проверьте права Harness на доступ к провайдеру. Остановка не подтверждена.",
+                ));
+            }
+            result => result?,
+        }
     } else {
         if command.is_null() {
             let session = if !body.is_null() {

@@ -5,6 +5,71 @@ use super::*;
 
 pub(super) const UNSENT: &str = "Сообщение не отправлено.";
 
+pub(super) const FAILED: &str = "Провайдер завершил запуск с ошибкой";
+
+fn known_effects(s: &Value) -> bool {
+    s["writerScopeClosed"] == true
+        && s["effects"]["certainty"] == "known"
+        && s["effects"]["unresolvedCallIds"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+}
+
+// A stop can precede native delivery. Require evidence in this run's own
+// snapshot before suggesting a follow-up that relies on the original prompt.
+fn worked_on_prompt(s: &Value) -> bool {
+    if [&s["deliveryOutcome"], &s["result"]["error"]["delivery"]]
+        .iter()
+        .any(|v| matches!(v.as_str(), Some("not_sent" | "unknown")))
+    {
+        return false;
+    }
+    let present = |v: &Value| v.as_str().is_some_and(|text| !text.trim().is_empty());
+    entries(s, "messages")
+        .any(|m| recovery::root(m) && m["role"] == "assistant" && present(&m["text"]))
+        || entries(s, "tools")
+            .any(|t| recovery::root(t) && present(&t["id"]) && present(&t["name"]))
+}
+
+// Only public codes identify an automatic stop. Never display raw provider
+// messages or treat this as proof the original command was not delivered.
+fn automatic_reason(s: &Value) -> Option<&'static str> {
+    Some(match s["result"]["error"]["code"].as_str()? {
+        "agent_access_revoked" => "Core отказал агенту в продолжении работы.",
+        "agent_authorization_unavailable" => "Не удалось проверить доступ агента в Core.",
+        "agent_workspace_access_revoked" => "Агент потерял доступ к рабочей области.",
+        "agent_workspace_unavailable" => "Не удалось подтвердить активность рабочей области.",
+        _ => return None,
+    })
+}
+
+// A queued message or a live input is not a newer provider run. Check the
+// latest run again inside the send transaction, including for stale clients.
+pub(super) async fn automatic_stop(
+    db: &mut sqlx::SqliteConnection,
+    chat: &str,
+) -> Result<Option<Value>> {
+    let snapshot = sqlx::query_scalar::<_, String>(
+        "SELECT j.snapshot FROM chats c JOIN jobs j ON j.seq=(
+            SELECT max(seq) FROM jobs WHERE chat=c.id AND state!='queued'
+              AND NOT EXISTS(SELECT 1 FROM live_inputs WHERE job=jobs.id))
+         WHERE c.id=? AND c.paused=1 AND j.state IN ('cancelled','failed')
+           AND j.stop_id IS NULL AND j.snapshot IS NOT NULL AND j.state=j.snapshot->>'state'",
+    )
+    .bind(chat)
+    .fetch_optional(db)
+    .await?;
+    let Some(snapshot) = snapshot else {
+        return Ok(None);
+    };
+    let s = read_json(&snapshot)?;
+    if s["stopConfirmed"] != true || s["phase"] != "terminal" || s["freshness"] != "current" {
+        return Ok(None);
+    }
+    let safe = known_effects(&s) && worked_on_prompt(&s);
+    Ok(automatic_reason(&s).map(|reason| json!({"reason":reason,"canContinue":safe})))
+}
+
 fn not_sent(s: &Value) -> bool {
     s["state"] == "failed"
         && s["phase"] == "terminal"
@@ -17,11 +82,8 @@ fn not_sent(s: &Value) -> bool {
         && s["result"]["error"]["delivery"] == "not_sent"
         && (s["deliveryOutcome"].is_null() || s["deliveryOutcome"] == "not_sent")
         && s["stopConfirmed"] == true
-        && s["writerScopeClosed"] == true
-        && s["effects"]["certainty"] == "known"
-        && s["effects"]["unresolvedCallIds"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
+        && known_effects(s)
+        && automatic_reason(s).is_none()
         && ["messages", "tools", "outputs", "pending", "agents"]
             .iter()
             .all(|key| s[*key].is_null() || s[*key].as_array().is_some_and(Vec::is_empty))
@@ -100,7 +162,7 @@ pub(crate) fn problem(s: &Value) -> String {
     } else if not_sent(s) {
         UNSENT.into()
     } else {
-        "Провайдер завершил запуск с ошибкой".into()
+        FAILED.into()
     }
 }
 
