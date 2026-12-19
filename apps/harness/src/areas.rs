@@ -11,6 +11,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 pub mod discovery;
 mod operations;
+mod repositories;
 
 // Use the platform resource ID only as a key for the component picker.
 // Core source is never represented by an installed application binding.
@@ -22,6 +23,8 @@ pub fn routes() -> Router<App> {
         .route("/api/workspaces/{id}", get(detail).patch(change))
         .route("/api/workspaces/{id}/progress", get(progress))
         .route("/api/workspace-apps", get(apps))
+        .route("/api/workspace-github", get(repositories::connections))
+        .route("/api/workspace-github/list", get(repositories::list))
         .route(
             "/api/workspaces/{id}/repositories",
             post(operations::repository),
@@ -64,6 +67,11 @@ fn workspace(row: &SqliteRow) -> Result<Value> {
         let pending = read_json(raw)?;
         value["pendingAppId"] = if pending["target"]["kind"] == "core" {
             json!(CORE_COMPONENT)
+        } else if pending["target"]["kind"] == "repository" {
+            json!(format!(
+                "github:{}",
+                api::field(&pending["target"], "repository", 256)?
+            ))
         } else {
             pending["appId"].clone()
         }
@@ -441,7 +449,7 @@ pub async fn prepare(app: &App, a: &Actor, chat: &str, command: &mut Value) -> R
             .push(json!({"kind":"worktree","id":api::field(&tree,"id",64)?,"revision":revision}));
         paths.push(
             json!({"path":api::field(&tree,"path",4096)?,"branch":tree["branch"],
-            "core":tree["core"].is_object()}),
+            "core":tree["core"].is_object(),"standaloneRepository":tree["standaloneRepository"]}),
         );
     }
     command["resources"] = json!(resources);

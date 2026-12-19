@@ -1,6 +1,15 @@
 import type { Chat } from './model'
 import type { InspectedPull } from './pulls'
 
+export type WorkspaceSummary = {
+  progress?: { completed: number; skipped: number; total: number } | null
+  codeStatus?: 'changes' | 'branch' | 'failed' | 'draft' | 'closed' | 'unknown' | 'open' | 'ready' | 'merged' | null
+  merged: number
+  open: number
+  drafts: number
+  closed: number
+}
+
 export type Workspace = {
   id: string
   title: string
@@ -8,6 +17,7 @@ export type Workspace = {
   completed: boolean
   updatedAt: string
   coreId?: string
+  summary?: WorkspaceSummary | null
   deleteRequestId?: string
   pendingAppId?: string
 }
@@ -15,6 +25,8 @@ export type Workspace = {
 export type Tree = {
   id: string
   core?: boolean
+  standaloneRepository?: string
+  repositoryOnly?: boolean
   repository: string
   branch: string
   apps: { appId: string; name: string; installed: boolean }[]

@@ -54,6 +54,10 @@ After a confirmed automatic stop, Harness distinguishes a refused access check f
 
 With Core 0.201.0 or later, grant Harness the optional `core.workspace.prepare` permission and configure the Core source repository. Select **Hosty Core** under **Компоненты** when creating a workspace or use **Репозитории и PR → Добавить репозиторий** in an existing one. You can select Core by itself or alongside apps. When the configured source is a tag, specify the development branch.
 
+Core 0.206.0 and Harness 0.20.0 support independent GitHub repositories. Grant the optional `repositories.workspace.prepare` permission to Harness. Choose **GitHub** when creating a workspace or under **Репозитории и PR → Добавить репозиторий**. Select a connected account and enter `owner/name`. Grant `core.repositories.read` to browse the account's repositories, including private ones. Leave the branch blank for the repository default. Each repository needs an existing branch with a commit.
+
+A repository can be the only component. The agent receives its working directory and branch alongside other components. Workspace source is visible to authorized workspace administrators. Git publication retains its own permissions. Only app and Core bindings participate in runtime selection and preview.
+
 Adding Core retains the running versions. A test environment uses the selected checkout's Core project. Live activation is a separate decision. If an app shares the repository, the inspector distinguishes the explicit Core binding from a possible activation candidate.
 
 ### MCP access
@@ -69,6 +73,10 @@ Each new run uses the approved names for available sources within the provider l
 When Core explicitly rejects a stale MCP grant before dispatch (`403 mcp_access_denied`), the provider can refresh it once for the same call. The target, catalog and reviewed tool rule must still match. Newly enabled tools remain unavailable to the running turn. An approval is valid for one invocation only. A failed Core read returns an error to the agent. Loss of a write response still pauses the queue for inspection.
 
 ### Workspace progress
+
+The sidebar uses one authenticated event stream for the chat and folder list. Harness sends the initial list immediately, then replaces or removes individual rows after database changes commit. Tabs using the same session share one subscription to Core. If streaming fails, the browser clears stale indicators, reads a snapshot and retries with backoff.
+
+With Core 0.205.0 or later, folders show settled steps over total steps and a single Git icon when available. Hover for completed and skipped counts and the PR breakdown. Local edits take priority over unpublished commits and PR states. A gray draft has its own icon. A purple merge requires evidence for the current code across repositories. Missing or stale evidence can show a question mark. The sidebar reads retained observations only. Workspace completion and deletion still run their own checks.
 
 Workspace details open automatically alongside the workspace or its chat when there’s room for both. In narrow windows and compact mode, use the workspace button to open the panel.
 

@@ -22,6 +22,7 @@ mod platform_tests;
 mod recovery_tests;
 mod retry_tests;
 mod settings_tests;
+mod sidebar_tests;
 use platform_tests::{context_text, platform_routes};
 mod steering_tests;
 mod stream_tests;
@@ -400,12 +401,17 @@ impl Fixture {
         let checks = Arc::<AtomicUsize>::default();
         let public = serve_local(counted_core_routes(provider, checks.clone()).merge(extra)).await;
         let dir = tempfile::tempdir().unwrap();
+        let sidebar = Arc::new(sidebar::Hub::default());
         let app = App {
             output_dir: dir.path().to_owned(),
             core: Arc::new(hosty_app::Client::new(&public, APP_ID, "service").unwrap()),
             bridge: bridge::Bridge::new(&public, "service").unwrap(),
             views: Default::default(),
-            db: database(&dir.path().join("test.sqlite3")).await.unwrap(),
+            db: sidebar
+                .connect(&dir.path().join("test.sqlite3"))
+                .await
+                .unwrap(),
+            sidebar,
             public,
             credentials: Default::default(),
             launches: Default::default(),

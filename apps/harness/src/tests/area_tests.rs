@@ -187,6 +187,90 @@ async fn core_discovery_checks_the_actor_and_only_projects_source_metadata() {
     assert_eq!(legacy, json!({"apps":data["apps"]}));
 }
 
+#[tokio::test]
+async fn repository_picker_limits_the_response_and_reuses_the_saved_target_after_a_timeout() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    let routes = Router::new()
+        .route(
+            "/workspace-repositories/connections",
+            get(async |h: HeaderMap| {
+                assert_eq!(h["x-hosty-user-token"], "owner");
+                Json(json!({"connections":[{"id":"c","label":"Work","accountName":"team","hidden":"private"}],"canList":true}))
+            }),
+        )
+        .route(
+            "/workspace-repositories/query",
+            post(async |Json(cmd): Json<Value>| {
+                assert_eq!(cmd, json!({"connectionId":"c","page":2,"limit":50}));
+                Json(json!({"repositories":[{"fullName":"team/catalog","visibility":"private","defaultBranch":"main","hidden":"private"}]}))
+            }),
+        )
+        .route(
+            "/sessions/{id}/workspaces",
+            post(async move |Json(cmd): Json<Value>| {
+                if cmd["appId"] == "example.app" {
+                    return Json(json!({"workspaceId":core_id(),"id":tree_id()})).into_response();
+                }
+                let mut requests = requests.lock().await;
+                requests.push(cmd);
+                if requests.len() == 1 {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                Json(json!({"id":tree_id(),"workspaceId":core_id(),"apps":[],"state":"active",
+                    "standaloneRepository":"team/catalog","targetBranch":"review"})).into_response()
+            }),
+        );
+    let (f, path, _) = linked_area(routes).await;
+    let accounts = f
+        .get("/api/workspace-github", "owner", StatusCode::OK)
+        .await;
+    assert_eq!(accounts["canList"], true);
+    assert!(accounts["connections"][0].get("hidden").is_none());
+    let list = f
+        .get(
+            "/api/workspace-github/list?connection=c&page=2",
+            "owner",
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list["repositories"][0]["fullName"], "team/catalog");
+    assert!(list["repositories"][0].get("hidden").is_none());
+    let attach = format!("{path}/repositories");
+    let target = json!({"kind":"repository","connectionId":"c","repository":"team/catalog"});
+    let request = id();
+    let mut command = json!({"requestId":request, "workspaceId":"foreign",
+        "target":target, "targetBranch":"review", "path":"/untrusted"});
+    f.post(&attach, "other", &command, StatusCode::NOT_FOUND)
+        .await;
+    command["target"]["repository"] = json!("team/..");
+    f.post(&attach, "owner", &command, StatusCode::BAD_REQUEST)
+        .await;
+    command["target"] = target.clone();
+    f.post(&attach, "owner", &command, StatusCode::BAD_GATEWAY)
+        .await;
+    let ws = &f.get("/api/chats", "owner", StatusCode::OK).await["workspaces"][0];
+    assert_eq!(ws["pendingAppId"], "github:team/catalog");
+    command["target"]["connectionId"] = json!("other");
+    f.post(&attach, "owner", &command, StatusCode::CONFLICT)
+        .await;
+    f.post(
+        &attach,
+        "owner",
+        &json!({"target":{"kind":"repository","repository":"team/catalog"},"requestId":id()}),
+        StatusCode::OK,
+    )
+    .await;
+    let requests = seen.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(requests[0]["workspaceId"], core_id());
+    assert_eq!(requests[0]["requestId"], request);
+    assert_eq!(requests[0]["target"], target);
+    assert_eq!(requests[0]["targetBranch"], "review");
+    assert!(requests[0].get("path").is_none());
+}
+
 fn core_tree() -> Value {
     json!({"id":tree_id(),"workspaceId":core_id(),"apps":[],"state":"active",
         "targetBranch":"main","branch":"feature","path":"/example",
