@@ -35,6 +35,8 @@ pub fn routes(app: App) -> Router<App> {
             get(connection_access::list).put(connection_access::update),
         )
         .route("/api/chats", get(chats).post(create))
+        .route("/api/sidebar", get(sidebar::snapshot))
+        .route("/api/sidebar/events", get(sidebar::events))
         .route("/api/chats/{id}", get(history).patch(rename).delete(remove))
         .route("/api/chats/{id}/messages", post(send))
         .route("/api/chats/{id}/messages/{job}/retry", post(retry::send))
@@ -270,16 +272,17 @@ fn summary(row: &SqliteRow) -> Result<Value> {
     Ok(chat)
 }
 async fn chats(State(app): State<App>, Extension(a): Extension<Actor>) -> Reply {
-    let mut tx = app.db.begin().await?;
+    Ok(Json(sidebar_snapshot(&app.db, &a.user).await?))
+}
+pub(crate) async fn sidebar_snapshot(db: &SqlitePool, user: &str) -> Result<Value> {
+    let mut tx = db.begin().await?;
     let rows = sqlx::query(&format!("{SUMMARY} ORDER BY updated DESC"))
-        .bind(&a.user)
+        .bind(user)
         .fetch_all(&mut *tx)
         .await?;
-    let areas = areas::list(&mut tx, &a.user).await?;
+    let areas = areas::list(&mut tx, user).await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"chats":rows.iter().map(summary).collect::<Result<Vec<_>>>()?, "workspaces":areas}),
-    ))
+    Ok(json!({"chats":rows.iter().map(summary).collect::<Result<Vec<_>>>()?, "workspaces":areas}))
 }
 fn entries<'a>(s: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
     s[k].as_array().into_iter().flatten()

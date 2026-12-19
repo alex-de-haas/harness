@@ -4,6 +4,7 @@ import {
   ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePause, Clock3, Ellipsis, Inbox, LogOut, Search,
   Folder, FolderOpen, FolderPlus, GitFork, GitPullRequest, MessagesSquare, Pin, Plus,
   MessageSquare, PanelLeft, Pencil, Settings, SquarePen, Trash2, X,
+  CircleHelp, FilePen, GitBranch, GitMerge, GitPullRequestClosed, GitPullRequestDraft,
 } from 'lucide-react'
 import { api, read, save } from './api'
 import { McpBadge } from './McpCatalog'
@@ -12,7 +13,7 @@ import type { Chat } from './model'
 import { Input } from './controls'
 import { Badge, Button, IconButton, Logo, Modal, Retry, cn } from './ui'
 import { AreaMenu, areaItems, linkItems, type AreaControls } from './WorkspaceActions'
-import { groupChats, type Workspace } from './workspaces'
+import { groupChats, type Workspace, type WorkspaceSummary } from './workspaces'
 import './navigation.css'
 
 export type ChatAction = { chat: Chat; type: 'rename' | 'delete' }
@@ -102,6 +103,38 @@ function Group({ title, count, expanded, toggle, create }: {
   </div>
 }
 
+const codeStates = {
+  changes: [FilePen, 'text-orange-600 [.dark_&]:text-orange-400', 'Есть незакоммиченные изменения'],
+  branch: [GitBranch, 'text-muted', 'Есть коммиты вне PR'],
+  draft: [GitPullRequestDraft, 'text-muted', 'Черновик PR'],
+  open: [GitPullRequest, 'text-link', 'PR открыт, ожидаются проверки или ревью'],
+  failed: [GitPullRequest, 'text-danger', 'Нужны исправления или повторная проверка'],
+  ready: [GitPullRequest, 'text-active', 'Проверки пройдены, ожидается слияние'],
+  merged: [GitMerge, 'text-violet-600 [.dark_&]:text-violet-400', 'Все изменения влиты'],
+  closed: [GitPullRequestClosed, 'text-muted', 'PR закрыт без слияния'],
+  unknown: [CircleHelp, 'text-muted', 'Нет актуальных данных Git'],
+} as const
+
+function indicators(summary?: WorkspaceSummary | null) {
+  if (!summary) return {}
+  const { progress, codeStatus, merged, open, drafts, closed } = summary
+  const state = codeStatus && codeStates[codeStatus]
+  if (!progress && !state) return {}
+  const done = progress && progress.completed + progress.skipped
+  const details = [
+    progress && `Выполнено ${progress.completed} из ${progress.total}` + (progress.skipped ? `, пропущено ${progress.skipped}` : ''),
+    state && state[2],
+    merged && `Влито PR — ${merged}`, open && `Открыто PR — ${open}`, drafts && `Черновиков — ${drafts}`,
+    closed && `Закрыто без слияния — ${closed}`,
+  ].filter(Boolean).join(' · ')
+  const Status = state && state[0]
+  const content = <span className="nav-indicators" title={details} aria-hidden="true">
+    {progress && <span className={done === progress.total ? 'text-active' : 'text-muted'}>{done}/{progress.total}</span>}
+    {Status && <Status className={state[1]} />}
+  </span>
+  return { details, content }
+}
+
 function FolderRow({ folder, controls, expanded, toggle, active, select }: {
   folder: ReturnType<typeof groupChats>['folders'][number]; controls: AreaControls
   expanded: boolean; toggle: () => void; active: boolean; select: SidebarProps['select']
@@ -110,17 +143,20 @@ function FolderRow({ folder, controls, expanded, toggle, active, select }: {
   const removing = !!area.deleteRequestId
   const Icon = quickDelete ? CircleCheck : expanded ? FolderOpen : Folder
   const label = removing ? 'Удаление' : running ? 'Агент работает' : area.completed ? 'Завершена' : 'Открыта'
+  const { details, content } = indicators(area.summary)
+  const description = details ? label + ' · ' + details : label
   return <ContextMenu.Root>
     <ContextMenu.Trigger asChild>
       <div className={cn('nav-folder', active && 'selected', quickDelete && 'finished')}>
-        <button className="nav-folder-link" aria-keyshortcuts="Delete" aria-description={label}
-          aria-expanded={expanded} aria-label={area.title} title={area.title + ' · ' + label}
+        <button className="nav-folder-link" aria-keyshortcuts="Delete" aria-description={description}
+          aria-expanded={expanded} aria-label={area.title} title={area.title + ' · ' + description}
           onKeyDown={event => confirmDelete(event, () => controls.manage({ type: 'delete', area }))}
           onClick={toggle}>
           {expanded ? <ChevronDown className="nav-caret" /> : <ChevronRight className="nav-caret" />}
           {running ? <Running /> : <Icon className="text-muted" />}
           <span className="truncate">{area.title}</span>
           {area.pinned && <Pin aria-label="Закреплена" className="size-[13px] rotate-[32deg] text-muted" />}
+          {content}
         </button>
         {!expanded && pending > 0 ? <button className="nav-pending" aria-label={'Требует внимания · ' + area.title + ' · ' + pending}
           onClick={() => select(members.find(chat => chat.pendingCount)!.id)}>

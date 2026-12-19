@@ -74,6 +74,10 @@ When Core explicitly rejects a stale MCP grant before dispatch (`403 mcp_access_
 
 ### Workspace progress
 
+The sidebar uses one authenticated event stream for the chat and folder list. Harness sends the initial list immediately, then replaces or removes individual rows after database changes commit. Tabs using the same session share one subscription to Core. If streaming fails, the browser clears stale indicators, reads a snapshot and retries with backoff.
+
+With Core 0.205.0 or later, folders show settled steps over total steps and a single Git icon when available. Hover for completed and skipped counts and the PR breakdown. Local edits take priority over unpublished commits and PR states. A gray draft has its own icon. A purple merge requires evidence for the current code across repositories. Missing or stale evidence can show a question mark. The sidebar reads retained observations only. Workspace completion and deletion still run their own checks.
+
 Workspace details open automatically alongside the workspace or its chat when there’s room for both. In narrow windows and compact mode, use the workspace button to open the panel.
 
 With Core 0.197.0 or later, the inspector shows the workspace’s optional plan and refreshes it every six seconds in a visible tab. Each unfinished phase opens once work starts, including when several phases run in parallel. Completed and untouched phases stay collapsed by default. Expand any phase to inspect its steps, results, blockers and next actions. An active step shows its last reporter. A link opens the chat only when the session and provider identify a single chat in this workspace belonging to the current user. A saved assignment can outlive a session.

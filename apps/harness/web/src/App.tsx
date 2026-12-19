@@ -5,7 +5,8 @@ import { Pins } from './Links'
 import { api, forget, HttpError, login, save } from './api'
 import { useAction, useData } from './data'
 import { route } from './model'
-import type { Chat, Connection, History, Profile } from './model'
+import type { Connection, History, Profile } from './model'
+import { useSidebar } from './useSidebar'
 import { Input } from './controls'
 import { type Appearance, Button, Directory, IconButton, Loading, Logo, Modal, Retry, cn } from './ui'
 import { Sidebar, type ChatAction } from './Sidebar'
@@ -14,7 +15,7 @@ import { McpCatalog } from './McpCatalog'
 import { Composer, draftKey } from './Composer'
 import { useShellReadiness } from './shell'
 import { ManageArea, stopChat, type AreaAction, type AreaControls } from './WorkspaceActions'
-import { workspacePath, type Workspace } from './workspaces'
+import { workspacePath } from './workspaces'
 
 const Preferences = lazy(async () => ({ default: (await import('./Settings')).Preferences }))
 const WorkspacePanel = lazy(async () => ({ default: (await import('./WorkspacePanel')).WorkspacePanel }))
@@ -101,7 +102,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const [openCount, setOpenCount] = useState<number>()
   const mutation = useAction()
   const open = mobile ? drawer : !collapsed
-  const chats = useData<{ chats: Chat[]; workspaces?: Workspace[] }>('chats', 6000)
+  const chats = useSidebar()
   const list = chats.data?.chats
   const areas = chats.data?.workspaces ?? []
   const path = view.chat ? 'chats/' + encodeURIComponent(view.chat) : ''
