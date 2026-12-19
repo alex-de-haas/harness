@@ -345,6 +345,24 @@ async fn old_output_rows_join_an_existing_timeline_without_losing_it_on_expiry()
 }
 
 #[tokio::test]
+async fn snapshot_only_file_does_not_block_archived_message_and_tool_order() {
+    let f = Fixture::new().await;
+    let job = "timeline-snapshot-only";
+    let (history, mut saved) = reopen(&f, job, &blocks(job), &[FIRST]).await;
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 25);
+    check(&messages[1..24]);
+    assert_eq!(messages[24]["output"]["id"], FIRST);
+    assert!(saved["timelineRetryAt"].is_null());
+    // A full replay established that this file has no event to recover.
+    saved["outputs"] = json!([{"id":FIRST}]);
+    assert!(!recovery::timeline::needs_backfill(&saved));
+    saved["outputs"] = json!([{"id":FIRST},{"id":SECOND}]);
+    assert!(recovery::timeline::needs_backfill(&saved));
+    f.app.db.close().await;
+}
+
+#[tokio::test]
 async fn archived_turns_recover_order_on_view_without_restarting_or_replacing_content() {
     let f = Fixture::new().await;
     for job in ["timeline-expired", "timeline-archive"] {

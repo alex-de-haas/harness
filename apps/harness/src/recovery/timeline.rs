@@ -82,29 +82,35 @@ impl Order {
 
     // A provider can publish files only in snapshots. Missing output events
     // must not destroy an otherwise complete message and tool order.
-    pub fn store(&self, s: &mut Value) {
-        if let Some(obj) = s.as_object_mut() {
-            obj.remove("timeline");
-        }
+    fn positions(&self, s: &Value) -> Option<serde_json::Map<String, Value>> {
         if !mixed(s) {
-            return;
+            return None;
         }
-        let mut positions = BTreeMap::new();
+        let mut positions = serde_json::Map::new();
         for key in keys(s) {
             if let Some(&n) = self.0.get(&key) {
-                positions.insert(key, n);
+                positions.insert(key, n.into());
             } else if !key.starts_with("output:") {
-                return;
+                return None;
             }
         }
-        s["timeline"] = json!(positions);
+        Some(positions)
+    }
+
+    pub fn store(&self, s: &mut Value) {
+        if let Some(positions) = self.positions(s) {
+            s["timeline"] = Value::Object(positions);
+        } else if let Some(obj) = s.as_object_mut() {
+            obj.remove("timeline");
+        }
     }
 }
 
 pub fn needs_backfill(s: &Value) -> bool {
     mixed(s)
         && (s["timeline"].is_null()
-            || outputs::entries(s).any(|(id, _)| !s["timeline"][format!("output:{id}")].is_u64()))
+            || outputs::entries(s)
+                .any(|(id, _)| s["timeline"].get(format!("output:{id}")).is_none()))
         && s["generation"].is_string()
         && s["lastSequence"].is_string()
         && s["timelineRetryAt"].as_i64().unwrap_or_default()
@@ -167,13 +173,21 @@ async fn backfill(app: &App, actor: &Actor, job: &str, outputs: Value) -> Result
             .await,
             Ok(Some(()))
         )
-        && !order.needs_events(&s)
+        && let Some(mut positions) = order.positions(&s)
     {
-        order.store(&mut s);
+        // Only a complete journal walk can confirm that a file has no event.
+        // Preserve any known position, otherwise record null so reopening
+        // the chat won't keep trying to recover the same missing event.
+        for (id, _) in outputs::entries(&s) {
+            let key = format!("output:{id}");
+            positions
+                .entry(key.clone())
+                .or_insert_with(|| s["timeline"][key].clone());
+        }
         // A deleted/changed turn cannot be resurrected. Preserve the original
         // snapshot payload, including any pins, diagnostics and control state.
         sqlx::query("UPDATE jobs SET snapshot=json_remove(json_set(snapshot,'$.timeline',json(?)),'$.timelineRetryAt') WHERE id=? AND snapshot=?")
-            .bind(s["timeline"].to_string()).bind(job).bind(raw).execute(&app.db).await?;
+            .bind(Value::Object(positions).to_string()).bind(job).bind(raw).execute(&app.db).await?;
     } else {
         sqlx::query("UPDATE jobs SET snapshot=json_set(snapshot,'$.timelineRetryAt',unixepoch()+900) WHERE id=? AND snapshot=?")
             .bind(job).bind(raw).execute(&app.db).await?;
