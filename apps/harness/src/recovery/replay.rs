@@ -56,7 +56,7 @@ pub async fn restore_from(
     let missing_tools = next["coverage"]["tools"] == "truncated";
     let mut order = timeline::Order::previous(old);
     if !missing_messages && !missing_tools {
-        // A complete snapshot can still contain two separate, interleaved
+        // A complete snapshot can still contain separate, interleaved
         // arrays. Read only on new blocks, never on every text update.
         if order.needs_events(next) {
             let retry = old["timelineRetryAt"].as_i64().unwrap_or_default();
@@ -161,9 +161,10 @@ pub async fn restore_from(
 }
 
 fn transcript(event: &Value) -> bool {
-    event["type"]
-        .as_str()
-        .is_some_and(|s| s.starts_with("message.") || s.starts_with("tool."))
+    timeline::output_event(event).is_some()
+        || event["type"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("message.") || s.starts_with("tool."))
 }
 
 async fn read(

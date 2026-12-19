@@ -43,8 +43,9 @@ function Queue({ history, catalog, action, busy, limits }: {
   const [expanded, expand] = useState(true)
   const capacity = queue.some(item => item.reason === 'Достигнут лимит одновременных запусков')
   return <section className="turn-queue">
-    <div className="flex items-center gap-2">
-      <button className="queue-heading" onClick={() => expand(!expanded)} aria-expanded={expanded}>
+    <div className="flex flex-wrap items-center gap-2">
+      <button className="queue-heading" style={chat.paused ? { minWidth: 'max-content' } : undefined}
+        onClick={() => expand(!expanded)} aria-expanded={expanded}>
         <ChevronDown className={expanded ? '' : '-rotate-90'} />
         {chat.paused ? 'Очередь на паузе' : 'В очереди'}<Badge className="h-[18px] min-w-[18px] px-1 text-[11px] text-nav">{queue.length}</Badge>
         {!chat.paused && !capacity && chat.status === 'running' &&
@@ -52,7 +53,7 @@ function Queue({ history, catalog, action, busy, limits }: {
       </button>
       {capacity && <IconButton title="Лимит одновременных запусков" size="xs" onClick={limits}><Settings2 /></IconButton>}
       {chat.paused && <Button variant="outline" size="sm" disabled={busy} onClick={() => action('resume', 'POST')}>
-        <Play />Продолжить
+        <Play />{history.automaticStop ? 'Продолжить очередь' : 'Продолжить'}
       </Button>}
     </div>
     {expanded && <ol>
@@ -115,6 +116,9 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   const direct = history?.liveInput && !switching && !draft.fresh && !files.length && !appIds.length
   const waiting = (running && !direct) || !!history?.queue.length || !!history?.delivering
   const canSend = (text.trim().length > 0 || files.length > 0) && valid && !locked
+  const stop = chat?.paused && !history?.recovery && !running && history?.automaticStop
+  const canPrepare = stop && stop.canContinue && !chat?.error && !waiting && !history?.pending?.length &&
+    !text && !files.length && !appIds.length && !switching && !draft.fresh
   useEffect(() => {
     if (incoming) consume()
   }, [incoming, consume])
@@ -177,6 +181,20 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
     {history?.delivering && <p role="status" title={history.delivering} className="mb-1 truncate text-sm text-muted">
       Проверяем доставку · {history.delivering}
     </p>}
+    {stop && <section className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border bg-panel p-3 text-sm">
+      <div role="status" className="min-w-0 flex-auto basis-48">
+        <strong className="text-caution">Агент остановлен автоматически.</strong>{' '}{stop.reason}
+        {!stop.canContinue && <p>Перед продолжением проверьте исходное задание и уже внесённые изменения.</p>}
+        {!!history?.queue.length && <p className="text-muted">Новые сообщения останутся в очереди до её запуска.</p>}
+      </div>
+      {canPrepare && <Button variant="outline" size="sm" disabled={locked} onClick={() => {
+        modify({
+          text: 'Сначала проверь текущее состояние задачи и уже внесённые изменения. Не повторяй выполненные действия. ' +
+            'Если результат действия неизвестен, уточни у меня. Продолжи с первого невыполненного шага.',
+        })
+        textArea.current?.focus()
+      }}>Подготовить сообщение</Button>}
+    </section>}
     {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} limits={() => openSettings('runs')} />}
     {(switching || draft.fresh) && <div className="transfer-plan">
       <ArrowRightLeft className="text-active" />
@@ -218,7 +236,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
       <span role="status" className="run-status">
       {running && (chat.error || history?.recovery ? 'Проверяем состояние' : <><Activity className="live text-active" />Агент работает</>)}
       {chat?.status === 'queued' && <><Clock3 />В очереди</>}
-      {chat?.status === 'interrupted' && 'Работа остановлена'}
+      {chat?.status === 'interrupted' && !stop && 'Работа остановлена'}
       </span>
       {history && chat && <>
         {history.messages.length > 0 && !draft.fresh && !switching && <button className="fresh-context" aria-label="Новый контекст"

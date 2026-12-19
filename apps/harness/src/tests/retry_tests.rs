@@ -280,6 +280,153 @@ async fn rejects_uncertain_interrupted_or_superseded_retries() {
     f.app.db.close().await;
 }
 
+#[tokio::test]
+async fn automatic_stop_keeps_queued_work_paused_until_explicit_resume() {
+    let f = Fixture::new().await;
+    f.log.lock().await.scenario = Scenario::AutomaticStop;
+    let path = f.new_chat("Do this once").await;
+    let messages = format!("{path}/messages");
+    f.post(
+        &messages,
+        "owner",
+        &json!({"requestId":id(),"text":"Next"}),
+        StatusCode::OK,
+    )
+    .await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let stopped = f
+        .wait_for(&path, |v| v["chat"]["status"] == "interrupted")
+        .await;
+    assert_eq!(
+        stopped["automaticStop"],
+        json!({"reason":"Не удалось проверить доступ агента в Core.","canContinue":true})
+    );
+    assert!(!stopped.to_string().contains("private details"));
+    assert_ne!(stopped["messages"][0]["retryable"], true);
+    assert_eq!(stopped["queue"][0]["text"], "Next");
+
+    f.log.lock().await.scenario = Scenario::Complete;
+    f.post(
+        &messages,
+        "owner",
+        &json!({"requestId":id(),"text":"Last"}),
+        StatusCode::OK,
+    )
+    .await;
+    let held = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(held["chat"]["paused"], true);
+    assert_eq!(held["queue"].as_array().unwrap().len(), 2);
+    assert_eq!(f.log.lock().await.turns.len(), 1);
+    f.post(
+        &format!("{path}/resume"),
+        "owner",
+        &json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    let done = f.wait_for(&path, |v| v["chat"]["status"] == "idle").await;
+    assert!(done["automaticStop"].is_null());
+    {
+        let log = f.log.lock().await;
+        assert_eq!(log.turns.len(), 3);
+        assert_eq!(log.turns[1].1["input"]["text"], "Next");
+        assert_eq!(log.turns[2].1["input"]["text"], "Last");
+    }
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn automatic_stop_never_retries_or_offers_to_continue_uncertain_work() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Original").await;
+    let job = f.get(&path, "owner", StatusCode::OK).await["queue"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sqlx::query("UPDATE chats SET paused=1,problem=?")
+        .bind("Провайдер завершил запуск с ошибкой")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    // Even a conflicting not_sent flag must not make these codes retryable.
+    let mut s = unsent("s", &job).0;
+    for code in [
+        "agent_access_revoked",
+        "agent_workspace_access_revoked",
+        "agent_workspace_unavailable",
+    ] {
+        s["result"]["error"]["code"] = json!(code);
+        sqlx::query("UPDATE jobs SET state='failed',snapshot=? WHERE id=?")
+            .bind(s.to_string())
+            .bind(&job)
+            .execute(&f.app.db)
+            .await
+            .unwrap();
+        let stopped = f.get(&path, "owner", StatusCode::OK).await;
+        assert_eq!(stopped["automaticStop"]["canContinue"], false);
+        assert!(stopped["chat"]["error"].is_null());
+        assert!(!stopped.to_string().contains("private error"));
+        assert_ne!(stopped["messages"][0]["retryable"], true);
+        f.post(
+            &format!("{path}/messages/{job}/retry"),
+            "owner",
+            &json!({"requestId":id()}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+
+    s["result"]["error"]["delivery"] = Value::Null;
+    for (messages, tools, expected) in [
+        (json!([]), json!([]), false),
+        (json!([{"role":"user","text":"Original"}]), json!([]), false),
+        (json!([{"role":"assistant","text":"  "}]), json!([]), false),
+        (json!([]), json!([{"id":"call","name":"read"}]), true),
+        (
+            json!([{"role":"assistant","text":"Checking"}]),
+            json!([]),
+            true,
+        ),
+    ] {
+        s["messages"] = messages;
+        s["tools"] = tools;
+        sqlx::query("UPDATE jobs SET snapshot=? WHERE id=?")
+            .bind(s.to_string())
+            .bind(&job)
+            .execute(&f.app.db)
+            .await
+            .unwrap();
+        let history = f.get(&path, "owner", StatusCode::OK).await;
+        assert_eq!(history["automaticStop"]["canContinue"], expected);
+    }
+    for (field, invalid) in [
+        ("/result/error/delivery", json!("not_sent")),
+        ("/result/error/delivery", json!("unknown")),
+        ("/deliveryOutcome", json!("not_sent")),
+        ("/writerScopeClosed", json!(false)),
+        ("/effects/unresolvedCallIds", json!(["pending"])),
+        ("/effects/certainty", json!("unknown")),
+        ("/deliveryOutcome", json!("unknown")),
+        ("/stopConfirmed", json!(false)),
+        ("/freshness", json!("last_known")),
+        ("/phase", json!("interrupted")),
+        ("/result/error/code", json!("unknown_code")),
+    ] {
+        let mut changed = s.clone();
+        changed["deliveryOutcome"] = Value::Null;
+        *changed.pointer_mut(field).unwrap() = invalid;
+        sqlx::query("UPDATE jobs SET snapshot=? WHERE id=?")
+            .bind(changed.to_string())
+            .bind(&job)
+            .execute(&f.app.db)
+            .await
+            .unwrap();
+        let history = f.get(&path, "owner", StatusCode::OK).await;
+        assert_ne!(history["automaticStop"]["canContinue"], true, "{field}");
+    }
+    f.app.db.close().await;
+}
+
 #[test]
 fn explains_core_failure_without_forwarding_private_details() {
     let mut s = unsent("s", "r").0;

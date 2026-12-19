@@ -4,7 +4,7 @@ mod acquired;
 mod heartbeat;
 mod startup;
 use super::*;
-pub(super) use heartbeat::renew;
+pub(super) use heartbeat::{StopReason, renew};
 use sessions::Job;
 pub(super) use startup::Startup;
 use std::path::Path;

@@ -113,6 +113,29 @@ it('batches split UTF-8 frames, preserves pins and first appearance, and reconci
   expect(feeds).toHaveLength(1)
 })
 
+it('keeps an image between earlier and later previews until saved history takes over', async () => {
+  const { feeds, result, rerender } = fixture('shared')
+  const id = '609ae98b-cb47-4dcf-af6d-ab6029d1c013'
+  const image = {
+    id: 'run:output:' + id, role: 'output', text: '',
+    output: { id, kind: 'image', state: 'generating' },
+  } as const
+  const output = (seq: number, message: unknown) =>
+    JSON.stringify({ job: 'run', sequence: String(start + BigInt(seq)), message }) + '\n'
+  feeds[0].stream.enqueue(new TextEncoder().encode(
+    frame(1, 'run:tool', 'read') + output(2, image) + frame(3, 'run:two', 'next') +
+    output(4, { ...image, output: { ...image.output, state: 'ready', url: '/unverified' } }) +
+    output(5, { ...image, id: 'run:output:other' })))
+  await advance(100)
+  expect(result.current?.messages.map(m => m.id)).toEqual(['run:one', 'run:tool', image.id, 'run:two'])
+  expect(result.current?.messages[2]).toEqual({ ...image, preview: true })
+  const saved = [history.messages[0], { id: 'run:tool', role: 'tool' as const, text: 'read' }, image]
+  rerender({ ...history, messages: saved, live: { job: 'run', sequence: String(start + 2n) } })
+  expect(result.current?.messages[2]).toBe(image)
+  expect(result.current?.messages[3].text).toBe('next')
+  expect(result.current?.messages).toHaveLength(4)
+})
+
 it('retains the last preview through reconnects and stops on hide, navigation and unmount', async () => {
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   const { feeds, result, rerender, unmount } = fixture()

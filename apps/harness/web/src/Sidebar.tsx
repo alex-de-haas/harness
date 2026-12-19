@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ContextMenu, Dialog, DropdownMenu } from 'radix-ui'
 import {
-  ChevronDown, ChevronRight, CircleAlert, CircleCheck, Clock3, Ellipsis, Inbox, LogOut, Search,
+  ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePause, Clock3, Ellipsis, Inbox, LogOut, Search,
   Folder, FolderOpen, FolderPlus, GitFork, GitPullRequest, MessagesSquare, Pin, Plus,
-  MessageSquare, PanelLeft, Pencil, Settings, SquarePen, Trash2, WifiOff, X,
+  MessageSquare, PanelLeft, Pencil, Settings, SquarePen, Trash2, X,
 } from 'lucide-react'
 import { api, read, save } from './api'
 import { McpBadge } from './McpCatalog'
@@ -46,7 +46,7 @@ function StatusIcon({ chat }: { chat: Chat }) {
     case 'running': return <span className="nav-dot is-running" role="img" aria-label="Агент работает" />
     case 'queued': return <Clock3 className="text-caution" aria-label="В очереди" />
     case 'error': return <CircleAlert className="text-danger" aria-label="Ошибка" />
-    case 'interrupted': return <WifiOff className="text-danger" aria-label="Прервано" />
+    case 'interrupted': return <CirclePause className="text-caution" aria-label="Работа остановлена" />
     default: return chat.linkKind === 'delegate' ? <GitFork aria-label="Делегирование" />
       : chat.linkKind === 'consult' ? <MessagesSquare aria-label="Консультация" />
       : chat.workspaceId ? <span className="nav-dot" /> : <MessageSquare />

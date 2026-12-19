@@ -386,8 +386,17 @@ async fn advance(
     }
     let external = row.get::<bool, _>("external_start");
     let observe_only = external && !scoped;
-    let mut snapshot = if matches!(status, "running" | "stopping") || observe_only {
-        agent.run(job).await?
+    let active = matches!(status, "running" | "stopping");
+    let mut snapshot = if active || observe_only {
+        match agent.run(job).await {
+            Err(error) if active && error.status() == Some(403) => {
+                return Err(Problem(
+                    StatusCode::FORBIDDEN,
+                    "Нет доступа к состоянию запуска. Проверьте права Harness на доступ к провайдеру. Остановка не подтверждена.",
+                ));
+            }
+            result => result?,
+        }
     } else {
         if command.is_null() {
             let session = if !body.is_null() {
@@ -748,9 +757,15 @@ async fn save(
     let mut compact = snapshot.clone();
     // Persist transfer work in the same commit as the observed run, including
     // a final snapshot that won't be polled again. Never replay a generation.
-    outputs::observe(&mut tx, job, snapshot, state).await?;
+    let ids = outputs::observe(&mut tx, job, snapshot, state).await?;
     if let Some(fields) = compact.as_object_mut() {
-        fields.remove("outputs");
+        // Even an output-only checkpoint can precede a later message. Keep
+        // the IDs for incremental ordering, never the transfer metadata.
+        if ids.is_empty() {
+            fields.remove("outputs");
+        } else {
+            fields.insert("outputs".into(), Value::Array(ids));
+        }
     }
     if let Some(tools) = compact["tools"].as_array_mut() {
         for tool in tools {

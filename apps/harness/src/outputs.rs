@@ -54,24 +54,30 @@ fn media(kind: &str, mime: &str) -> bool {
     )
 }
 
+pub fn output_id(entry: &Value) -> Option<&str> {
+    let key = entry["id"].as_str()?;
+    Uuid::parse_str(key)
+        .is_ok_and(|v| v.to_string() == key)
+        .then_some(key)
+}
+
+pub fn entries(snapshot: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    snapshot["outputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_OUTPUTS)
+        .filter_map(|entry| Some((output_id(entry)?, entry)))
+}
+
 pub async fn observe(
     db: &mut SqliteConnection,
     job: &str,
     snapshot: &Value,
     run_state: &str,
-) -> Result<()> {
-    for entry in snapshot["outputs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(MAX_OUTPUTS)
-    {
-        let Some(key) = entry["id"]
-            .as_str()
-            .filter(|s| Uuid::parse_str(s).is_ok_and(|v| v.to_string() == *s))
-        else {
-            continue;
-        };
+) -> Result<Vec<Value>> {
+    let mut ids = Vec::new();
+    for (key, entry) in entries(snapshot) {
         let Some(mut kind @ ("file" | "image" | "audio" | "video")) = entry["kind"].as_str() else {
             continue;
         };
@@ -106,6 +112,7 @@ pub async fn observe(
             .bind(if valid {size as i64} else {0}).bind(if valid {sha} else {""})
             .bind((state=="saving").then_some(0_i64))
             .bind(job).bind(MAX_OUTPUTS as i64).bind(job).bind(key).execute(&mut *db).await?;
+        ids.push(json!({"id":key}));
     }
     if matches!(run_state, "succeeded" | "failed" | "cancelled") {
         sqlx::query("UPDATE outputs SET state=? WHERE job=? AND state='generating'")
@@ -118,7 +125,7 @@ pub async fn observe(
             .execute(db)
             .await?;
     }
-    Ok(())
+    Ok(ids)
 }
 
 pub async fn history(db: &mut SqliteConnection, chat: &str) -> Result<HashMap<String, Vec<Value>>> {
