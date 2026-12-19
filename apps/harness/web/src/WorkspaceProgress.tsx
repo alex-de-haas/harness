@@ -46,8 +46,8 @@ function Step({ step, openChat }: { step: ProgressStep; openChat: OpenChat }) {
   const attention = status === 'blocked' || status === 'waiting_for_input'
   const current = attention || status === 'in_progress'
   const details = !!(result || nextAction || (current && step.updatedAt) || (!current && actor))
-  const [toggle, setToggle] = useState<boolean>()
-  const open = details && (toggle ?? attention)
+  const [expanded, setExpanded] = useState(false)
+  const open = details && expanded
   const heading = <>
     <Icon className={cn('mt-0.5', tone)} aria-hidden />
     <span className={cn('min-w-0 flex-1', current ? 'font-medium' : 'text-nav')}>{step.title}</span>
@@ -55,7 +55,7 @@ function Step({ step, openChat }: { step: ProgressStep; openChat: OpenChat }) {
     {!current && status !== 'skipped' && <span className="sr-only">{label}</span>}
   </>
   return <li className="plan-step">
-    {details ? <button className="plan-row" aria-expanded={open} onClick={() => setToggle(!open)}>{heading}</button>
+    {details ? <button className="plan-row" aria-expanded={open} onClick={() => setExpanded(!expanded)}>{heading}</button>
       : <div className="plan-row">{heading}</div>}
     {(current || status === 'skipped' || (open && actor)) && <div className="plan-meta">
       {(current || status === 'skipped') && <span className={cn('font-medium', tone)}>{label}</span>}
