@@ -30,7 +30,7 @@ export function GitHubPicker({ busy, linked, choose }: {
     ? 'workspace-github/list?connection=' + encodeURIComponent(account.id) + '&page=' + page : null)
   if (error) return <Retry error={error} refresh={refresh} />
   if (!data) return <Loading />
-  if (data.unavailable === 'version') return <p className="text-muted">Для подключения репозиториев обновите Core до версии 0.205.0 или новее.</p>
+  if (data.unavailable === 'version') return <p className="text-muted">Для подключения репозиториев обновите Core до версии 0.206.0 или новее.</p>
   if (data.unavailable) return <p className="text-caution">Для подключения репозиториев дайте Harness разрешение repositories.workspace.prepare.</p>
   if (!accounts.length) return <p className="text-muted">Подключите аккаунт GitHub в настройках источников Hosty.</p>
 
