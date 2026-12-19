@@ -15,6 +15,8 @@ export type Workspace = {
 export type Tree = {
   id: string
   core?: boolean
+  standaloneRepository?: string
+  repositoryOnly?: boolean
   repository: string
   branch: string
   apps: { appId: string; name: string; installed: boolean }[]

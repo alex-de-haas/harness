@@ -54,6 +54,10 @@ After a confirmed automatic stop, Harness distinguishes a refused access check f
 
 With Core 0.201.0 or later, grant Harness the optional `core.workspace.prepare` permission and configure the Core source repository. Select **Hosty Core** under **Компоненты** when creating a workspace or use **Репозитории и PR → Добавить репозиторий** in an existing one. You can select Core by itself or alongside apps. When the configured source is a tag, specify the development branch.
 
+Core 0.205.0 and Harness 0.19.0 support independent GitHub repositories. Grant the optional `repositories.workspace.prepare` permission to Harness. Choose **GitHub** when creating a workspace or under **Репозитории и PR → Добавить репозиторий**. Select a connected account and enter `owner/name`. Grant `core.repositories.read` to browse the account's repositories, including private ones. Leave the branch blank for the repository default. Each repository needs an existing branch with a commit.
+
+A repository can be the only component. The agent receives its working directory and branch alongside other components. Workspace source is visible to authorized workspace administrators. Git publication retains its own permissions. Only app and Core bindings participate in runtime selection and preview.
+
 Adding Core retains the running versions. A test environment uses the selected checkout's Core project. Live activation is a separate decision. If an app shares the repository, the inspector distinguishes the explicit Core binding from a possible activation candidate.
 
 ### MCP access
