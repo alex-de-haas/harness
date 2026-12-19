@@ -16,6 +16,7 @@ mod outputs;
 mod providers;
 mod pulls;
 mod recovery;
+mod sidebar;
 mod steering;
 mod tools;
 
@@ -126,6 +127,7 @@ struct App {
     credentials: Arc<Mutex<HashMap<String, String>>>,
     launches: external::Grants,
     feeds: Arc<recovery::Feeds>,
+    sidebar: Arc<sidebar::Hub>,
     wake: Arc<Notify>,
 }
 async fn database(file: &Path) -> std::result::Result<SqlitePool, sqlx::Error> {
@@ -238,7 +240,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let public = env::var("HOSTY_CORE_PUBLIC_ORIGIN")?;
     let dir = PathBuf::from(env::var("HOSTY_APP_DATA_DIR").unwrap_or_else(|_| "data".into()));
     std::fs::create_dir_all(&dir)?;
-    let db = database(&dir.join("harness.sqlite3")).await?;
+    let sidebar = Arc::new(sidebar::Hub::default());
+    let db = sidebar.connect(&dir.join("harness.sqlite3")).await?;
     let output_dir = dir.join("outputs");
     std::fs::create_dir_all(&output_dir)?;
     let app = App {
@@ -251,6 +254,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         credentials: Default::default(),
         launches: Default::default(),
         feeds: Default::default(),
+        sidebar,
         wake: Default::default(),
     };
     let dist = PathBuf::from(

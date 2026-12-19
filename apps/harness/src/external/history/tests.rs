@@ -17,6 +17,7 @@ async fn setup() -> (tempfile::TempDir, App, Caller) {
         credentials: Default::default(),
         launches: Default::default(),
         feeds: Default::default(),
+        sidebar: Default::default(),
         wake: Default::default(),
     };
     sqlx::raw_sql(r#"INSERT INTO chats(id,owner,title,selection,updated) VALUES

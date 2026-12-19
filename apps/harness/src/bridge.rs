@@ -8,6 +8,7 @@ pub struct Bridge {
     origin: String,
     service: Arc<str>,
     pub(crate) http: Client,
+    stream: Client,
 }
 
 fn unavailable() -> Problem {
@@ -25,6 +26,12 @@ impl Bridge {
         Ok(Self {
             origin: origin.trim().trim_end_matches('/').into(),
             service: service.trim().into(),
+            stream: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(8))
+                .read_timeout(Duration::from_secs(45))
+                .build()?,
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
@@ -170,6 +177,34 @@ impl Bridge {
             }
         }
         Err(unavailable())
+    }
+
+    pub async fn summaries(&self, token: &str, ids: &[String]) -> Result<reqwest::Response> {
+        let response = self
+            .stream
+            .post(format!(
+                "{}/api/internal/apps/{APP_ID}/workspace-inspection/summaries",
+                self.origin
+            ))
+            .bearer_auth(&self.service)
+            .header("X-Hosty-User-Token", token)
+            .header(header::ACCEPT, "text/event-stream")
+            .json(&json!({"workspaceIds":ids}))
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(missing());
+        }
+        if !response.status().is_success()
+            || !response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
+        {
+            return Err(unavailable());
+        }
+        Ok(response)
     }
 }
 
