@@ -21,10 +21,17 @@ fn component(v: &Value) -> Result<&str> {
         (Some(t), None) if t["kind"] == "core" && t.get("appId").is_none() => {
             return Ok(CORE_COMPONENT);
         }
+        (Some(t), None)
+            if t["kind"] == "repository"
+                && t.get("appId").is_none()
+                && t.get("sourceRevision").is_none() =>
+        {
+            return repositories::slug(t);
+        }
         _ => return Err(bad()),
     };
     let app_id = api::field(target, "appId", 128)?;
-    if app_id == CORE_COMPONENT {
+    if app_id == CORE_COMPONENT || app_id.contains('/') {
         return Err(bad());
     }
     Ok(app_id)
@@ -38,7 +45,11 @@ fn preparation(row: &SqliteRow, area: &str, input: &Value, target: &str) -> Resu
         .or_else(|| row.get("incomplete"))
     {
         let saved = read_json(raw)?;
-        if component(&saved)? != target {
+        if component(&saved)? != target
+            || (input["target"]["kind"] == "repository"
+                && input["target"].get("connectionId").is_some()
+                && input["target"]["connectionId"] != saved["target"]["connectionId"])
+        {
             return Err(conflict(
                 "Сначала завершите подключение выбранного компонента",
             ));
@@ -47,7 +58,13 @@ fn preparation(row: &SqliteRow, area: &str, input: &Value, target: &str) -> Resu
     }
     let mut command = json!({"requestId":api::request_id(input)?,"sessionId":area,
         "name":row.get::<&str,_>("title")});
-    if target == CORE_COMPONENT {
+    if input["target"]["kind"] == "repository" {
+        command["target"] = json!({"kind":"repository","repository":target,
+            "connectionId":api::field(&input["target"], "connectionId", 256)?});
+        if let Ok(workspace) = core(row) {
+            command["workspaceId"] = json!(workspace);
+        }
+    } else if target == CORE_COMPONENT {
         command["target"] = json!({"kind":"core"});
         if let Ok(workspace) = core(row) {
             command["workspaceId"] = json!(workspace);
@@ -69,7 +86,17 @@ fn preparation(row: &SqliteRow, area: &str, input: &Value, target: &str) -> Resu
     Ok(command)
 }
 
-fn core_attached(tree: &Value, command: &Value) -> bool {
+fn component_attached(tree: &Value, command: &Value) -> bool {
+    if command["target"]["kind"] == "repository" {
+        return tree["state"] == "active"
+            && tree["standaloneRepository"].as_str().is_some_and(|slug| {
+                command["target"]["repository"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(slug))
+            })
+            && (command["targetBranch"].is_null()
+                || tree["targetBranch"] == command["targetBranch"]);
+    }
     let revision = &command["target"]["sourceRevision"];
     tree["state"] == "active"
         && tree["core"]["projectPath"].is_string()
@@ -127,10 +154,10 @@ pub(super) async fn repository(
                         )
                         .await?;
                     for tree in state["workspaces"].as_array().ok_or_else(bad)? {
-                        if target == CORE_COMPONENT {
+                        if command.get("target").is_some() {
                             // A shared repository can have unrelated apps and
                             // pre-existing Core source. Require our own receipt.
-                            confirmed |= core_attached(tree, &command)
+                            confirmed |= component_attached(tree, &command)
                                 && tree["operations"].as_array().is_some_and(|ops| {
                                     ops.iter().any(|op| {
                                         op["id"] == command["requestId"]
@@ -192,8 +219,10 @@ pub(super) async fn repository(
     if core(&row).is_ok_and(|stored| stored != core_id) {
         return Err(conflict("Изменился идентификатор рабочей области Core"));
     }
-    if target == CORE_COMPONENT && !core_attached(&result, &command) {
-        return Err(conflict("Core не подтвердил подключение исходников ядра"));
+    if command.get("target").is_some() && !component_attached(&result, &command) {
+        return Err(conflict(
+            "Core не подтвердил подключение выбранного компонента",
+        ));
     }
     // Keep Core's exact request UUID for incomplete multi-source allocations.
     // Unlike an uncertain response this is a confirmed, usable set of trees.
@@ -281,7 +310,15 @@ pub(super) async fn install(
     let row = owned(&app, &a, &area).await?;
     require_idle(&row)?;
     let core = core(&row)?;
-    let active = trees(&app, &a, &area, core).await?;
+    let mut active = trees(&app, &a, &area, core).await?;
+    active.retain(|t| {
+        !t["standaloneRepository"].is_string()
+            || t["core"].is_object()
+            || t["apps"].as_array().is_some_and(|apps| !apps.is_empty())
+            || t["serviceSources"]
+                .as_array()
+                .is_some_and(|s| !s.is_empty())
+    });
     if active.is_empty() || active.len() > 16 {
         return Err(conflict(
             "Для окружения требуется от 1 до 16 активных рабочих копий",

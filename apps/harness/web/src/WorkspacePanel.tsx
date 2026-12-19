@@ -56,6 +56,7 @@ function Repository({ tree }: { tree: Tree }) {
     {expanded && <>
       <p className="mt-1 mb-2 flex items-center gap-1.5 font-mono text-[11.5px] wrap-anywhere text-muted">
         <GitBranch className="size-3.5" />{tree.branch}
+        {tree.repositoryOnly && <span className="ml-auto font-sans">Только Git</span>}
       </p>
       {tree.observation?.conflict && <p className="text-sm text-danger">Конфликт изменений</p>}
       {error && <p className="text-xs wrap-anywhere text-danger">{error}</p>}
@@ -218,7 +219,7 @@ function Inspector({ area, controls, close, overlay, changed, openChat }: PanelP
         <section>
           <div className="workspace-label">
             <h3>Тестовые окружения</h3>
-            <IconButton title="Установить окружение" size="xs" disabled={!trees.length || !!pending || data.previewsUnavailable}
+            <IconButton title="Установить окружение" size="xs" disabled={!trees.some(tree => !tree.repositoryOnly) || !!pending || data.previewsUnavailable}
               onClick={() => manage('env')}><Plus /></IconButton>
           </div>
           {data.previewsUnavailable && <p className="text-sm text-caution">Сведения об окружениях недоступны</p>}
@@ -232,7 +233,7 @@ function Inspector({ area, controls, close, overlay, changed, openChat }: PanelP
               onClick={() => manage('repo')}><Plus /></IconButton>
           </div>
           {pending && <div className="space-y-2 py-2">
-            <p className="text-sm wrap-anywhere text-caution">Подключение {pending === coreComponentId ? 'Hosty Core' : pending} не завершено.</p>
+            <p className="text-sm wrap-anywhere text-caution">Подключение {pending === coreComponentId ? 'Hosty Core' : pending.replace(/^github:/, '')} не завершено.</p>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => run(async () => {
               try { await attachSource(path, { id: pending, requestId: requestId() }) }
               finally { props.refresh() }

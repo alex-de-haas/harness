@@ -62,6 +62,62 @@ it('keeps the existing app-only picker usable on older hosts', async () => {
   expect(screen.queryByRole('radio', { name: 'Hosty Core' })).toBeNull()
 })
 
+const connection = { id: 'github-1', label: 'Work', accountName: 'team' }
+
+it('chooses a repository and branch for a new workspace without listing the account', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ apps: [] }))
+    .mockResolvedValueOnce(Response.json({ connections: [connection], canList: false }))
+    .mockResolvedValueOnce(Response.json({ id: 'area' }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+  vi.stubGlobal('fetch', fetch)
+  const done = vi.fn()
+  render(<ManageArea action={{ type: 'create' }} chats={[]} areas={[]} done={done} deleted={vi.fn()} close={vi.fn()} />)
+  fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Catalog' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
+  const field = await screen.findByLabelText('Репозиторий GitHub')
+  fireEvent.change(field, { target: { value: 'https://other.invalid/repo' } })
+  expect(screen.queryByText(/Выбрать https:/)).toBeNull()
+  fireEvent.change(field, { target: { value: 'team/catalog' } })
+  fireEvent.click(button('Выбрать team/catalog'))
+  fireEvent.change(screen.getByLabelText('Ветка team/catalog'), { target: { value: ' review ' } })
+  fireEvent.click(button('Создать'))
+  await waitFor(() => expect(done).toHaveBeenCalledWith('area', undefined))
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/api/workspace-apps', '/api/workspace-github', '/api/workspaces', '/api/workspaces/area/repositories',
+  ])
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual({
+    requestId: expect.any(String), targetBranch: 'review',
+    target: { kind: 'repository', repository: 'team/catalog', connectionId: 'github-1' },
+  })
+})
+
+it('pages through GitHub in an existing workspace and prevents duplicate selection', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ apps, core }))
+    .mockResolvedValueOnce(Response.json({ connections: [connection], canList: true }))
+    .mockResolvedValueOnce(Response.json({ repositories: [{ fullName: 'Team/Existing' }], nextPage: 2 }))
+    .mockResolvedValueOnce(Response.json({ repositories: [{ fullName: 'team/catalog', defaultBranch: 'main' }] }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+  vi.stubGlobal('fetch', fetch)
+  const close = vi.fn()
+  render(<AddRepository path="workspaces/w" refresh={vi.fn()} close={close} trees={[
+    { id: 'r', repository: 'team/existing', standaloneRepository: 'team/existing', branch: 'feat', apps: [], pullRequests: [] },
+  ]} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
+  expect(disabled(await screen.findByRole('button', { name: /Team\/Existing/ }))).toBe(true)
+  fireEvent.click(button('Далее'))
+  fireEvent.click(await screen.findByRole('button', { name: 'team/catalog' }))
+  expect(screen.getByLabelText('Ветка team/catalog').getAttribute('placeholder')).toBe('main')
+  fireEvent.click(button('Добавить'))
+  await waitFor(() => expect(close).toHaveBeenCalled())
+  expect(fetch.mock.calls[3][0]).toBe('/api/workspace-github/list?connection=github-1&page=2')
+  expect(JSON.parse(fetch.mock.calls[4][1].body)).toEqual({
+    requestId: expect.any(String),
+    target: { kind: 'repository', repository: 'team/catalog', connectionId: 'github-1' },
+  })
+})
+
 function review({ denied = false, pending, separateBinding = false, changeSource = false }: {
   denied?: boolean; pending?: Activation; separateBinding?: boolean; changeSource?: boolean
 } = {}) {
