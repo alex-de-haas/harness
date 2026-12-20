@@ -55,7 +55,7 @@ function LiveText({ text }: { text: string }) {
     }
   }, [])
   useLayoutEffect(() => { receive.current(text) }, [text])
-  return <ReplyBody text={visible} />
+  return <ReplyBody text={visible} streaming />
 }
 
 // Switching out of live mode unmounts the buffer and paints the authoritative

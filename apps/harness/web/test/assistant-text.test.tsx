@@ -21,6 +21,37 @@ afterEach(() => {
 const tick = (ms: number) => act(() => vi.advanceTimersByTime(ms))
 const live = (text: string) => <AssistantText text={text} streaming />
 
+it('keeps streaming Mermaid as code until the message is final', () => {
+  const view = render(live('```mermaid\nflowchart LR\nA -->'))
+  expect(view.container.querySelector('code.language-mermaid')?.textContent).toContain('A -->')
+  expect(view.container.querySelector('figure')).toBeNull()
+  const light = { theme: 'light' }
+  vi.stubGlobal('harnessTheme', { getSnapshot: () => light, subscribe: () => () => {} })
+  view.rerender(<AssistantText streaming={false} text={'```mermaid\nflowchart LR\nA --> B\n```'} />)
+  expect(view.container.querySelector('figure code')?.textContent).toContain('A --> B')
+})
+
+it('terminates a stalled Mermaid worker and still renders the next diagram', async () => {
+  const light = { theme: 'light' }
+  vi.stubGlobal('harnessTheme', { getSnapshot: () => light, subscribe: () => () => {} })
+  const terminate = vi.fn()
+  vi.stubGlobal('Worker', class {
+    terminate = terminate
+    onmessage?: (event: MessageEvent) => void
+    postMessage({ source }: { source: string }) {
+      if (source.includes('second')) {
+        this.onmessage?.(new MessageEvent('message', { data: { src: 'data:image/svg+xml,test', width: 200, height: 100 } }))
+      }
+    }
+  })
+  const text = ['first', 'second'].map(id => '```mermaid\ngraph TD\n' + id + '\n```').join('\n\n')
+  const view = render(<AssistantText streaming={false} text={text} />)
+  await act(async () => { await vi.runAllTimersAsync() })
+  expect(terminate).toHaveBeenCalledTimes(2)
+  expect(view.container.querySelector('figure code')?.textContent).toContain('first')
+  expect(view.container.querySelector('figure img')?.getAttribute('src')).toBe('data:image/svg+xml,test')
+})
+
 it('reveals words, never replays the mounted snapshot and catches up while chunks keep arriving', () => {
   const view = render(live('В начале'))
   expect(view.container.textContent).toBe('В начале')
