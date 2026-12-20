@@ -1,13 +1,13 @@
 [package]
 name = "haas-codex-provider"
-version = "0.2.5"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [dependencies]
 hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "df1073bbb2e095b1ac87da3e57e6106f4cfd0330" }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 regex = "1"

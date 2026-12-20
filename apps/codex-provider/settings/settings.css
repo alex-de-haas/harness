@@ -36,7 +36,7 @@ button.primary:hover { filter: brightness(.94) }
 button:disabled, input:disabled { opacity: .5; cursor: default }
 .card, dialog { color: var(--text); background: var(--surface); border-radius: 14px; border: 1px solid var(--border); overflow: hidden }
 #welcome { max-width: 470px; margin: auto; padding: 26px }
-.grid { display: grid; grid-template-columns: minmax(0,1fr) repeat(3,110px) 202px; align-items: center; text-align: center; padding: 17px 20px }
+.grid { display: grid; grid-template-columns: minmax(0,1fr) repeat(3,106px) 68px 202px; align-items: center; text-align: center; padding: 17px 20px }
 .labels { padding-block: 12px; font-weight: 550 }
 .grid > :first-child { text-align: left; overflow-wrap: anywhere }
 #rows .grid { border-top: 1px solid var(--border) }
@@ -62,7 +62,7 @@ fieldset label { gap: 6px; font-size: 14px }
 footer { justify-content: flex-end; margin-top: 20px }
 output { display: block; text-align: center; font: bold 24px monospace; letter-spacing: 3px; user-select: all; padding: 16px; background: var(--hover); border-radius: 8px }
 #toast { position: fixed; bottom: 20px; right: 20px; max-width: min(420px,90vw); border-radius: 10px; padding: 14px 18px; background: var(--text); color: var(--surface); box-shadow: 0 6px 24px #0002 }
-@media (max-width: 785px) {
+@media (max-width: 865px) {
   .grid { display: flex; flex-wrap: wrap; gap: 16px }
   .grid > :first-child { width: 100% }
   .labels { display: none }

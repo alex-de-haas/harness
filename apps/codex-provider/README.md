@@ -4,6 +4,29 @@ This native Rust app uses the ID `haas.codex-provider`. It can run alongside `ho
 
 **Upgrading to 0.2.0** moves worktree commands from Docker to the local Codex CLI. The provider no longer needs Docker. Finish all runs on earlier releases before updating. The new provider cannot clean up unfinished Docker commands from the previous release. Install the build tools your projects use on the provider host. Review [command approvals](#command-approvals) before running code. Existing connections start in **Спрашивать меня** mode.
 
+## Live
+
+Core 0.208.0 adds the reviewed `live` role. In **Настройки**, enable **Live** on one
+OpenAI API connection. Existing connections start with Live off. A ChatGPT sign-in
+cannot supply Live. Grant `providers.live` separately to each trusted app, such as
+Game Guide and Media Server. These apps expect one compatible named connection.
+
+The provider publishes each enabled connection under its stable ID. A caller presents
+a short-lived Core credential for that connection. The provider rechecks access after
+receiving the request and resolves the API key locally. Disabling Live prevents new calls.
+Clients must close established sessions when finished.
+
+Live v1 exchanges WebRTC SDP at `/api/live/v1/sessions` using GPT-Live 1.2. When the
+caller requests web search, the session can delegate to Responses. The separate
+`/api/live/v1/answers` operation sends text and source labels to GPT-6 Luna through
+Responses with storage disabled and no tools. All Live operations can incur API charges.
+
+The `pcm-stream` capability at `/api/live/v1/stream` bridges a trusted backend's
+authenticated WebSocket to GPT-Live 1.2. It accepts a bounded start message, PCM16
+microphone audio if requested and plain-text follow-up questions. Dictation sessions
+run on silence. Audio and captions return through the same socket. Each connection
+is limited to three minutes, with a one-minute idle limit for dictation.
+
 ## Install a native preview
 
 1. Make Git, Node.js 22 or later and the native Codex CLI available to the OS account running Core. The first setup needs access to GitHub and its release asset hosts.

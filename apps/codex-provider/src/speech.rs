@@ -16,12 +16,15 @@ use tokio::time::{Instant, timeout_at};
 
 mod catalog;
 mod input;
+mod live;
 mod openai;
+mod stream;
 pub use catalog::{changed, run_catalog};
 
 #[cfg(test)]
 mod tests;
 
+const LIVE: &str = "live";
 const STT: &str = "speech-to-text";
 const TTS: &str = "text-to-speech";
 const SECONDS: usize = 600;
@@ -59,6 +62,15 @@ pub fn routes() -> Router<App> {
                 capabilities(&app, &headers, TTS).await
             }),
         )
+        .route(
+            "/api/live/v1/capabilities",
+            get(|State(app): State<App>, headers: HeaderMap| async move {
+                capabilities(&app, &headers, LIVE).await
+            }),
+        )
+        .route("/api/live/v1/sessions", post(live::session))
+        .route("/api/live/v1/answers", post(live::answer))
+        .route("/api/live/v1/stream", get(stream::open))
         .route("/api/speech-to-text/v1/transcriptions", post(transcribe))
         .route("/api/text-to-speech/v1/speech", post(synthesize))
 }
@@ -109,7 +121,9 @@ async fn capabilities(app: &App, headers: &HeaderMap, kind: &str) -> Result<Resp
         .find(|a| a.id == id)
         .ok_or(UNAVAILABLE)?;
     let ready = account.ready;
-    let caps = if kind == STT {
+    let caps = if kind == LIVE {
+        json!({"version":1,"ready":ready,"backend":"OpenAI","capabilities":["webrtc","pcm-stream","grounded-text"]})
+    } else if kind == STT {
         json!({"version":1,"ready":ready,"backend":"OpenAI","mediaTypes":["audio/wav"],
             "maxBytes":MAX_WAV,"maxDurationSeconds":SECONDS})
     } else {
@@ -131,7 +145,10 @@ async fn upload<T>(
     let (expected, limit) = if kind == STT {
         ("audio/wav", MAX_WAV)
     } else {
-        ("application/json", MAX_JSON)
+        (
+            "application/json",
+            if kind == LIVE { 256 * 1024 } else { MAX_JSON },
+        )
     };
     if !parts
         .headers

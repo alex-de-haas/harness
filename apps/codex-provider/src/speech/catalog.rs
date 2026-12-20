@@ -70,8 +70,9 @@ pub async fn run_catalog(app: App) {
     let mut retry = 5;
     loop {
         // A grant can be missing for one reviewed role independently.
-        let (stt, tts) = tokio::join!(publish(&app, STT), publish(&app, TTS));
-        let delay = if stt.is_ok() && tts.is_ok() {
+        let (stt, tts, live) =
+            tokio::join!(publish(&app, STT), publish(&app, TTS), publish(&app, LIVE));
+        let delay = if stt.is_ok() && tts.is_ok() && live.is_ok() {
             retry = 5;
             60
         } else {

@@ -11,7 +11,7 @@ scheme.addEventListener("change", applyTheme);
 applyTheme();
 
 const dialog = byId("dialog");
-const roles = { agent: "Агент", stt: "Диктовка", tts: "Озвучивание" };
+const roles = { agent: "Агент", stt: "Диктовка", tts: "Озвучивание", live: "Live" };
 const approvalHints = {
   user: "Вы увидите запрос, только если Codex потребуется разрешение на команду.",
   auto_review: "Отдельный агент Codex проверит запрос и решит, разрешить ли команду.",
@@ -127,8 +127,8 @@ function element(tag, text, className = "") {
 }
 
 function settings(item) {
-  const { name, agent, stt, tts, approvalMode } = item;
-  return { name, agent, stt, tts, approvalMode };
+  const { name, agent, stt, tts, live, approvalMode } = item;
+  return { name, agent, stt, tts, live, approvalMode };
 }
 
 function row(item) {
@@ -222,7 +222,7 @@ function authChanged() {
   const chat = byId("auth").value === "chatgpt";
   byId("keyField").hidden = chat || !!selected;
   byId("key").required = !byId("keyField").hidden;
-  for (const role of ["stt", "tts"]) {
+  for (const role of ["stt", "tts", "live"]) {
     byId(role).disabled = chat;
     if (chat) byId(role).checked = false;
   }

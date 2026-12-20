@@ -71,7 +71,7 @@ async function connectionForm(item) {
   fields.edit.reset = () => {
     fields.auth.value = "chatgpt";
     fields.agent.checked = true;
-    fields.stt.checked = fields.tts.checked = false;
+    fields.stt.checked = fields.tts.checked = fields.live.checked = false;
   };
   const writes = [];
   runInNewContext(script, {
@@ -116,19 +116,19 @@ for (const auth of ["api", "chatgpt"]) {
     await submit();
     assert.deepEqual(writes, [{ path: "/api/connections", method: "POST", body: {
       auth, ...(auth === "api" ? { apiKey: "test-only" } : {}),
-      settings: { name: "Test", agent: true, stt: false, tts: false, approvalMode: "full_access" },
+      settings: { name: "Test", agent: true, stt: false, tts: false, live: false, approvalMode: "full_access" },
     } }]);
   });
 
   test(auth + " keeps auto review when renamed and confirms a change to full access", async () => {
-    const item = { id: "c", ready: true, name: "Old", auth, agent: true, stt: false, tts: false, revision: "5", approvalMode: "auto_review" };
+    const item = { id: "c", ready: true, name: "Old", auth, agent: true, stt: false, tts: false, live: false, revision: "5", approvalMode: "auto_review" };
     const { fields, writes, row, submit, select } = await connectionForm(item);
     row.at(-1).children[0].onclick();
     assert.equal(fields.approvalMode.value, "auto_review");
     fields.name.value = "New";
     await submit();
     assert.deepEqual(writes[0], { path: "/api/connections/c", method: "PUT", body: {
-      revision: "5", settings: { name: "New", agent: true, stt: false, tts: false, approvalMode: "auto_review" },
+      revision: "5", settings: { name: "New", agent: true, stt: false, tts: false, live: false, approvalMode: "auto_review" },
     } });
     fields.rows.children[0].children.at(-1).children[0].onclick();
     select("full_access");
@@ -141,7 +141,7 @@ for (const auth of ["api", "chatgpt"]) {
 }
 
 test("the role matrix preserves full access on voice edits and confirms reactivation", async () => {
-  const item = { id: "c", ready: true, name: "Test", auth: "api", agent: false, stt: true, tts: false, revision: "3", approvalMode: "full_access" };
+  const item = { id: "c", ready: true, name: "Test", auth: "api", agent: false, stt: true, tts: false, live: false, revision: "3", approvalMode: "full_access" };
   const { fields, writes, row, submit } = await connectionForm(item);
   const tts = row[3].children[0];
   tts.checked = true;
