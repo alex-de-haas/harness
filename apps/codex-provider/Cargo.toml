@@ -7,9 +7,11 @@ publish = false
 
 [dependencies]
 hosty-app = { git = "https://github.com/alex-de-haas/docker-host.git", rev = "df1073bbb2e095b1ac87da3e57e6106f4cfd0330" }
-axum = { version = "0.8", features = ["ws"] }
+axum = "0.8"
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls","multipart","json","stream"] }
 serde = { version = "1", features = ["derive"] }

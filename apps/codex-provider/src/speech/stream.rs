@@ -1,12 +1,17 @@
 //! Live v1 bidirectional audio. Never tunnel arbitrary upstream commands, headers or URLs.
 use super::*;
-use axum::extract::ws::{Message as Frame, WebSocket, WebSocketUpgrade};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
+use hyper_util::rt::TokioIo;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Message, client::IntoClientRequest},
+    WebSocketStream, connect_async,
+    tungstenite::{
+        Message,
+        client::IntoClientRequest,
+        handshake::server::create_response,
+        protocol::{Role, WebSocketConfig},
+    },
 };
 
 const URL: &str = "wss://api.openai.com/v1/live/sessions";
@@ -76,7 +81,7 @@ fn followup(q: &str) -> Option<Message> {
 }
 
 // Only media, transcript text and the ready signal can cross this boundary.
-fn output(event: &Value) -> std::result::Result<Option<Frame>, ()> {
+fn output(event: &Value) -> std::result::Result<Option<Message>, ()> {
     let frame = match event["type"].as_str().ok_or(())? {
         "session.output_audio.delta" => {
             let pcm = STANDARD
@@ -85,7 +90,7 @@ fn output(event: &Value) -> std::result::Result<Option<Frame>, ()> {
             if pcm.is_empty() || pcm.len() > 96_000 || !pcm.len().is_multiple_of(2) {
                 return Err(());
             }
-            Frame::Binary(pcm.into())
+            Message::Binary(pcm.into())
         }
         "session.output_transcript.delta" | "session.input_transcript.delta" => {
             let text = event["delta"].as_str().ok_or(())?;
@@ -97,7 +102,7 @@ fn output(event: &Value) -> std::result::Result<Option<Frame>, ()> {
             } else {
                 "assistant"
             };
-            Frame::Text(json!({"speaker":speaker,"text":text}).to_string().into())
+            Message::Text(json!({"speaker":speaker,"text":text}).to_string().into())
         }
         "error" | "session.error" | "session.closed" => return Err(()),
         _ => return Ok(None),
@@ -105,73 +110,90 @@ fn output(event: &Value) -> std::result::Result<Option<Frame>, ()> {
     Ok(Some(frame))
 }
 
-pub(super) async fn open(
-    State(app): State<App>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
+type WebSocket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+
+// Use the same tungstenite implementation on both sides of the bridge.
+fn upgrade<F: Future<Output = ()> + Send + 'static>(
+    request: Request,
+    run: impl FnOnce(WebSocket) -> F + Send + 'static,
 ) -> Result<Response> {
-    let bearer = token(&headers)?.to_owned();
-    let id = authorize(&app, &bearer, LIVE).await?;
-    Ok(upgrade
-        .max_message_size(65536)
-        .max_frame_size(65536)
-        .on_upgrade(move |mut ws| async move {
-            let _ = timeout(MAX_TIME, async {
-                let Some(Ok(Frame::Text(text))) =
-                    timeout(Duration::from_secs(8), ws.recv()).await.ok()?
-                else {
-                    return None;
-                };
-                let start: Start = serde_json::from_str(text.as_str()).ok()?;
-                let event = start.event()?;
-                if authorize(&app, &bearer, LIVE).await.ok()? != id {
-                    return None;
-                }
-                let key = accounts::get(&app, LIVE, &id)
-                    .await
-                    .ok()?
-                    .api_key
-                    .filter(|s| !s.is_empty())?;
-                let mut request = URL.into_client_request().ok()?;
-                request
-                    .headers_mut()
-                    .insert(header::AUTHORIZATION, format!("Bearer {key}").parse().ok()?);
-                let (mut upstream, _) = timeout(Duration::from_secs(10), connect_async(request))
-                    .await
-                    .ok()?
-                    .ok()?;
-                upstream
-                    .send(Message::Text(event.to_string().into()))
-                    .await
-                    .ok()?;
-                timeout(Duration::from_secs(10), async {
-                    loop {
-                        match upstream.next().await?.ok()? {
-                            Message::Text(raw) => {
-                                let response: Value = serde_json::from_str(&raw).ok()?;
-                                if response["type"] == "session.started" {
-                                    return Some(());
-                                }
-                                output(&response).ok()?;
-                            }
-                            Message::Ping(_) | Message::Pong(_) => (),
-                            _ => return None,
-                        }
-                    }
-                })
-                .await
-                .ok()??;
-                ws.send(Frame::Text("ready".into())).await.ok()?;
-                relay(&mut ws, &mut upstream, start.microphone).await
-            })
+    let mut request = request.map(drop);
+    let response = create_response(&request).map_err(|_| BAD_INPUT)?;
+    let pending = hyper::upgrade::on(&mut request);
+    tokio::spawn(async move {
+        let Ok(Ok(stream)) = timeout(Duration::from_secs(8), pending).await else {
+            return;
+        };
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(65536))
+            .max_frame_size(Some(65536));
+        let ws = WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, Some(config))
             .await;
-            let _ = timeout(Duration::from_secs(1), ws.send(Frame::Close(None))).await;
-        }))
+        run(ws).await;
+    });
+    Ok(response.map(|()| Body::empty()))
+}
+
+pub(super) async fn open(State(app): State<App>, request: Request) -> Result<Response> {
+    let bearer = token(request.headers())?.to_owned();
+    let id = authorize(&app, &bearer, LIVE).await?;
+    upgrade(request, move |mut ws| async move {
+        let _ = timeout(MAX_TIME, async {
+            let Some(Ok(Message::Text(text))) =
+                timeout(Duration::from_secs(8), ws.next()).await.ok()?
+            else {
+                return None;
+            };
+            let start: Start = serde_json::from_str(text.as_str()).ok()?;
+            let event = start.event()?;
+            if authorize(&app, &bearer, LIVE).await.ok()? != id {
+                return None;
+            }
+            let key = accounts::get(&app, LIVE, &id)
+                .await
+                .ok()?
+                .api_key
+                .filter(|s| !s.is_empty())?;
+            let mut request = URL.into_client_request().ok()?;
+            request
+                .headers_mut()
+                .insert(header::AUTHORIZATION, format!("Bearer {key}").parse().ok()?);
+            let (mut upstream, _) = timeout(Duration::from_secs(10), connect_async(request))
+                .await
+                .ok()?
+                .ok()?;
+            upstream
+                .send(Message::Text(event.to_string().into()))
+                .await
+                .ok()?;
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    match upstream.next().await?.ok()? {
+                        Message::Text(raw) => {
+                            let response: Value = serde_json::from_str(&raw).ok()?;
+                            if response["type"] == "session.started" {
+                                return Some(());
+                            }
+                            output(&response).ok()?;
+                        }
+                        Message::Ping(_) | Message::Pong(_) => (),
+                        _ => return None,
+                    }
+                }
+            })
+            .await
+            .ok()??;
+            ws.send(Message::Text("ready".into())).await.ok()?;
+            relay(&mut ws, &mut upstream, start.microphone).await
+        })
+        .await;
+        let _ = timeout(Duration::from_secs(1), ws.send(Message::Close(None))).await;
+    })
 }
 
 async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     ws: &mut WebSocket,
-    upstream: &mut tokio_tungstenite::WebSocketStream<S>,
+    upstream: &mut WebSocketStream<S>,
     microphone: bool,
 ) -> Option<()> {
     // Dictation gives us text. Clock Live with silence in that mode, never activate a microphone.
@@ -188,21 +210,21 @@ async fn relay<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 if last_input.elapsed() > Duration::from_secs(60) { return None; }
                 upstream.send(silence.clone()).await.ok()?;
             }
-            incoming = ws.recv() => {
+            incoming = ws.next() => {
                 let cmd = match incoming?.ok()? {
-                    Frame::Text(text) => {
+                    Message::Text(text) => {
                         questions += 1;
                         if questions > 20 {return None;}
                         last_input = Instant::now();
                         followup(text.as_str())?
                     }
-                    Frame::Binary(data) if microphone => {
+                    Message::Binary(data) if microphone => {
                         bytes += data.len() as u64;
                         if data.is_empty() || data.len()>9600 || data.len()%2 != 0 ||
                            bytes > (began.elapsed().as_millis() as u64 + 1000)*48 { return None; }
                         audio(&data)
                     }
-                    Frame::Ping(_) | Frame::Pong(_) => continue,
+                    Message::Ping(_) | Message::Pong(_) => continue,
                     _ => return None,
                 };
                 upstream.send(cmd).await.ok()?;
@@ -264,11 +286,11 @@ mod tests {
         let pcm = [1u8, 2, 3, 4];
         let to_vendor: Value = serde_json::from_str(audio(&pcm).to_text().unwrap()).unwrap();
         let audio_delta = json!({"type":"session.output_audio.delta","delta":to_vendor["audio"]});
-        assert!(matches!(output(&audio_delta),Ok(Some(Frame::Binary(data))) if data[..]==pcm));
+        assert!(matches!(output(&audio_delta),Ok(Some(Message::Binary(data))) if data[..]==pcm));
         let delta =
             json!({"type":"session.output_transcript.delta","delta":"Hi","private":"hidden"});
         assert!(
-            matches!(output(&delta),Ok(Some(Frame::Text(text))) if text.contains("Hi") && !text.contains("hidden"))
+            matches!(output(&delta),Ok(Some(Message::Text(text))) if text.contains("Hi") && !text.contains("hidden"))
         );
         assert!(output(&json!({"type":"error","message":"hidden"})).is_err());
         assert!(output(&json!({"type":"session.usage"})).unwrap().is_none());
@@ -283,8 +305,8 @@ mod tests {
         let client_uri = format!("ws://{}/stream", provider.local_addr().unwrap());
         let router = Router::new().route(
             "/stream",
-            get(move |upgrade: WebSocketUpgrade| async move {
-                upgrade.on_upgrade(move |mut ws| async move {
+            get(move |request: Request| async move {
+                upgrade(request, move |mut ws| async move {
                     let (mut upstream, _) = connect_async(uri).await.unwrap();
                     relay(&mut ws, &mut upstream, false).await;
                 })
