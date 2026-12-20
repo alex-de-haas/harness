@@ -547,12 +547,14 @@ dependencies = [
 
 [[package]]
 name = "haas-codex-provider"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
  "hosty-app",
+ "hyper",
+ "hyper-util",
  "libc",
  "regex",
  "reqwest",

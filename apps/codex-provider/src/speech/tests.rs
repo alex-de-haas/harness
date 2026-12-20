@@ -224,7 +224,7 @@ async fn validates_exact_implementation_and_rechecks_after_upload() {
                 async |axum::extract::Path(kind): axum::extract::Path<String>,
                        Json(body): Json<Value>| {
                     assert_eq!(body["key"], "default");
-                    let expected = if kind == TTS {
+                    let expected = if kind == TTS || kind == LIVE {
                         json!([{"id":ID,"displayName":"Voice","available":true}])
                     } else {
                         json!([])
@@ -243,8 +243,8 @@ async fn validates_exact_implementation_and_rechecks_after_upload() {
     let dir = tempfile::tempdir().unwrap();
     let app = crate::test_app(dir.path(), &origin).await;
     sqlx::query(
-        "INSERT INTO accounts (id, name, revision, auth, agent, stt, tts, status)
-                 VALUES (?, 'Voice', 1, 'api', 0, 0, 1, 'ready')",
+        "INSERT INTO accounts (id, name, revision, auth, agent, stt, tts, live, status)
+                 VALUES (?, 'Voice', 1, 'api', 0, 0, 1, 1, 'ready')",
     )
     .bind(ID)
     .execute(&app.db)
@@ -253,6 +253,7 @@ async fn validates_exact_implementation_and_rechecks_after_upload() {
     catalog::init(&app.db).await.unwrap();
     catalog::publish(&app, STT).await.unwrap();
     catalog::publish(&app, TTS).await.unwrap();
+    catalog::publish(&app, LIVE).await.unwrap();
     let api = routes().with_state(app.clone());
     let request = |path: &str, method: Method, token: &str| {
         Request::builder()
@@ -277,5 +278,25 @@ async fn validates_exact_implementation_and_rechecks_after_upload() {
     let revoked = call("speech", Method::POST, "revoked").await.unwrap();
     assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
     assert_eq!(count.load(Ordering::SeqCst), 4);
+
+    let live_call = |path: &str, method: Method| {
+        let mut req = request(path, method, "named");
+        *req.uri_mut() = format!("/api/live/v1/{path}").parse().unwrap();
+        api.clone().oneshot(req)
+    };
+    let caps = live_call("capabilities", Method::GET).await.unwrap();
+    assert_eq!(caps.status(), StatusCode::OK);
+    let bytes = to_bytes(caps.into_body(), 1024).await.unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("grounded-text"));
+    for path in ["sessions", "answers"] {
+        let malformed = live_call(path, Method::POST).await.unwrap();
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    }
+    sqlx::query("UPDATE accounts SET live = 0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let disabled = live_call("capabilities", Method::GET).await.unwrap();
+    assert_ne!(disabled.status(), StatusCode::OK);
     app.db.close().await;
 }

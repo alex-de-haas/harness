@@ -24,10 +24,10 @@
         <h1>Подключения <span id="count"></span></h1>
         <button id="add" class="primary">＋ Добавить</button>
       </div>
-      <p>Выберите, какие функции доступны каждому подключению. Диктовка и озвучивание используют ключ OpenAI API.</p>
+      <p>Выберите, какие функции доступны каждому подключению. Диктовка, озвучивание и Live используют ключ OpenAI API. Live разрешает приложениям с доступом запускать платные разговоры и задавать вопросы по контексту.</p>
       <div class="card">
         <div class="grid labels">
-          <span>Подключение</span><span>Агент</span><span>Диктовка</span><span>Озвучивание</span>
+          <span>Подключение</span><span>Агент</span><span>Диктовка</span><span>Озвучивание</span><span>Live</span>
         </div>
         <div id="rows"></div>
       </div>
@@ -45,6 +45,7 @@
         <label><input id="agent" type="checkbox" checked>Агент</label>
         <label><input id="stt" type="checkbox">Диктовка</label>
         <label><input id="tts" type="checkbox">Озвучивание</label>
+        <label><input id="live" type="checkbox">Live</label>
       </fieldset>
       <div id="approval">
         <label for="approvalMode">Подтверждения команд</label>

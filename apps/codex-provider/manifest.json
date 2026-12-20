@@ -2,8 +2,8 @@
   "schemaVersion": "app.0.1",
   "id": "haas.codex-provider",
   "name": "Codex Provider",
-  "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. Optional dictation and read-aloud use API keys.",
-  "version": "0.2.5",
+  "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. API connections can provide dictation, read-aloud and Live.",
+  "version": "0.3.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -64,7 +64,7 @@
     "entrypoint": { "endpoint": "http", "path": "/settings" },
     "settings": { "endpoint": "http", "path": "/settings" }
   },
-  "provides": ["agent", "speech-to-text", "text-to-speech"],
+  "provides": ["agent", "speech-to-text", "text-to-speech", "live"],
   "interfaces": {
     "agent": [
       {
@@ -79,6 +79,9 @@
     ],
     "speech-to-text": [
       { "key": "default", "endpoint": "http", "path": "/api/speech-to-text/v1", "version": 1, "capabilities": ["recording", "implementations.named"] }
+    ],
+    "live": [
+      { "key": "default", "endpoint": "http", "path": "/api/live/v1", "version": 1, "capabilities": ["webrtc", "pcm-stream", "grounded-text", "implementations.named"] }
     ],
     "text-to-speech": [
       { "key": "default", "endpoint": "http", "path": "/api/text-to-speech/v1", "version": 1, "capabilities": ["streaming", "implementations.named"] }

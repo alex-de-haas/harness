@@ -117,6 +117,19 @@ pub async fn init(app: &App) -> Result<()> {
         .execute(&mut *tx)
         .await?;
     }
+    let has_live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='live')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !has_live {
+        sqlx::query(
+            "ALTER TABLE accounts ADD COLUMN live INTEGER NOT NULL DEFAULT 0
+             CHECK (live = 0 OR (live = 1 AND auth = 'api'))",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     backup::load(app).await?;
     // A previous process may have stopped between Core and SQLite commits.
@@ -139,6 +152,7 @@ fn enabled(row: &SqliteRow, kind: &str) -> bool {
     match kind {
         "agent" => row.get("agent"),
         "speech-to-text" => row.get::<&str, _>("auth") == "api" && row.get("stt"),
+        "live" => row.get::<&str, _>("auth") == "api" && row.get("live"),
         "text-to-speech" => row.get::<&str, _>("auth") == "api" && row.get("tts"),
         _ => false,
     }
@@ -158,7 +172,7 @@ fn metadata(app: &App, row: &SqliteRow, present: bool) -> Result<Account> {
 }
 
 pub async fn list(app: &App, kind: &str) -> Result<Vec<Account>> {
-    let rows = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts WHERE status='ready' ORDER BY rowid")
+    let rows = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,live,status,approval_mode FROM accounts WHERE status='ready' ORDER BY rowid")
         .fetch_all(&app.db)
         .await?;
     let rows: Vec<_> = rows.iter().filter(|row| enabled(row, kind)).collect();
@@ -192,7 +206,7 @@ pub async fn get(app: &App, kind: &str, id: &str) -> Result<Account> {
     } else {
         None
     };
-    let row = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts WHERE id=? AND status='ready'")
+    let row = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,live,status,approval_mode FROM accounts WHERE id=? AND status='ready'")
         .bind(id)
         .fetch_optional(&app.db)
         .await?
@@ -215,7 +229,7 @@ pub async fn get(app: &App, kind: &str, id: &str) -> Result<Account> {
 pub async fn sync_auth(app: &App, id: &str) -> Result<()> {
     let _guard = MUTATION.lock().await;
     if let Some(row) =
-        sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts WHERE id=? AND auth='chatgpt' AND status='ready'")
+        sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,live,status,approval_mode FROM accounts WHERE id=? AND auth='chatgpt' AND status='ready'")
             .bind(id)
             .fetch_optional(&app.db)
             .await?
@@ -227,7 +241,7 @@ pub async fn sync_auth(app: &App, id: &str) -> Result<()> {
 }
 
 async fn inventory(_: browser::Admin, State(app): State<App>) -> Reply {
-    let rows = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,status,approval_mode FROM accounts ORDER BY rowid")
+    let rows = sqlx::query("SELECT id,name,revision,settings_revision,auth,agent,stt,tts,live,status,approval_mode FROM accounts ORDER BY rowid")
         .fetch_all(&app.db)
         .await?;
     let ids = if rows
@@ -245,7 +259,8 @@ async fn inventory(_: browser::Admin, State(app): State<App>) -> Reply {
             "id":item.id, "name":item.name, "revision":row.get::<i64,_>("settings_revision").to_string(),
             "auth":row.get::<&str,_>("auth"),"status":row.get::<&str,_>("status"),
             "ready":item.ready, "agent":enabled(&row, "agent"),"approvalMode":item.approval_mode,
-            "stt":enabled(&row,"speech-to-text"),"tts":enabled(&row,"text-to-speech")
+            "stt":enabled(&row,"speech-to-text"),"tts":enabled(&row,"text-to-speech"),
+            "live":enabled(&row,"live")
         }));
     }
     Ok(Json(
@@ -260,6 +275,8 @@ struct Settings {
     agent: bool,
     stt: bool,
     tts: bool,
+    #[serde(default)]
+    live: bool,
     // Missing in legacy backups and older settings clients. Explicit null
     // must not be interpreted as permission to change the current policy.
     #[serde(
@@ -286,7 +303,7 @@ impl Settings {
             || name.encode_utf16().count() > 160
             || name.chars().any(char::is_control)
             || !matches!(auth, "api" | "chatgpt")
-            || (auth != "api" && (self.stt || self.tts))
+            || (auth != "api" && (self.stt || self.tts || self.live))
         {
             return Err(INVALID);
         }
@@ -328,8 +345,8 @@ async fn create(
     }
     let id = Uuid::new_v4().to_string();
     let inserted = sqlx::query(
-        "INSERT INTO accounts (id,name,revision,auth,agent,stt,tts,approval_mode,status)
-        SELECT ?,?,1,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM accounts)<256",
+        "INSERT INTO accounts (id,name,revision,auth,agent,stt,tts,live,approval_mode,status)
+        SELECT ?,?,1,?,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM accounts)<256",
     )
     .bind(&id)
     .bind(name)
@@ -337,6 +354,7 @@ async fn create(
     .bind(roles.agent)
     .bind(roles.stt)
     .bind(roles.tts)
+    .bind(roles.live)
     .bind(roles.approval_mode.unwrap_or_default().key())
     .execute(&app.db)
     .await?;
@@ -405,7 +423,7 @@ struct Revision {
 // The credential pinned to a chat is unchanged. Current settings are read
 // at run admission, and cannot be changed while any run uses this account.
 const EDIT: &str =
-    "UPDATE accounts SET name=?, agent=?, stt=?, tts=?, approval_mode=COALESCE(?,approval_mode),
+    "UPDATE accounts SET name=?, agent=?, stt=?, tts=?, live=?, approval_mode=COALESCE(?,approval_mode),
     settings_revision=settings_revision+1
     WHERE id=? AND settings_revision=? AND status='ready'
     AND NOT EXISTS (SELECT 1 FROM runs WHERE account=accounts.id AND terminal=0)";
@@ -429,6 +447,7 @@ async fn update(
         .bind(roles.agent)
         .bind(roles.stt)
         .bind(roles.tts)
+        .bind(roles.live)
         .bind(roles.approval_mode.map(ApprovalMode::key))
         .bind(id)
         .bind(input.revision)

@@ -15,11 +15,19 @@ fn permissions_and_device_challenge_are_validated() {
         agent: true,
         stt: true,
         tts: false,
+        live: false,
         approval_mode: None,
     };
     assert_eq!(settings.validate("api").unwrap(), "Test");
     assert!(settings.validate("chatgpt").is_err());
     assert!(settings.validate("other").is_err());
+    let live_only = Settings {
+        stt: false,
+        live: true,
+        ..settings
+    };
+    assert!(live_only.validate("chatgpt").is_err());
+    assert!(live_only.validate("api").is_ok());
     assert!(validate_key("bad\nkey").is_err());
     let mut device = json!({"userCode":"AB-CD","verificationUrl":"https://auth.openai.com/codex/device","access_token":"sensitive"});
     assert_eq!(
