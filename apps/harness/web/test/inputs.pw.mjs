@@ -163,6 +163,7 @@ test('Mermaid renders locally in prompts and replies, switches theme and zooms w
   ]
   await page.emulateMedia({ colorScheme: 'light' })
   await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route('**/*.woff2', route => route.abort())
   await page.reload()
   const prompt = page.locator('#message-flow figure')
   const reply = page.locator('#message-sequence figure')
@@ -176,8 +177,11 @@ test('Mermaid renders locally in prompts and replies, switches theme and zooms w
   const light = await diagram.getAttribute('src')
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect.poll(() => diagram.getAttribute('src')).not.toBe(light)
-  await page.setViewportSize({ width: 320, height: 740 })
-  expect((await prompt.locator('figcaption').boundingBox()).height).toBeLessThan(48)
+  // Leave room for a non-overlay scrollbar in a 320px panel with fallback fonts.
+  await page.setViewportSize({ width: 304, height: 740 })
+  const reset = button(prompt, '100%')
+  const source = button(prompt, 'Код')
+  await expect.poll(async () => Math.abs((await source.boundingBox()).y - (await reset.boundingBox()).y)).toBeLessThan(1)
   const width = (await diagram.boundingBox()).width
   await button(reply, 'Увеличить').press('Enter')
   await expect(button(reply, '125%')).toBeVisible()
