@@ -3,7 +3,7 @@
   "id": "haas.ollama-provider",
   "name": "Ollama Provider",
   "description": "Use local Ollama models with Core tools and managed worktrees. Requires an existing Ollama server.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -23,7 +23,7 @@
       "apps/claude-code-provider/Cargo.toml",
       "apps/claude-code-provider/src/main.rs"
     ],
-    "commit": "c2cfc5d383b64f6adac7fc7a4c1367082d5ae464"
+    "commit": "4009da9b40a090994f11dde5d5371744028491b4"
   },
   "runtimeProfiles": [
     {
@@ -54,8 +54,8 @@
         "release": {
           "type": "localCommand",
           "workingDirectory": "apps/ollama-provider",
-          "setup": "node ../../scripts/install.mjs ollama-provider windows c2cfc5d383b64f6adac7fc7a4c1367082d5ae464 x86_64-pc-windows-msvc:fc98eb820db16b481b43bb0334bd21c58b06a6b5209fd61f8046573413a077a4",
-          "command": ".\\dist\\haas-ollama-provider-c2cfc5d383b64f6adac7fc7a4c1367082d5ae464.exe",
+          "setup": "node ../../scripts/install.mjs ollama-provider windows 4009da9b40a090994f11dde5d5371744028491b4 x86_64-pc-windows-msvc:a5d61a2400874873b9013740f8c9eaf96d76d33e06ce5548a62edf73c8cf4a98",
+          "command": ".\\dist\\haas-ollama-provider-4009da9b40a090994f11dde5d5371744028491b4.exe",
           "ports": [
             {
               "key": "http",
@@ -94,8 +94,8 @@
         "release-unix": {
           "type": "localCommand",
           "workingDirectory": "apps/ollama-provider",
-          "setup": "node ../../scripts/install.mjs ollama-provider unix c2cfc5d383b64f6adac7fc7a4c1367082d5ae464 x86_64-unknown-linux-gnu:73c07066db55510a2c2b53f62212bdf3ed9bb323f757f641f8ee51e0959c78ae aarch64-unknown-linux-gnu:d16a5f12378abf8eeff4b3250a89929442486042b3df20d22be0b564f980b2f2",
-          "command": "./dist/haas-ollama-provider-c2cfc5d383b64f6adac7fc7a4c1367082d5ae464",
+          "setup": "node ../../scripts/install.mjs ollama-provider unix 4009da9b40a090994f11dde5d5371744028491b4 x86_64-unknown-linux-gnu:0719048742c9240ad8abfa12d6466db54b16ff4b566c999c34203fff551a448a aarch64-unknown-linux-gnu:95c87e776505cec779857858372b9755fd74a7eb46d119f3406fab0d1ba4b049",
+          "command": "./dist/haas-ollama-provider-4009da9b40a090994f11dde5d5371744028491b4",
           "ports": [
             {
               "key": "http",
