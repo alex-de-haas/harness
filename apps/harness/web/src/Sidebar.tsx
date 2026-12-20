@@ -139,15 +139,15 @@ function FolderRow({ folder, controls, expanded, toggle, active, select }: {
   folder: ReturnType<typeof groupChats>['folders'][number]; controls: AreaControls
   expanded: boolean; toggle: () => void; active: boolean; select: SidebarProps['select']
 }) {
-  const { area, members, pending, running, finished: quickDelete } = folder
+  const { area, members, pending, running, finished } = folder
   const removing = !!area.deleteRequestId
-  const Icon = quickDelete ? CircleCheck : expanded ? FolderOpen : Folder
+  const Icon = finished ? CircleCheck : expanded ? FolderOpen : Folder
   const label = removing ? 'Удаление' : running ? 'Агент работает' : area.completed ? 'Завершена' : 'Открыта'
-  const { details, content } = indicators(area.summary)
+  const { details, content } = indicators(finished ? null : area.summary)
   const description = details ? label + ' · ' + details : label
   return <ContextMenu.Root>
     <ContextMenu.Trigger asChild>
-      <div className={cn('nav-folder', active && 'selected', quickDelete && 'finished')}>
+      <div className={cn('nav-folder', active && 'selected', finished && 'finished')}>
         <button className="nav-folder-link" aria-keyshortcuts="Delete" aria-description={description}
           aria-expanded={expanded} aria-label={area.title} title={area.title + ' · ' + description}
           onKeyDown={event => confirmDelete(event, () => controls.manage({ type: 'delete', area }))}
@@ -161,10 +161,10 @@ function FolderRow({ folder, controls, expanded, toggle, active, select }: {
         {!expanded && pending > 0 ? <button className="nav-pending" aria-label={'Требует внимания · ' + area.title + ' · ' + pending}
           onClick={() => select(members.find(chat => chat.pendingCount)!.id)}>
           <Badge variant="warning">{pending}</Badge></button> :
-          <IconButton title={(quickDelete ? 'Удалить · ' : 'Новый чат · ') + area.title} size="xs"
-            className={cn('nav-action', quickDelete && 'nav-remove')}
-            onClick={() => quickDelete ? controls.manage({ type: 'delete', area }) : controls.start(area.id)}>
-            {quickDelete ? <Trash2 /> : <Plus />}
+          <IconButton title={(finished ? 'Удалить · ' : 'Новый чат · ') + area.title} size="xs"
+            className={cn('nav-action', finished && 'nav-remove')}
+            onClick={() => finished ? controls.manage({ type: 'delete', area }) : controls.start(area.id)}>
+            {finished ? <Trash2 /> : <Plus />}
           </IconButton>}
         <div className="nav-touch"><AreaMenu area={area} controls={controls} /></div>
       </div>

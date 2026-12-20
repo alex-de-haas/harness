@@ -31,9 +31,11 @@ for (const width of [390, 1440]) {
             emit('snapshot', { chats: [chat], workspaces: [area, { id: 'empty', title: 'Идеи' }] })
             window.finishWork = () => {
               emit('patch', { chats: { updated: [{ ...chat, pendingCount: 0 }], removed: [] } })
-              emit('patch', { workspaces: { updated: [{ ...area, summary: { ...area.summary, codeStatus: 'merged',
-                progress: { completed: 20, skipped: 0, total: 20 }, open: 0, drafts: 0, merged: 4 } }], removed: [] } })
+              area.summary = { ...area.summary, codeStatus: 'merged',
+                progress: { completed: 20, skipped: 0, total: 20 }, open: 0, drafts: 0, merged: 4 }
+              window.setCompleted(false)
             }
+            window.setCompleted = completed => emit('patch', { workspaces: { updated: [{ ...area, completed }], removed: [] } })
           },
         })
         return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
@@ -54,6 +56,12 @@ for (const width of [390, 1440]) {
     await page.evaluate(() => window.finishWork())
     await expect(page.locator('.nav-pending')).toHaveCount(0, { timeout: 1500 })
     await expect(page.locator('.nav-activity')).toBeVisible()
+    await expect(folder.locator('.nav-indicators')).toHaveText('20/20')
+    await expect(folder.locator('.lucide-git-merge')).toBeVisible()
+    await page.evaluate(() => window.setCompleted(true))
+    await expect(folder).toHaveAccessibleDescription('Завершена')
+    await expect(folder.locator('.nav-indicators')).toHaveCount(0)
+    await page.evaluate(() => window.setCompleted(false))
     await expect(folder.locator('.nav-indicators')).toHaveText('20/20')
     await expect(folder.locator('.lucide-git-merge')).toBeVisible()
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
