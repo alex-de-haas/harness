@@ -59,7 +59,8 @@ pub(crate) async fn prepare(
     let Some(installation) = installation() else {
         return Ok(());
     };
-    let Some(mut workflow) = tools::delegation_policy(&app.db, &actor.user, &installation).await?
+    let Some(mut workflow) =
+        tools::workflow_policy(&app.db, &actor.user, &installation, Some(capabilities)).await?
     else {
         return Ok(());
     };
@@ -69,12 +70,6 @@ pub(crate) async fn prepare(
             .fetch_one(&app.db)
             .await?;
     if child {
-        return Ok(());
-    }
-    if !capabilities["capabilities"]
-        .as_array()
-        .is_some_and(|caps| caps.iter().any(|c| c == "workflow.subagents"))
-    {
         return Ok(());
     }
     workflow["executor"] = json!({"appId":APP_ID,"installationId":installation,"key":"default"});
@@ -88,10 +83,23 @@ pub(crate) async fn prepare(
     if command["context"].is_null() {
         command["context"] = json!([]);
     }
-    command["context"].as_array_mut().ok_or_else(bad)?.push(json!({
-        "id":"delegation",
-        "text": "Use available subagent_* workflow tools only for requested delegation to a separate Harness chat. Use an approved profile and its current revision. Supply a fresh request UUID per assignment and reuse it for exact retries. Only your explicit prompt and the shared workspace are passed on. Inspect results with subagent_status. If a child is waiting for capacity, end this turn to free a slot."
-    }));
+    let context = command["context"].as_array_mut().ok_or_else(bad)?;
+    let rules = &workflow["policy"]["tools"];
+    if ["subagent_profiles", "subagent_spawn", "subagent_status"]
+        .iter()
+        .any(|name| rules.get(name).is_some())
+    {
+        context.push(json!({
+            "id":"delegation",
+            "text": "Use available subagent_* workflow tools only for requested delegation to a separate Harness chat. Use an approved profile and its current revision. Supply a fresh request UUID per assignment and reuse it for exact retries. Only your explicit prompt and the shared workspace are passed on. Inspect results with subagent_status. If a child is waiting for capacity, end this turn to free a slot."
+        }));
+    }
+    if rules.get("profile_create").is_some() {
+        context.push(json!({
+            "id":"profile-creation",
+            "text":"Only create a saved profile when the operator asks. Use profile_list.directoryRevision as expectedRevision, profile_options for approved connections and models, and skill_list for installed skill IDs. Omit connectionId and model to reuse this turn's selection. Use reasoningEffort for effort. New profiles are private. Only the user can enable agent launches in Harness settings. If a save outcome is uncertain, check Settings before trying again."
+        }));
+    }
     sqlx::query("INSERT INTO workflow_admissions(job,workflow) VALUES(?,?)")
         .bind(job)
         .bind(workflow.to_string())
@@ -171,11 +179,9 @@ pub(crate) async fn start_run(
             .await?;
         if !same_provider(&auth["provider"], &binding["provider"])
             || !workflow.is_null()
-                && !auth["supportedWorkflowCapabilities"]
-                    .as_array()
-                    .is_some_and(|c| c.iter().any(|s| s == "workflow.subagents"))
+                && !tools::workflow_supported(&workflow, &auth["supportedWorkflowCapabilities"])
         {
-            return Err(conflict("Запуск с делегированием больше недоступен").into());
+            return Err(conflict("Выбранные инструменты Harness больше недоступны").into());
         }
         // A grant can change while Core authorizes the operation. Only gate
         // new submissions (including a retry), never observation or fencing.

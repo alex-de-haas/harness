@@ -11,6 +11,23 @@ CREATE TABLE IF NOT EXISTS profiles (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS profile_owner ON profiles(owner);
+-- The chat workflow uses one revision for all of the owner's profiles, including
+-- private ones. UI saves and deletions must invalidate outstanding create calls.
+CREATE TABLE IF NOT EXISTS profile_directories (
+    owner TEXT PRIMARY KEY, revision INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS profile_added AFTER INSERT ON profiles BEGIN
+    INSERT INTO profile_directories VALUES(NEW.owner,1)
+    ON CONFLICT(owner) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS profile_changed AFTER UPDATE OF data ON profiles BEGIN
+    INSERT INTO profile_directories VALUES(NEW.owner,1)
+    ON CONFLICT(owner) DO UPDATE SET revision=revision+1;
+END;
+CREATE TRIGGER IF NOT EXISTS profile_removed AFTER DELETE ON profiles BEGIN
+    INSERT INTO profile_directories VALUES(OLD.owner,1)
+    ON CONFLICT(owner) DO UPDATE SET revision=revision+1;
+END;
 CREATE TABLE IF NOT EXISTS chats (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL,
     selection TEXT NOT NULL, session_id TEXT, binding TEXT,

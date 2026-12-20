@@ -128,6 +128,9 @@ pub async fn start(
     {
         return Err(UNSUPPORTED);
     }
+    // File-backed connections can change outside SQLite. Match the settings
+    // lock order and keep the revision stable until the run is visible.
+    let _guard = accounts::MUTATION.lock().await;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(row) = sqlx::query("SELECT digest,session,owner FROM runs WHERE id=?")
         .bind(run)
@@ -158,9 +161,9 @@ pub async fn start(
         return Err(CONFLICT);
     }
     let account = &s["configuration"]["connection"];
-    let enabled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=? AND revision=? AND agent=1 AND status='ready')")
-        .bind(string(&account["id"])?).bind(string(&account["revision"])?).fetch_one(&mut *tx).await?;
-    if !enabled {
+    let account_id = string(&account["id"])?;
+    let revision = string(&account["revision"])?;
+    if !accounts::agent_enabled(app, &mut tx, account_id, revision).await? {
         return Err(CONFLICT);
     }
     let busy: i64 = sqlx::query_scalar("SELECT count(*) FROM runs WHERE terminal=0")
@@ -200,7 +203,7 @@ pub async fn start(
         "lastSequence":"0","cursor":"0","pending":[],"messages":[],"tools":[],"outputs":[],"agents":[],
         "effects":{"certainty":"known","unresolvedCallIds":[]}});
     sqlx::query("INSERT INTO runs(id,owner,session,account,admission,digest,snapshot,workspace) VALUES(?,?,?,?,?,?,?,?)")
-        .bind(run).bind(&auth.owner).bind(sid).bind(string(&account["id"])?).bind(string(&auth.actor["admissionRef"])?).bind(&auth.hash).bind(snap.to_string()).bind(!array(&input["resources"]).is_empty()).execute(&mut *tx).await?;
+        .bind(run).bind(&auth.owner).bind(sid).bind(account_id).bind(string(&auth.actor["admissionRef"])?).bind(&auth.hash).bind(snap.to_string()).bind(!array(&input["resources"]).is_empty()).execute(&mut *tx).await?;
     sqlx::query("UPDATE sessions SET revision=revision+1 WHERE id=?")
         .bind(sid)
         .execute(&mut *tx)

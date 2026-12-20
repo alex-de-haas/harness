@@ -17,7 +17,10 @@ for (const width of [390, 1440]) test(`MCP access through Core at ${width}px`, a
   const data = {
     'auth/me': { active: true, userId: 'u1', appId: 'haas.harness', hostRole: 'host.admin' },
     chats: { chats: [] }, connections: { connections: [] }, profiles: { profiles: [] },
-    mcp: { revision: 'r1', policy: { default: 'ask', targets: {} }, targets: [library, core] },
+    mcp: { revision: 'r1', policy: { default: 'ask', targets: {} }, targets: [library, core, {
+      id: 'harness:profiles', identity: 'c'.repeat(64), ready: true, key: 'default',
+      name: 'Профили', tools: [tool('profile_list', '6'), tool('profile_create', '7')],
+    }] },
     'mcp/access/approval': { status: 'pending' },
   }
   const writes = []
@@ -56,6 +59,11 @@ for (const width of [390, 1440]) test(`MCP access through Core at ${width}px`, a
   await page.getByRole('option', { name: 'Разрешить', exact: true }).click()
   await expect(button(filters, 'Разрешено 1')).toBeVisible()
   const region = page.getByRole('region', { name: 'Настройки' })
+  const enable = page.getByRole('checkbox', { name: 'Разрешить создание профилей через MCP' })
+  await expect(enable).not.toBeChecked()
+  await enable.check()
+  await expect(access('profile_create')).toHaveText('Спрашивать')
+  await expect(button(region, 'Сохранить в Harness')).toBeVisible()
   expect(await region.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   const popup = page.context().waitForEvent('page')
   await button(region, 'Сохранить · 2').click()

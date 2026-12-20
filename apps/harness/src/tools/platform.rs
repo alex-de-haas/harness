@@ -93,6 +93,25 @@ fn selections(ids: &Value, platform_id: &Value) -> Result<Value> {
     Ok(Value::Array(skills))
 }
 
+pub(crate) async fn validate_skills(app: &App, ids: &Value) -> Result<()> {
+    let ids_list = ids.as_array().ok_or_else(bad)?;
+    if ids_list.is_empty() {
+        return Ok(());
+    }
+    let catalog = installed_skills(app).await?;
+    let installed = catalog["skills"]
+        .as_array()
+        .ok_or_else(providers::unavailable)?;
+    if !ids_list
+        .iter()
+        .all(|id| installed.iter().any(|s| s["id"] == *id))
+    {
+        return Err(conflict("Навык недоступен. Обновите список навыков."));
+    }
+    selections(ids, &platform(&catalog)?["id"])?;
+    Ok(())
+}
+
 pub(crate) async fn configure(
     bridge: &bridge::Bridge,
     body: &mut Value,
