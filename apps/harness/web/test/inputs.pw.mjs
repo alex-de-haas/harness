@@ -153,6 +153,69 @@ test('sent prompts separate leading context from inline mentions and code on mob
   expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
 })
 
+test('Mermaid renders locally in prompts and replies, switches theme and zooms within the chat', async ({ page }) => {
+  const { data } = await fixture(page)
+  const flow = 'flowchart LR\nA[Начало] --> B[Конец]'
+  const sequence = 'sequenceDiagram\nAlice->>Bob: Hello'
+  data['chats/c1'].messages = [
+    { id: 'flow', role: 'user', text: '```Mermaid\n' + flow + '\n```' },
+    { id: 'sequence', role: 'assistant', text: '~~~mermaid\n' + sequence + '\n~~~' },
+  ]
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route('**/*.woff2', route => route.abort())
+  await page.reload()
+  const prompt = page.locator('#message-flow figure')
+  const reply = page.locator('#message-sequence figure')
+  const diagram = reply.getByRole('img')
+  for (const [figure, label] of [[prompt, 'Начало'], [reply, 'Hello']]) {
+    const img = figure.getByRole('img')
+    await expect(img).toHaveAttribute('src', /^data:image\/svg\+xml/)
+    await img.evaluate(node => node.decode())
+    expect(decodeURIComponent(await img.getAttribute('src'))).toContain(label)
+  }
+  const light = await diagram.getAttribute('src')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect.poll(() => diagram.getAttribute('src')).not.toBe(light)
+  // Leave room for a non-overlay scrollbar in a 320px panel with fallback fonts.
+  await page.setViewportSize({ width: 304, height: 740 })
+  const reset = button(prompt, '100%')
+  const source = button(prompt, 'Код')
+  await expect.poll(async () => Math.abs((await source.boundingBox()).y - (await reset.boundingBox()).y)).toBeLessThan(1)
+  const width = (await diagram.boundingBox()).width
+  await button(reply, 'Увеличить').press('Enter')
+  await expect(button(reply, '125%')).toBeVisible()
+  expect((await diagram.boundingBox()).width).toBeGreaterThan(width)
+  await expect(button(prompt, '100%')).toBeVisible()
+  await button(reply, '125%').click()
+  expect((await diagram.boundingBox()).width).toBeCloseTo(width)
+  await button(reply, 'Код').click()
+  await expect(reply.locator('code')).toHaveText(sequence)
+  await button(reply, 'Диаграмма').click()
+  await expect(diagram).toBeVisible()
+  expect(await page.locator('.chat-body').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+})
+
+test('bad Mermaid falls back to text and a folded diagram stays inert until expanded', async ({ page }) => {
+  const { data } = await fixture(page)
+  const bad = 'invalid <img src="https://external.test/image">'
+  data['chats/c1'].messages = [
+    { id: 'bad', role: 'assistant', text: '```mermaid\n' + bad + '\n```\n\n```js\nhello\n```' },
+    { id: 'fold', role: 'user', text: '1\n2\n3\n4\n5\n\n```mermaid\ngraph TD\nA --> B\n```' },
+  ]
+  await page.reload()
+  const invalid = page.locator('#message-bad')
+  await expect(invalid.getByRole('status')).toContainText('Не удалось построить')
+  await expect(invalid.locator('figure code')).toHaveText(bad)
+  await expect(invalid.locator('figure img')).toHaveCount(0)
+  await expect(invalid.locator('pre code.language-js')).toHaveText('hello')
+  const folded = page.locator('#message-fold')
+  await expect(folded.locator('figure')).toHaveJSProperty('inert', true)
+  await button(folded, 'Показать полностью').click()
+  await expect(folded.locator('figure')).toHaveJSProperty('inert', false)
+  await expect(folded.locator('figure img')).toBeVisible()
+})
+
 test('sent prompts fold independently after five rendered lines and keep attachments accessible', async ({ page }) => {
   const { data } = await fixture(page)
   const five = 'Один\nДва\nТри\nЧетыре\nПять'

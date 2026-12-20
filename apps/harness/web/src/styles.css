@@ -65,6 +65,7 @@
   .fields { @apply flex flex-col gap-4; }
   .fields label { @apply flex min-w-0 flex-col gap-1.5 font-medium; }
   .user-message { @apply min-w-0 w-fit max-w-[84%] rounded-[14px] rounded-br-[5px] border bg-soft px-[17px] py-[13px] leading-[23px]; }
+  .user-message:has(figure) { @apply w-full; }
   .app-context { @apply flex flex-wrap gap-1.5; }
   .app-mention {
     @apply inline-flex max-w-full items-center gap-1.5 rounded-lg border border-input/70 bg-paper py-0.5 pl-1 pr-1.5 align-middle text-[13px] leading-[17px] font-medium text-nav;
