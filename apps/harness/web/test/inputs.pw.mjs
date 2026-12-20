@@ -153,6 +153,71 @@ test('sent prompts separate leading context from inline mentions and code on mob
   expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
 })
 
+test('sent prompts fold independently after five rendered lines and keep attachments accessible', async ({ page }) => {
+  const { data } = await fixture(page)
+  const five = 'Один\nДва\nТри\nЧетыре\nПять'
+  data['chats/c1'].messages = [
+    { id: 'five', role: 'user', text: five },
+    { id: 'six', role: 'user', text: five + '\n[**Шесть**](https://example.org)', files: [{ id: 'f', name: 'input.txt' }] },
+    { id: 'reply', role: 'assistant', text: five + '\nОтвет' },
+    { id: 'code', role: 'user', text: '```\n' + five + '\nШесть\n```' },
+  ]
+  await page.reload()
+  const more = 'Показать полностью'
+  await expect(button(page, more)).toHaveCount(2)
+  await expect(button(page, 'input.txt')).toBeVisible()
+  const prompt = page.locator('#message-six')
+  const last = prompt.locator('strong')
+  const toggle = button(prompt, more)
+  await prompt.scrollIntoViewIfNeeded()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(last).not.toBeInViewport()
+  await toggle.press('Shift+Tab')
+  await expect(button(prompt, 'Обсудить сообщение')).toBeFocused()
+  await toggle.press('Enter')
+  await expect(last).toBeInViewport()
+  await expect(button(page.locator('#message-code'), more)).toBeVisible()
+  await expect(button(prompt, 'Свернуть')).toHaveAttribute('aria-expanded', 'true')
+  await button(prompt, 'Свернуть').press('Shift+Tab')
+  await expect(prompt.getByRole('link', { name: 'Шесть' })).toBeFocused()
+  await button(prompt, 'Свернуть').press('Space')
+  await expect(last).not.toBeInViewport()
+  await expect(toggle).toBeFocused()
+})
+
+test('a dictated paragraph follows the chat width and opens without scrolling to its end', async ({ page }) => {
+  const { data } = await fixture(page)
+  const phrase = 'Проверить сборку и посмотреть последние сообщения. '
+  data['chats/c1'].messages = [
+    { id: 'wrapped', role: 'user', text: phrase.repeat(5) },
+    { id: 'long', role: 'user', text: phrase.repeat(60) },
+  ]
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.reload()
+  const wrapped = page.locator('#message-wrapped')
+  const more = 'Показать полностью'
+  await expect(wrapped.locator('p')).toBeVisible()
+  await expect(button(wrapped, more)).toHaveCount(0)
+  await page.setViewportSize({ width: 360, height: 740 })
+  await expect(button(wrapped, more)).toBeVisible()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(button(wrapped, more)).toHaveCount(0)
+
+  const long = page.locator('#message-long')
+  const visibleLines = () => long.locator('button[aria-controls]').evaluate(toggle => {
+    const clip = document.getElementById(toggle.getAttribute('aria-controls'))
+    return clip.clientHeight / parseFloat(getComputedStyle(clip).lineHeight)
+  })
+  expect(await visibleLines()).toBe(5)
+  await button(long, more).click()
+  await expect(button(long, 'Свернуть')).toBeAttached()
+  expect(await visibleLines()).toBeGreaterThan(5)
+  await expect(wrapped).toBeInViewport()
+  await button(long, 'Свернуть').click()
+  await expect(button(long, more)).toBeInViewport()
+  expect(await visibleLines()).toBe(5)
+})
+
 test('settings save presets and speech connection independently', async ({ page }) => {
   const { data } = await fixture(page)
   await button(page, 'Настройки').click()

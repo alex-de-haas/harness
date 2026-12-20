@@ -1,6 +1,6 @@
 import { Fragment, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { AssistantText } from './AssistantText'
-import { UserText } from './MessageText'
+import { PromptPreview } from './PromptPreview'
 import { Check, ChevronRight, CircleHelp, Download, History as Earlier, LoaderCircle, RotateCw, Terminal, X } from 'lucide-react'
 import { api, attachmentFile, requestId } from './api'
 import { useAction } from './data'
@@ -73,13 +73,13 @@ function FailedDelivery({ message, history, refresh }: SentProps) {
   </div>
 }
 
-function Sent({ message, history, refresh }: SentProps) {
+function Sent({ message, history, refresh, onToggle }: SentProps & { onToggle: () => void }) {
   const chat = history.chat.id
   const files = message.files ?? []
   const { busy, run } = useAction()
   const text = message.text === files.map(f => '📎 ' + f.name).join('\n') ? '' : message.text
   return <article className="user-message prose">
-    {text && <UserText text={text} appIds={message.appIds} />}
+    {text && <PromptPreview text={text} appIds={message.appIds} onToggle={onToggle} />}
     {message.deliveryUnknown && <p role="status" className="mt-1 text-xs text-caution">
       Провайдер не подтвердил доставку. Повторно сообщение не отправлялось.
     </p>}
@@ -143,7 +143,8 @@ function Author({ message, history, catalog }: { message: Message; history: Hist
 
 type Options = { select: (chat: string, draft?: string) => void; inspect: () => void }
 
-function Entry({ group, history, catalog, refresh, select, inspect, calls }: Options & {
+function Entry({ group, history, catalog, refresh, select, inspect, calls, onToggle }: Options & {
+  onToggle: () => void
   group: Message[]; history: History; catalog: Catalog; refresh: () => void; calls?: Message[]
 }) {
   const chatId = history.chat.id
@@ -153,7 +154,7 @@ function Entry({ group, history, catalog, refresh, select, inspect, calls }: Opt
   if (first.role === 'output' && first.output) return <Output chatId={chatId} output={first.output} />
   const actions = <MessageActions message={first} chat={history.chat} catalog={catalog} refresh={refresh} select={select} />
   if (first.role === 'user') return <div id={messageAnchor(first.id)} className="mine flex items-center justify-end gap-1.5">
-    {actions}<Sent message={first} history={history} refresh={refresh} />
+    {actions}<Sent message={first} history={history} refresh={refresh} onToggle={onToggle} />
   </div>
   if (first.role === 'system') return <p className={cn('text-sm whitespace-pre-wrap text-muted', first.failed && 'text-danger')}>{first.text}</p>
   const live = history.live?.job
@@ -216,10 +217,13 @@ export function Timeline({ history, refresh, path, catalog, select, inspect, anc
     jump?.('')
   }, [anchor, history, start, jump])
   const profile = history && settingsOf(catalog, history.chat).profile
-  return <Playback><div ref={viewport} className="chat-body" onScroll={event => {
-    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+  // A prompt can expand under the reader without firing a scroll event.
+  function updateFollowing() {
+    if (!viewport.current) return
+    const { scrollHeight, scrollTop, clientHeight } = viewport.current
     following.current = scrollHeight - scrollTop - clientHeight < 8
-  }}>
+  }
+  return <Playback><div ref={viewport} className="chat-body" onScroll={updateFollowing}>
     {history ? <div ref={column} className="column">
       <RelatedChats history={history} select={select} />
       {history.draft && !history.messages.length && <IncomingDraft apps={history.draft.appIds} />}
@@ -241,7 +245,7 @@ export function Timeline({ history, refresh, path, catalog, select, inspect, anc
         if (label) day = label
         return <Fragment key={first.id}>
           {divider && <div className="thread-divider">{label}</div>}
-          <Entry group={group} history={history} catalog={catalog} refresh={refresh}
+          <Entry group={group} history={history} catalog={catalog} refresh={refresh} onToggle={updateFollowing}
             calls={withCalls ? previous : undefined} select={select} inspect={inspect} />
         </Fragment>
       })}
