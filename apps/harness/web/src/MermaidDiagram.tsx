@@ -68,11 +68,11 @@ export function MermaidDiagram({ source, className }: { source: string; classNam
   }, [source, theme])
 
   return <figure ref={ref} className={cn('@container overflow-hidden rounded-xl border bg-paper', className)}>
-    <figcaption className="flex flex-wrap items-center gap-1 border-b bg-panel px-2 py-1 text-xs text-muted">
-      <span className="mr-auto px-1 font-medium">Mermaid</span>
-      {image && !code && <div className="flex items-center">
+    <figcaption className="flex items-center gap-1 border-b bg-panel px-2 py-1 text-xs text-muted @max-[17rem]:px-1">
+      <span className="mr-auto truncate px-1 font-medium">Mermaid</span>
+      {image && !code && <div className="flex shrink-0 items-center">
         <IconButton title="Уменьшить" disabled={zoom <= 25} onClick={() => setZoom(zoom - 25)}><Minus /></IconButton>
-        <Button size="sm" variant="ghost" title="Сбросить масштаб" className="w-14 tabular-nums"
+        <Button size="sm" variant="ghost" title="Сбросить масштаб" className="w-14 tabular-nums @max-[17rem]:w-11"
           onClick={() => setZoom(100)}>{zoom}%</Button>
         <IconButton title="Увеличить" disabled={zoom >= 400} onClick={() => setZoom(zoom + 25)}><Plus /></IconButton>
       </div>}
