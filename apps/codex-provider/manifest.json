@@ -2,8 +2,8 @@
   "schemaVersion": "app.0.2",
   "id": "haas.codex-provider",
   "name": "Codex Provider",
-  "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. Optional dictation and read-aloud use API keys.",
-  "version": "0.2.5",
+  "description": "Native Codex agent provider with independent ChatGPT and OpenAI API connections. API connections can provide dictation, read-aloud and Live.",
+  "version": "0.3.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -22,7 +22,7 @@
       "apps/ollama-provider/Cargo.toml",
       "apps/ollama-provider/src/main.rs"
     ],
-    "commit": "4009da9b40a090994f11dde5d5371744028491b4"
+    "commit": "982daa12eafb40d0c6192c97caad8daf888e7831"
   },
   "runtimeProfiles": [
     {
@@ -55,8 +55,8 @@
         "release": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node ../../scripts/install.mjs codex-provider windows 4009da9b40a090994f11dde5d5371744028491b4 x86_64-pc-windows-msvc:bef77f27692b9ef2f2bb00e39145f97bae250fbd4275eea900727d11e8f82109",
-          "command": ".\\dist\\haas-codex-provider-4009da9b40a090994f11dde5d5371744028491b4.exe",
+          "setup": "node ../../scripts/install.mjs codex-provider windows 982daa12eafb40d0c6192c97caad8daf888e7831 x86_64-pc-windows-msvc:07f832fa2ace614a2c1024a71c01d8f16bbd2bd297b21eb2011decd7b76d9c83",
+          "command": ".\\dist\\haas-codex-provider-982daa12eafb40d0c6192c97caad8daf888e7831.exe",
           "ports": [
             {
               "key": "http",
@@ -95,8 +95,8 @@
         "release-unix": {
           "type": "localCommand",
           "workingDirectory": "apps/codex-provider",
-          "setup": "node ../../scripts/install.mjs codex-provider unix 4009da9b40a090994f11dde5d5371744028491b4 x86_64-unknown-linux-gnu:eb6e2cf0ea4766b47d9b56f21b25a9cb598286465e3274ed276bef1ba8719c30 aarch64-unknown-linux-gnu:2d432692b0e1a6704d6755508690b4799df70db5d75671a309f1c361cd3f3d39",
-          "command": "./dist/haas-codex-provider-4009da9b40a090994f11dde5d5371744028491b4",
+          "setup": "node ../../scripts/install.mjs codex-provider unix 982daa12eafb40d0c6192c97caad8daf888e7831 x86_64-unknown-linux-gnu:53af4dc33e471b949d976c307e9893a426eeeb930415c8b7f5a67cb727636a69 aarch64-unknown-linux-gnu:8ea6aea0d84651adcae82d03fdba7dbfc3f50651c3d8fdc3f588daa008b95963",
+          "command": "./dist/haas-codex-provider-982daa12eafb40d0c6192c97caad8daf888e7831",
           "ports": [
             {
               "key": "http",
@@ -172,7 +172,8 @@
   "provides": [
     "agent",
     "speech-to-text",
-    "text-to-speech"
+    "text-to-speech",
+    "live"
   ],
   "interfaces": {
     "agent": [
@@ -207,6 +208,20 @@
         "version": 1,
         "capabilities": [
           "recording",
+          "implementations.named"
+        ]
+      }
+    ],
+    "live": [
+      {
+        "key": "default",
+        "endpoint": "http",
+        "path": "/api/live/v1",
+        "version": 1,
+        "capabilities": [
+          "webrtc",
+          "pcm-stream",
+          "grounded-text",
           "implementations.named"
         ]
       }
