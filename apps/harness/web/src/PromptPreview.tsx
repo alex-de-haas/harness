@@ -18,8 +18,10 @@ function previewHeight(body: HTMLElement) {
   let lines = 0
   let bottom = bounds.top
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    range.selectNodeContents(node)
-    for (const rect of range.getClientRects()) {
+    // Keep a diagram and its controls together as one block in the preview.
+    const diagram = node.parentElement?.closest('figure')
+    if (!diagram) range.selectNodeContents(node)
+    for (const rect of diagram ? [diagram.getBoundingClientRect()] : range.getClientRects()) {
       if (rect.height && rect.top + rect.height / 2 > bottom) {
         if (++lines > previewLines) return Math.round((bottom + rect.top) / 2 - bounds.top)
       }
@@ -44,10 +46,10 @@ export function PromptPreview({ text, appIds, onToggle, className }: ComponentPr
     const measure = () => {
       const limit = previewHeight(body)
       setHeight(limit)
-      // Clipping alone leaves offscreen Markdown links in the tab order.
+      // Clipping alone leaves offscreen links and diagram controls in the tab order.
       const bottom = limit === undefined || expanded ? Infinity : body.getBoundingClientRect().top + limit
-      for (const link of body.querySelectorAll('a')) {
-        link.inert = link.getBoundingClientRect().top >= bottom
+      for (const item of body.querySelectorAll<HTMLElement>('a, figure')) {
+        item.inert = item.getBoundingClientRect().top >= bottom
       }
     }
     measure()

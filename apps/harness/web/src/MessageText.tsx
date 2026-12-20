@@ -3,18 +3,34 @@ import type { Element, ElementContent, Root, RootContent } from 'hast'
 import { Check } from 'lucide-react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { MermaidDiagram } from './MermaidDiagram'
 import { AppIcon, Directory, type Appearance } from './ui'
 
 const plugins = [remarkGfm]
-const components: Components = {
+// Markdown accepts an unfinished fence. Keep live code readable until the
+// provider finishes the message instead of rendering every partial graph.
+const liveComponents: Components = {
   a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
   img: ({ alt }) => <span>{alt}</span>,
 }
 
+const components: Components = {
+  ...liveComponents,
+  pre: ({ node, children }) => {
+    const code = node?.children[0]
+    if (code?.type === 'element' && code.tagName === 'code' &&
+      String(code.properties.className).toLowerCase() === 'language-mermaid') {
+      const source = code.children[0]
+      if (source?.type === 'text') return <MermaidDiagram key={source.value} source={source.value} />
+    }
+    return <pre>{children}</pre>
+  },
+}
+
 // A history refresh should not reparse every earlier reply on each delta.
-export const ReplyBody = memo(function ReplyBody({ text }: { text: string }) {
+export const ReplyBody = memo(function ReplyBody({ text, streaming }: { text: string; streaming?: boolean }) {
   return <div className="prose">
-    <Markdown remarkPlugins={plugins} components={components} skipHtml>{text}</Markdown>
+    <Markdown remarkPlugins={plugins} components={streaming ? liveComponents : components} skipHtml>{text}</Markdown>
   </div>
 })
 
