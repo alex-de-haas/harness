@@ -76,7 +76,7 @@ When Core explicitly rejects a stale MCP grant before dispatch (`403 mcp_access_
 
 ### Create a profile from chat
 
-Harness 0.21.0 adds **Настройки → Инструменты MCP → Разрешить создание профилей через MCP**. Enable it and choose **Сохранить в Harness**. The four tools initially ask for confirmation. They become available on the next operator turn with a provider supporting `workflow.profile-management` and Core approval of `session.profile-management`. Delegation and externally launched sessions do not grant these tools.
+Harness 0.22.0 adds **Настройки → Инструменты MCP → Разрешить создание профилей через MCP**. Enable it and choose **Сохранить в Harness**. The four tools initially ask for confirmation. They become available on the next operator turn with a provider supporting `workflow.profile-management` and Core approval of `session.profile-management`. Delegation and externally launched sessions do not grant these tools.
 
 1. Read `profile_list` for the current `directoryRevision`. It lists only profiles already approved for agent launches.
 2. Omit the connection and model to reuse the current turn's selection. To select a different connection, use `profile_options` for approved direct connections, then pass its `connectionId` to see models and efforts. Use `skill_list` for installed skill IDs.
