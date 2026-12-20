@@ -8,6 +8,7 @@ use std::time::Duration;
 pub(super) mod continuation;
 mod direct;
 mod options;
+pub(crate) use options::profile_connections;
 #[cfg(test)]
 mod tests;
 

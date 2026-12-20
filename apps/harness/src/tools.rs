@@ -14,7 +14,7 @@ pub(crate) mod platform;
 mod tests;
 
 pub use mcp::attach_mcp;
-pub(crate) use mcp::{delegation_policy, replay_allowed};
+pub(crate) use mcp::{replay_allowed, workflow_policy, workflow_supported};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -71,10 +71,12 @@ pub fn same_skills(binding: &Value, ids: &Value) -> bool {
         .map_or_else(|| ids == &json!([]), |saved| saved == ids)
 }
 
+pub(crate) async fn installed_skills(app: &App) -> Result<Value> {
+    app.bridge.service(Method::GET, "/skills", None).await
+}
+
 async fn library(State(app): State<App>) -> Reply {
-    Ok(Json(
-        app.bridge.service(Method::GET, "/skills", None).await?,
-    ))
+    Ok(Json(installed_skills(&app).await?))
 }
 
 async fn sources(State(app): State<App>, Extension(actor): Extension<Actor>) -> Reply {

@@ -84,6 +84,45 @@ async fn discover(
     Ok((ready, options))
 }
 
+pub(crate) async fn profile_connections(
+    app: &App,
+    actor: &crate::auth::Actor,
+) -> crate::Result<Vec<Value>> {
+    let result = async {
+        let allowed = access(app, &actor.user).await?;
+        if allowed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (_, options) = current(app, &actor.user, &actor.token, &allowed).await?;
+        Ok(options)
+    }
+    .await;
+    result.map_err(|fault: Fault| crate::Problem(fault.0, fault.2))
+}
+
+async fn current(
+    app: &App,
+    owner: &str,
+    token: &str,
+    allowed: &Access,
+) -> Result<(HashSet<String>, Vec<Value>)> {
+    let (ready, mut connections) =
+        tokio::time::timeout(Duration::from_secs(8), discover(app, token, allowed))
+            .await
+            .map_err(|_| unavailable())??;
+    // A user could revoke either grant while discovery was in flight.
+    if !connections.is_empty() {
+        let current = access(app, owner).await?;
+        connections.retain(|c| {
+            c["connectionId"]
+                .as_str()
+                .and_then(|id| current.get(id))
+                .is_some_and(|revision| c["bindingRevision"] == *revision)
+        });
+    }
+    Ok((ready, connections))
+}
+
 pub(super) async fn list(app: &App, caller: &Caller, direct: bool) -> Result<Value> {
     let allowed = if direct {
         access(app, &caller.user).await?
@@ -93,26 +132,11 @@ pub(super) async fn list(app: &App, caller: &Caller, direct: bool) -> Result<Val
     let enabled = sqlx::query_scalar::<_,bool>(
         "SELECT EXISTS(SELECT 1 FROM profiles WHERE owner=? AND json_type(data,'$.mcpLaunch')='true')"
     ).bind(&caller.user).fetch_one(&app.db).await?;
-    let (ready, mut connections) = if enabled || !allowed.is_empty() {
-        tokio::time::timeout(
-            Duration::from_secs(8),
-            discover(app, &caller.token, &allowed),
-        )
-        .await
-        .map_err(|_| unavailable())??
+    let (ready, connections) = if enabled || !allowed.is_empty() {
+        current(app, &caller.user, &caller.token, &allowed).await?
     } else {
         Default::default()
     };
-    // A user could revoke either grant while discovery was in flight.
-    if !connections.is_empty() {
-        let current = access(app, &caller.user).await?;
-        connections.retain(|c| {
-            c["connectionId"]
-                .as_str()
-                .and_then(|id| current.get(id))
-                .is_some_and(|revision| c["bindingRevision"] == *revision)
-        });
-    }
     let rows = sqlx::query_as::<_,(String,String)>(
         "SELECT id,data FROM profiles WHERE owner=? AND json_type(data,'$.mcpLaunch')='true' ORDER BY rowid LIMIT 501"
     ).bind(&caller.user).fetch_all(&app.db).await?;

@@ -180,7 +180,11 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const pinCount = history.data?.messages.filter(m => m.pinned).length ?? 0
   const pinTitle = 'Закреплённые сообщения · ' + pinCount
 
-  const openSettings = (section = '') => visit('profiles', section)
+  const openSettings = (section = '') => {
+    // A profile may have been created by the current chat.
+    profiles.refresh()
+    visit('profiles', section)
+  }
   const refresh = (newId?: string) => {
     chats.refresh()
     const latest = current.current

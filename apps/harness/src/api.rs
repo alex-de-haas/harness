@@ -153,11 +153,20 @@ async fn update_settings(
     app.wake.notify_one();
     ok()
 }
-fn profile(data: Value, id: &str) -> Result<Value> {
+pub(super) fn profile(data: Value, id: &str) -> Result<Value> {
     let mut p = selection(&data)?;
-    p.as_object_mut().unwrap().remove("profileId");
+    p.as_object_mut().ok_or_else(bad)?.remove("profileId");
     p["id"] = json!(id);
     p["name"] = json!(field(&data, "name", 256)?.trim());
+    if let Some(value) = data.get("description") {
+        let text = value
+            .as_str()
+            .filter(|s| s.encode_utf16().count() <= 2000)
+            .ok_or_else(bad)?;
+        if !text.is_empty() {
+            p["description"] = json!(text);
+        }
+    }
     p["instructions"] = json!(
         data["instructions"]
             .as_str()

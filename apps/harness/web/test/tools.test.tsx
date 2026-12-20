@@ -130,6 +130,29 @@ it('keeps unavailable MCP sources out of bulk changes and saves only delegation 
   } } }]))
 })
 
+it('keeps profile creation separate from delegation and starts every profile tool in Ask mode', async () => {
+  const delegation = { enabled: true, identity: 'local', rules: {} }
+  const profileTools = ['profile_list', 'profile_options', 'skill_list', 'profile_create'].map(name =>
+    ({ name, group: 'Профили', definition: name + '-hash' }))
+  const calls = mock({ mcp: { revision: 'r1', policy: { default: 'run', targets: { 'harness:delegation': delegation } },
+    targets: [notes, { ...notes, id: 'harness:delegation', identity: 'local', tools: [] },
+      { ...notes, id: 'harness:profiles', identity: 'profiles', tools: profileTools }] } })
+  mount()
+  expect(await screen.findByText('Включено 2 из 4')).toBeTruthy()
+  const enable = screen.getByRole('checkbox', { name: 'Разрешить создание профилей через MCP' })
+  expect(enable.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(enable)
+  for (const { name } of profileTools) expect(screen.getByLabelText('Доступ · ' + name).textContent).toBe('Спрашивать')
+  await chooseOption('Доступ · skill_list', 'Отключить')
+  fireEvent.click(screen.getByText('Сохранить в Harness'))
+  await waitFor(() => expect(calls).toEqual([{ method: 'PUT', path: 'mcp', body: { revision: 'r1', policy: {
+    default: 'run', targets: { 'harness:delegation': delegation, 'harness:profiles': {
+      enabled: true, identity: 'profiles', rules: Object.fromEntries(profileTools.map(({ name, definition }) =>
+        [name, { definition, mode: name === 'skill_list' ? 'disabled' : 'ask' }])),
+    } },
+  } } }]))
+})
+
 it('preserves local restrictions and requires a fresh choice after reinstall', async () => {
   const local = { ...notes, id: 'harness:delegation', identity: 'new', tools: [
     { name: 'subagent_spawn', group: 'Делегирование', definition: 'aa' },

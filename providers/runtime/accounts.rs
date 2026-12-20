@@ -39,7 +39,7 @@ const BUSY: Problem = Problem(
     "connection_busy",
     "Дождитесь завершения активных запусков.",
 );
-static MUTATION: Mutex<()> = Mutex::const_new(());
+pub(crate) static MUTATION: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +208,19 @@ pub async fn list(app: &App, _kind: &str) -> Result<Vec<Account>> {
         })
         .collect()
 }
+pub(crate) async fn agent_enabled(
+    app: &App,
+    _db: &mut sqlx::SqliteConnection,
+    id: &str,
+    revision: &str,
+) -> Result<bool> {
+    Ok(load(app)
+        .await?
+        .connections
+        .iter()
+        .any(|row| row.id == id && row.revision.to_string() == revision))
+}
+
 pub async fn get(app: &App, _kind: &str, id: &str) -> Result<Account> {
     let _guard = MUTATION.lock().await;
     let row = load(app)

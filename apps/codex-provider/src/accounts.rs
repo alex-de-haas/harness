@@ -81,7 +81,7 @@ const BUSY: Problem = Problem(
 );
 // Serialize ChatGPT file reconciliation, login commit and retirement. Neither
 // speech requests nor the lifetime of a device login hold this lock.
-static MUTATION: Mutex<()> = Mutex::const_new(());
+pub(crate) static MUTATION: Mutex<()> = Mutex::const_new(());
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -169,6 +169,21 @@ pub async fn list(app: &App, kind: &str) -> Result<Vec<Account>> {
     rows.into_iter()
         .map(|row| metadata(app, row, ids.contains(row.get::<&str, _>("id"))))
         .collect()
+}
+
+pub(crate) async fn agent_enabled(
+    _app: &App,
+    db: &mut sqlx::SqliteConnection,
+    id: &str,
+    revision: &str,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=? AND revision=? AND agent=1 AND status='ready')",
+    )
+    .bind(id)
+    .bind(revision)
+    .fetch_one(db)
+    .await?)
 }
 
 pub async fn get(app: &App, kind: &str, id: &str) -> Result<Account> {

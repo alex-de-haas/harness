@@ -4,7 +4,7 @@ import { Popover } from 'radix-ui'
 import { toast } from 'sonner'
 import { api } from './api'
 import { useAction } from './data'
-import { useMcpCatalog, workflow, type Access, type Catalog, type Mode, type Target, type Tool } from './McpCatalog'
+import { useMcpCatalog, isLocalWorkflow, profileWorkflow, type Access, type Catalog, type Mode, type Target, type Tool } from './McpCatalog'
 import { Checkbox, Input, Select } from './controls'
 import { Badge, Button, IconButton, Loading, Retry, cn } from './ui'
 
@@ -77,43 +77,52 @@ const newToolOptions = [
   { value: 'disabled', label: 'Оставить отключённым' },
 ] as const
 
-// Delegation is a local provider workflow. It never writes a Core grant.
-function Delegation({ catalog, target, refresh }: { catalog: Catalog; target: Target; refresh: () => void }) {
+// Local workflows share one policy revision. Save both sets of edits together.
+function Workflows({ catalog, targets, refresh }: { catalog: Catalog; targets: Target[]; refresh: () => void }) {
   const { busy, run } = useAction()
-  const [draft, setDraft] = useState<Access>()
-  const existing = catalog.policy.targets[workflow]
-  const replaced = existing && existing.identity !== target.identity
-  const access: Access = draft ?? (existing && !replaced ? existing :
-    { identity: target.identity, enabled: false, rules: {} })
-  const rules = Object.fromEntries((target.tools ?? []).map(tool => {
-    const rule = access.rules[tool.name]
-    const mode = replaced && !rule ? existing.rules[tool.name]?.mode === 'disabled' ? 'disabled' : 'ask'
-      : rule?.mode === 'run' && tool.definition !== rule.definition ? 'ask' : rule?.mode ?? catalog.policy.default
-    return [tool.name, { mode, definition: tool.definition }]
-  }))
-  return <fieldset disabled={busy} className="min-w-0">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <label className="flex items-center gap-2 font-medium">
-        <Checkbox checked={access.enabled} onCheckedChange={checked => setDraft({ ...access, enabled: checked === true })} />
-        Разрешить делегирование
-      </label>
-      {draft && <Button size="sm" variant="outline" onClick={() => run(async () => {
-        await api('mcp', 'PUT', { revision: catalog.revision, policy: {
-          default: catalog.policy.default, targets: { [workflow]: { ...draft, rules } },
-        } })
-        refresh()
-        toast.success('Настройки делегирования сохранены')
-      })}>Сохранить в Harness</Button>}
-    </div>
-    <small className="mt-1">{replaced ? 'Установка изменилась. Проверьте доступ перед включением делегирования.'
-      : 'Доступ к другим профилям настраивается отдельно в Harness.'}</small>
-    {access.enabled && (target.tools ?? []).map(item => <div key={item.name} className="mcp-tool">
-      <ToolName item={item} />
-      <Select aria-label={'Доступ · ' + item.name} value={rules[item.name].mode} options={accessOptions}
-        onValueChange={mode => setDraft({
-          ...access, rules: { ...rules, [item.name]: { mode, definition: item.definition } },
-        })} />
-    </div>)}
+  const [draft, setDraft] = useState<Record<string, Access>>({})
+  return <fieldset disabled={busy} className="min-w-0 space-y-4">
+    {targets.map(target => {
+      const profiles = target.id === profileWorkflow
+      const existing = catalog.policy.targets[target.id]
+      const replaced = existing && existing.identity !== target.identity
+      const access: Access = draft[target.id] ?? (existing && !replaced ? existing :
+        { identity: target.identity, enabled: false, rules: {} })
+      const fallback = profiles ? 'ask' : catalog.policy.default
+      const rules = Object.fromEntries((target.tools ?? []).map(tool => {
+        const rule = access.rules[tool.name]
+        const mode = replaced && !rule ? existing.rules[tool.name]?.mode === 'disabled' ? 'disabled' : 'ask'
+          : rule?.mode === 'run' && tool.definition !== rule.definition ? 'ask' : rule?.mode ?? fallback
+        return [tool.name, { mode, definition: tool.definition }]
+      }))
+      function change(next: Access) {
+        setDraft(previous => ({ ...previous, [target.id]: next }))
+      }
+      return <div key={target.id}>
+        <label className="flex items-center gap-2 font-medium">
+          <Checkbox checked={access.enabled} onCheckedChange={checked => change({ ...access, rules, enabled: checked === true })} />
+          {profiles ? 'Разрешить создание профилей через MCP' : 'Разрешить делегирование'}
+        </label>
+        <small className="mt-1">{profiles
+          ? 'Новые профили доступны только вам. Разрешить агентам запускать профиль можно вручную в его настройках.'
+          : 'Доступ к другим профилям настраивается отдельно в Harness.'}</small>
+        {replaced && <small className="text-caution">Установка изменилась. Проверьте доступ перед включением.</small>}
+        {access.enabled && (target.tools ?? []).map(item => <div key={item.name} className="mcp-tool">
+          <ToolName item={item} />
+          <Select aria-label={'Доступ · ' + item.name} value={rules[item.name].mode} options={accessOptions}
+            onValueChange={mode => change({
+              ...access, rules: { ...rules, [item.name]: { mode, definition: item.definition } },
+            })} />
+        </div>)}
+      </div>
+    })}
+    {!!Object.keys(draft).length && <Button size="sm" variant="outline" onClick={() => run(async () => {
+      await api('mcp', 'PUT', { revision: catalog.revision, policy: {
+        ...catalog.policy, targets: { ...catalog.policy.targets, ...draft },
+      } })
+      refresh()
+      toast.success('Настройки инструментов сохранены в Harness')
+    })}>Сохранить в Harness</Button>}
   </fieldset>
 }
 
@@ -133,8 +142,8 @@ function Editor({ catalog, showNew }: { catalog: Catalog; showNew: boolean }) {
   const [filter, setFilter] = useState<Status | undefined>(showNew ? 'new' : undefined)
   const term = query.trim().toLowerCase()
   const filtering = !!term || !!filter
-  const local = catalog.targets.find(t => t.id === workflow)
-  const sources = catalog.targets.filter(t => t.id !== workflow).map(target => {
+  const local = catalog.targets.filter(isLocalWorkflow)
+  const sources = catalog.targets.filter(t => !isLocalWorkflow(t)).map(target => {
     const items = rows(target)
     const visible = items.filter(row =>
       (!filter || matches(row, filter)) &&
@@ -236,7 +245,8 @@ function Editor({ catalog, showNew }: { catalog: Catalog; showNew: boolean }) {
           onClick={() => { search(''); setFilter(undefined) }}>Сбросить фильтры</Button>}
       </div>
     </div>
-    {local && <Delegation key={local.identity + catalog.revision} catalog={catalog} target={local} refresh={() => refresh(true)} />}
+    {!!local.length && <Workflows key={JSON.stringify([catalog.revision, local.map(t => t.identity)])}
+      catalog={catalog} targets={local} refresh={() => refresh(true)} />}
   </div>
 }
 

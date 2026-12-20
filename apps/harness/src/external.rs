@@ -19,6 +19,7 @@ mod grants;
 mod history;
 mod launch;
 pub(crate) use launch::continuation::check_continuation;
+pub(crate) use launch::profile_connections;
 mod sessions;
 pub(crate) use grants::{Grants, expire_unsent, invalidate, pending, release_due, token};
 pub(crate) use sessions::record_observation;

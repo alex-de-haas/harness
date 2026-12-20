@@ -8,6 +8,7 @@ mod tests;
 
 const CORE: &str = "hosty:core";
 const WORKFLOW: &str = "harness:delegation";
+const PROFILES: &str = "harness:profiles";
 const MAX_TARGETS: usize = 16; // Agent v2 limit per run, including Core.
 const MAX_RULES: usize = 512;
 // Core caps the authorization ceiling at 64 KiB. Reserve space for the
@@ -59,9 +60,10 @@ async fn read(app: &App, owner: &str) -> Result<(String, Policy)> {
             .await?;
     if let Some((revision, data)) = saved {
         let mut policy: Policy = serde_json::from_str(&data).map_err(|_| bad())?;
-        // Imported settings can retain legacy target rules. Only the local
-        // delegation workflow still has Harness-owned preferences.
-        policy.targets.retain(|name, _| name == WORKFLOW);
+        // Core owns all grants except the two local chat workflows.
+        policy
+            .targets
+            .retain(|name, _| matches!(name.as_str(), WORKFLOW | PROFILES));
         return Ok((revision, policy));
     }
     Ok(Default::default())
@@ -77,7 +79,7 @@ async fn write(db: &SqlitePool, owner: &str, edit: Edit) -> Result<String> {
     let policy = edit.policy;
     if policy.default == Mode::Disabled
         || policy.targets.iter().any(|(name, target)| {
-            name != WORKFLOW
+            !matches!(name.as_str(), WORKFLOW | PROFILES)
                 || !digest(&target.identity)
                 || target.rules.len() > MAX_RULES
                 || target
@@ -221,51 +223,125 @@ const DELEGATION: [(&str, &str, &str); 3] = [
     ),
 ];
 
-fn workflow_identity(installation: &str) -> String {
-    providers::fingerprint(&json!([WORKFLOW, APP_ID, installation]))
+const PROFILE_TOOLS: [(&str, &str, &str); 4] = [
+    (
+        "profile_list",
+        "Получить ревизию списка и сведения о профилях, разрешённых для запуска агентами.",
+        "690722b9821659294db453438f9ee3a2491602dd71ea86502dd61600b2790d3c",
+    ),
+    (
+        "profile_options",
+        "Показать разрешённые для прямого запуска подключения, модели и уровни рассуждения.",
+        "3bd83c2c870e6c4b95d2b96ab63b803ad1c4b6a131b63d5f58661541199f01a7",
+    ),
+    (
+        "skill_list",
+        "Получить названия и идентификаторы установленных навыков для профиля.",
+        "b3f0f241bb073a2bef0c162c6e566934b2cf525f3db7b8205b8b172b3c3e1c22",
+    ),
+    (
+        "profile_create",
+        "Создать профиль в настройках без разрешения на запуск агентами.",
+        "6826995ad0cd305d6edacf50ad3d6281cee6c014cf95e530cd33b9aaa0cbe066",
+    ),
+];
+
+struct Workflow {
+    id: &'static str,
+    title: &'static str,
+    capability: &'static str,
+    tools: &'static [(&'static str, &'static str, &'static str)],
 }
 
-fn workflow_catalog(installation: &str) -> Value {
-    let tools: Vec<_> = DELEGATION.iter().map(|(name,description,definition)| {
-        json!({"name":name,"description":description,"definition":definition,"group":"Делегирование"})
-    }).collect();
-    json!({"id":WORKFLOW,"name":"Harness · Делегирование","identity":workflow_identity(installation),
-        "ready":true,"key":"default","tools":tools})
-}
+const WORKFLOWS: [Workflow; 2] = [
+    Workflow {
+        id: WORKFLOW,
+        title: "Делегирование",
+        capability: "workflow.subagents",
+        tools: &DELEGATION,
+    },
+    Workflow {
+        id: PROFILES,
+        title: "Создание профилей",
+        capability: "workflow.profile-management",
+        tools: &PROFILE_TOOLS,
+    },
+];
 
-fn workflow_selection(policy: &Policy, installation: &str) -> Option<Value> {
-    let access = policy.targets.get(WORKFLOW)?;
-    if !access.enabled || access.identity != workflow_identity(installation) {
-        return None;
+impl Workflow {
+    fn identity(&self, installation: &str) -> String {
+        providers::fingerprint(&json!([self.id, APP_ID, installation]))
     }
+
+    fn catalog(&self, installation: &str) -> Value {
+        let tools: Vec<_> = self.tools.iter().map(|(name,description,definition)| {
+            json!({"name":name,"description":description,"definition":definition,"group":self.title})
+        }).collect();
+        json!({"id":self.id,"name":format!("Harness · {}",self.title),"identity":self.identity(installation),
+            "ready":true,"key":"default","tools":tools})
+    }
+}
+
+pub(crate) fn workflow_supported(workflow: &Value, supported: &Value) -> bool {
+    workflow["tools"].as_array().is_some_and(|tools| {
+        !tools.is_empty()
+            && tools.iter().all(|tool| {
+                WORKFLOWS.iter().any(|group| {
+                    group.tools.iter().any(|&(name, _, _)| tool == name)
+                        && supported
+                            .as_array()
+                            .is_some_and(|caps| caps.iter().any(|c| c == group.capability))
+                })
+            })
+    })
+}
+
+fn workflow_selection(
+    policy: &Policy,
+    installation: &str,
+    capabilities: Option<&Value>,
+) -> Option<Value> {
     let mut tools = Vec::new();
     let mut rules = serde_json::Map::new();
-    for (name, _, definition) in DELEGATION {
-        // Workflow actions inherit automatic execution at the provider unless
-        // an explicit ask rule is supplied. Materialize even inherited modes.
-        let mode = match access.rules.get(name) {
-            Some(rule) if rule.mode == Mode::Run && rule.definition != definition => Mode::Ask,
-            Some(rule) => rule.mode,
-            None => policy.default,
+    for group in WORKFLOWS {
+        let Some(access) = policy.targets.get(group.id) else {
+            continue;
         };
-        if mode == Mode::Disabled {
+        if !access.enabled
+            || access.identity != group.identity(installation)
+            || capabilities.is_some_and(|caps| !supports(caps, group.capability))
+        {
             continue;
         }
-        tools.push(name);
-        let rule = if mode == Mode::Run {
-            json!({"mode":"run","definition":definition})
-        } else {
-            json!({"mode":"ask"})
-        };
-        rules.insert(name.to_owned(), rule);
+        for &(name, _, definition) in group.tools {
+            // Workflow actions inherit automatic execution at the provider unless
+            // an explicit ask rule is supplied. Materialize even inherited modes.
+            let mode = match access.rules.get(name) {
+                Some(rule) if rule.mode == Mode::Run && rule.definition != definition => Mode::Ask,
+                Some(rule) => rule.mode,
+                None if group.id == PROFILES => Mode::Ask,
+                None => policy.default,
+            };
+            if mode == Mode::Disabled {
+                continue;
+            }
+            tools.push(name);
+            let rule = if mode == Mode::Run {
+                json!({"mode":"run","definition":definition})
+            } else {
+                json!({"mode":"ask"})
+            };
+            rules.insert(name.to_owned(), rule);
+        }
     }
     (!tools.is_empty()).then(|| json!({"tools":tools,"policy":{"default":"ask","tools":rules}}))
 }
 
-pub(crate) async fn delegation_policy<'a>(
+pub(crate) async fn workflow_policy<'a>(
     db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
     owner: &str,
     installation: &str,
+    capabilities: Option<&Value>,
 ) -> Result<Option<Value>> {
     let data: Option<String> = sqlx::query_scalar("SELECT policy FROM mcp_settings WHERE owner=?")
         .bind(owner)
@@ -273,7 +349,7 @@ pub(crate) async fn delegation_policy<'a>(
         .await?;
     let Some(data) = data else { return Ok(None) };
     let policy = serde_json::from_str(&data).map_err(|_| bad())?;
-    Ok(workflow_selection(&policy, installation))
+    Ok(workflow_selection(&policy, installation, capabilities))
 }
 
 #[derive(Default)]
@@ -469,7 +545,7 @@ pub(super) async fn catalog(State(app): State<App>, Extension(actor): Extension<
         }
     }
     if let Some(installation) = delegation::installation() {
-        catalog.push(workflow_catalog(&installation));
+        catalog.extend(WORKFLOWS.iter().map(|group| group.catalog(&installation)));
     }
     Ok(Json(
         json!({"targets":catalog, "revision":revision, "policy":policy}),

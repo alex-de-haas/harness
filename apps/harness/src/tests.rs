@@ -19,6 +19,7 @@ mod link_tests;
 mod live_tests;
 mod output_tests;
 mod platform_tests;
+mod profile_tests;
 mod recovery_tests;
 mod retry_tests;
 mod settings_tests;

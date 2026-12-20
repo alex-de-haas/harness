@@ -12,6 +12,7 @@ use reqwest::Method;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 
+mod profiles;
 mod start;
 pub(crate) use start::{prepare, start_run};
 #[cfg(test)]
@@ -71,7 +72,7 @@ async fn require_tool<'a>(
     {
         return Err(auth::denied());
     }
-    let policy = tools::delegation_policy(db, owner, installation)
+    let policy = tools::workflow_policy(db, owner, installation, None)
         .await?
         .ok_or_else(auth::denied)?;
     let live = &policy["policy"]["tools"][action];
@@ -279,6 +280,12 @@ async fn workflow(app: &App, chat: &str, headers: &HeaderMap, bytes: &[u8]) -> R
     }
     let (actor, parent) = authorize(app, chat, headers, bytes, &body).await?;
     match body["action"].as_str() {
+        Some("profile-list") => profiles::list(app, &actor.user, input).await,
+        Some("profile-options") => profiles::options(app, &actor, input).await,
+        Some("skill-list") => profiles::skills(app, input).await,
+        Some("profile-create") => {
+            profiles::create(app, &actor, api::field(&body["agent"], "runId", 36)?, input).await
+        }
         Some("subagent-profiles") => profiles(app, &actor.user).await,
         Some("subagent-spawn") => {
             spawn(

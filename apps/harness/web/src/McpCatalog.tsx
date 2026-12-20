@@ -10,6 +10,8 @@ export type Target = { id: string; name: string; key: string; identity: string; 
 export type Access = { enabled: boolean; identity: string; rules: Record<string, { mode: Mode; definition: string }> }
 export type Catalog = { revision: string; policy: { default: 'run' | 'ask'; targets: Record<string, Access> }; targets: Target[] }
 export const workflow = 'harness:delegation'
+export const profileWorkflow = 'harness:profiles'
+export const isLocalWorkflow = (target: Target) => target.id === workflow || target.id === profileWorkflow
 export type Change = { targetId: string; key: string; name: string; digest: string; mode: Mode }
 type Approval = { id: string; approvalUrl: string }
 
@@ -36,7 +38,7 @@ function useCatalog(user: string, open: () => void) {
     try {
       const result = await api<Catalog>('mcp', 'GET', undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]))
       if (controller.signal.aborted) return
-      const fresh = result.targets.filter(t => t.id !== workflow).flatMap(t => t.tools?.filter(tool => tool.isNew) ?? [])
+      const fresh = result.targets.filter(t => !isLocalWorkflow(t)).flatMap(t => t.tools?.filter(tool => tool.isNew) ?? [])
       setData(result)
       setError(undefined)
       setCount(fresh.length)

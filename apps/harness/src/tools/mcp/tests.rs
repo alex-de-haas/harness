@@ -2,9 +2,9 @@ use super::*;
 
 #[test]
 fn delegation_is_opt_in_and_materializes_inherited_ask_on_every_tool() {
-    let target = workflow_catalog("test");
+    let target = WORKFLOWS[0].catalog("test");
     let mut policy = Policy::default();
-    assert!(workflow_selection(&policy, "test").is_none());
+    assert!(workflow_selection(&policy, "test", None).is_none());
     policy.targets.insert(
         WORKFLOW.into(),
         Access {
@@ -13,8 +13,8 @@ fn delegation_is_opt_in_and_materializes_inherited_ask_on_every_tool() {
             rules: BTreeMap::new(),
         },
     );
-    assert!(workflow_selection(&policy, "other").is_none());
-    let selection = workflow_selection(&policy, "test").unwrap();
+    assert!(workflow_selection(&policy, "other", None).is_none());
+    let selection = workflow_selection(&policy, "test", None).unwrap();
     for tool in &DELEGATION {
         assert_eq!(selection["policy"]["tools"][tool.0], json!({"mode":"ask"}));
     }
@@ -34,7 +34,7 @@ fn delegation_is_opt_in_and_materializes_inherited_ask_on_every_tool() {
         },
     );
     policy.default = Mode::Run;
-    let update = workflow_selection(&policy, "test").unwrap();
+    let update = workflow_selection(&policy, "test", None).unwrap();
     assert_eq!(
         update["tools"],
         json!(["subagent_profiles", "subagent_status"])
@@ -46,6 +46,47 @@ fn delegation_is_opt_in_and_materializes_inherited_ask_on_every_tool() {
         rules["subagent_status"],
         json!({"mode":"run","definition":DELEGATION[2].2})
     );
+}
+
+#[test]
+fn profile_workflow_requires_its_own_opt_in_and_matching_capabilities() {
+    let mut policy = Policy {
+        default: Mode::Run,
+        ..Policy::default()
+    };
+    for group in WORKFLOWS {
+        policy.targets.insert(
+            group.id.into(),
+            Access {
+                enabled: true,
+                identity: group.identity("test"),
+                rules: BTreeMap::new(),
+            },
+        );
+    }
+    let profiles = json!({"capabilities":["workflow.profile-management"]});
+    let only = workflow_selection(&policy, "test", Some(&profiles)).expect("profile tools enabled");
+    assert_eq!(
+        only["tools"],
+        json!([
+            "profile_list",
+            "profile_options",
+            "skill_list",
+            "profile_create"
+        ])
+    );
+    assert_eq!(only["policy"]["tools"]["profile_create"]["mode"], "ask");
+    assert!(workflow_supported(&only, &profiles["capabilities"]));
+    let mixed = workflow_selection(&policy, "test", None).expect("mixed selection");
+    assert!(!workflow_supported(&mixed, &profiles["capabilities"]));
+    assert!(workflow_supported(
+        &mixed,
+        &json!(["workflow.profile-management", "workflow.subagents"])
+    ));
+    let legacy = json!({"capabilities":["workflow.subagents"]});
+    let old = workflow_selection(&policy, "test", Some(&legacy)).expect("delegation still works");
+    assert!(old["policy"]["tools"]["profile_create"].is_null());
+    assert!(workflow_selection(&policy, "other", None).is_none());
 }
 
 fn target() -> Source {

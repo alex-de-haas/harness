@@ -70,6 +70,7 @@ function EditProfile({ catalog, profile, done }: {
   catalog: Catalog; profile?: Profile; done: (id?: string) => void
 }) {
   const [name, rename] = useState(profile?.name ?? '')
+  const [description, describe] = useState(profile?.description ?? '')
   const [instructions, setInstructions] = useState(profile?.instructions ?? '')
   const [mcpLaunch, allow] = useState(profile?.mcpLaunch ?? false)
   const skills = useProfileSkills(profile?.skillIds)
@@ -81,6 +82,7 @@ function EditProfile({ catalog, profile, done }: {
     event.preventDefault()
     const { connectionId, model, effort } = target
     const data: ProfileData = { name: name.trim(), connectionId, model, effort, instructions, mcpLaunch }
+    if (description) data.description = description
     // Keep an explicit legacy platform ID and its position on unrelated profile edits.
     const skillIds = skills.changed ? skills.ids : profile?.skillIds
     if (skillIds) data.skillIds = skillIds
@@ -100,6 +102,7 @@ function EditProfile({ catalog, profile, done }: {
       </Button>
     </div>
     <label>Название профиля<Input required value={name} placeholder="Например, Ревьюер" onChange={e => rename(e.target.value)} /></label>
+    <label>Описание профиля<Input maxLength={2000} value={description} onChange={e => describe(e.target.value)} /></label>
     <label className="flex-row! items-start gap-2.5! font-normal!">
       <Checkbox className="mt-1" checked={mcpLaunch} onCheckedChange={checked => allow(checked === true)}
         aria-label="Разрешить агентам запускать этот профиль через MCP" />
