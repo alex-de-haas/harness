@@ -129,15 +129,17 @@ jobs:
           wait_ready
           curl -fsS http://127.0.0.1:8080/assistant | grep -q '<!doctype html>' -i
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/chats)" = 401
-      - name: Save tested image
-        if: github.event_name == 'push'
-        run: docker save harness:ci | gzip -1 > "$RUNNER_TEMP/harness-${{ matrix.arch }}.tar.gz"
+      - name: Save and verify the tested image
+        run: |
+          mkdir -p "$RUNNER_TEMP/images"
+          docker save harness:ci | gzip -1 > "$RUNNER_TEMP/images/harness-${{ matrix.arch }}.tar.gz"
+          bash .github/publish-preview.sh --check-archive "${{ matrix.arch }}"
         shell: bash
       - uses: actions/upload-artifact@v7.0.2
         if: github.event_name == 'push'
         with:
           name: harness-${{ matrix.arch }}
-          path: ${{ runner.temp }}/harness-${{ matrix.arch }}.tar.gz
+          path: ${{ runner.temp }}/images/harness-${{ matrix.arch }}.tar.gz
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
