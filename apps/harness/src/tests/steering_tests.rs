@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Agent {
+    preparing: bool,
     reject: bool,
     unknown: bool,
     lose_first: bool,
@@ -15,6 +16,12 @@ pub(super) fn observe(log: &AgentLog, run: &str) -> Option<Json<Value>> {
         return None;
     }
     let session = log.session["ref"]["id"].as_str()?;
+    if agent.preparing {
+        let mut data = snapshot(session, run, "queued").0;
+        data["phase"] = json!("preparing");
+        data["liveInput"] = json!(false);
+        return Some(Json(data));
+    }
     let state = if agent.delivered {
         "succeeded"
     } else {
@@ -68,6 +75,124 @@ async fn start(agent: Agent) -> (Fixture, String, tokio::task::JoinHandle<()>) {
     let worker = tokio::spawn(engine::serve(f.app.clone()));
     f.wait_for(&path, |v| v["liveInput"] == true).await;
     (f, path, worker)
+}
+
+#[tokio::test]
+async fn follow_up_during_preparation_reaches_the_same_run_once_live_input_opens() {
+    let f = Fixture::new().await;
+    f.log.lock().await.live = Some(Agent {
+        preparing: true,
+        ..Default::default()
+    });
+    let path = f.new_chat("Begin").await;
+    let worker = tokio::spawn(engine::serve(f.app.clone()));
+    let history = f
+        .wait_for(&path, |v| v["live"].is_object() && v["liveInput"] == false)
+        .await;
+    let chat = &history["chat"];
+    let request = json!({
+        "requestId":id(), "text":"Follow up", "context":"none",
+        "connectionId":chat["connectionId"], "profileId":chat["profileId"],
+        "model":chat["model"], "effort":chat["effort"]
+    });
+    for _ in 0..2 {
+        f.post(
+            &format!("{path}/messages"),
+            "owner",
+            &request,
+            StatusCode::OK,
+        )
+        .await;
+    }
+    let waiting = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(waiting["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(waiting["queue"][0]["awaitingLiveInput"], true);
+    {
+        let mut log = f.log.lock().await;
+        let agent = log.live.as_mut().unwrap();
+        assert!(agent.controls.is_empty());
+        agent.preparing = false;
+    }
+    let run = history["live"]["job"].as_str().unwrap();
+    f.post(
+        &format!("{path}/runs/{run}/check"),
+        "owner",
+        &json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    let done = f.wait_for(&path, |v| v["chat"]["status"] == "idle").await;
+    assert_eq!(done["queue"], json!([]));
+    assert_eq!(done["messages"][2]["text"], "Follow up");
+    {
+        let log = f.log.lock().await;
+        assert_eq!(log.turns.len(), 1);
+        assert_eq!(log.live.as_ref().unwrap().controls.len(), 1);
+    }
+    f.shutdown(worker).await;
+}
+
+#[tokio::test]
+async fn editing_and_live_delivery_are_mutually_exclusive_even_during_startup() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Begin").await;
+    let source: String = sqlx::query_scalar("UPDATE jobs SET state='starting' RETURNING id")
+        .fetch_one(&f.app.db)
+        .await
+        .unwrap();
+    let mut snapshot = snapshot("session", &source, "running").0;
+    snapshot["liveInput"] = json!(true);
+    for action in ["edit", "generation_change", "deliver"] {
+        f.post(
+            &format!("{path}/messages"),
+            "owner",
+            &json!({"requestId":id(),"text":"Follow up"}),
+            StatusCode::OK,
+        )
+        .await;
+        let history = f.get(&path, "owner", StatusCode::OK).await;
+        let item = &history["queue"][0];
+        assert_eq!(item["awaitingLiveInput"], true);
+        assert_eq!(item["editable"], true);
+        let edit = format!("{path}/queue/{}/edit", item["id"].as_str().unwrap());
+        if action == "edit" {
+            f.post(&edit, "owner", &json!({"requestId":id()}), StatusCode::OK)
+                .await;
+        }
+        let mut tx = f.app.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        if action == "generation_change" {
+            let mut initial = snapshot.clone();
+            initial["liveInput"] = json!(false);
+            initial["generation"] = json!("original");
+            steering::reconsider(&mut tx, &source, &initial)
+                .await
+                .unwrap();
+        }
+        steering::reconsider(&mut tx, &source, &snapshot)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let after = f.get(&path, "owner", StatusCode::OK).await;
+        if action == "deliver" {
+            assert_eq!(after["delivering"], "Follow up");
+            f.post(
+                &edit,
+                "owner",
+                &json!({"requestId":id()}),
+                StatusCode::CONFLICT,
+            )
+            .await;
+        } else {
+            assert!(after["delivering"].is_null());
+        }
+        if action == "generation_change" {
+            assert_eq!(after["queue"][0]["awaitingLiveInput"], false);
+            f.post(&edit, "owner", &json!({"requestId":id()}), StatusCode::OK)
+                .await;
+        } else {
+            assert_eq!(after["queue"], json!([]));
+        }
+    }
 }
 
 #[tokio::test]

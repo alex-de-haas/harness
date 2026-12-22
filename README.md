@@ -15,7 +15,8 @@ When embedded, Harness follows the Shell theme as it changes. In a separate wind
 - Sign in with an assigned host administrator account. The backend exchanges the one-time authorization code, validates the user with Core and discovers Agent v2 implementations.
 - Choose a connection, model and reasoning effort directly or create a profile. New chats start without a profile.
 - Resume a native session for the same selection. Changing the selection schedules a new native session in the same chat with an explicit choice of how much prior text to carry over.
-- Keep a durable queue, cancel a waiting message, request a stop and wait for confirmation. A per-user limit and a separate provider capacity check govern admission.
+- Use the pencil beside a waiting message to take it out of the queue and edit it. The composer must be empty. It restores the text, files, app references, agent selection and context settings. Send it again when ready. Cancelling with **×** discards the queued prompt. Structured answers, external launches, delegated assignments and fixed retries have separate delivery rules and cannot be edited this way.
+- Request a stop and wait for confirmation. A per-user limit and a separate provider capacity check govern admission.
 - Review chat history, tool summaries and in-run approval or question requests. The compact panel at `/assistant#draft=...` opens a draft for manual submission.
 - Open the attention inbox to answer active requests across chats. Draft answers follow the exact request and revision between the inbox and the chat until you reload or sign out.
 - Answer asynchronous questions in the chat or the attention inbox, including after the agent finishes. The reply waits in the chat queue until the agent stops. Cancelling a queued reply reopens the question. Harness resumes the original native session with the provider's reserved run and a reference to the structured answer. A change of agent or session invalidates that continuation.
@@ -139,7 +140,9 @@ The composer displays the context window and remaining connection limits when av
 
 After an interruption the worker looks up the same run and keeps the slot reserved until the provider confirms completion. **Проверить состояние** wakes the worker. When a snapshot has been shortened, Harness attempts a bounded replay through its cursor. Gaps outside the provider's retained window are marked as incomplete. Sign in again after a restart to resume reconciliation.
 
-**Новый контекст** starts a fresh native session on the next prompt while preserving the conversation. Choose how much prior text to transfer. Agent v2 currently lacks explicit compaction and general live text input operations, so additional prompts wait their turn.
+**Новый контекст** starts a fresh native session on the next prompt while preserving the conversation. Choose how much prior text to transfer.
+
+The full chat and the compact assistant panel both send a plain follow-up directly to the running agent when it accepts live input. If the run is still starting or temporarily unavailable for input, Harness checks again when that run reports an update. The message remains editable until delivery starts. Earlier queued work, attached files, app context, a change of agent or a fresh session require a separate turn. A rejected message keeps its place in the queue. An uncertain delivery is checked against the original request to prevent a duplicate.
 
 ### Permissions for version 0.5
 

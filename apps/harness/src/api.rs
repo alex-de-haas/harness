@@ -10,6 +10,7 @@ use sqlx::{Row, sqlite::SqliteRow};
 
 mod connection_access;
 mod navigation;
+mod queue;
 pub(crate) mod retry;
 
 pub fn routes(app: App) -> Router<App> {
@@ -45,6 +46,7 @@ pub fn routes(app: App) -> Router<App> {
             get(outputs::download),
         )
         .route("/api/chats/{id}/queue/{job}", delete(dequeue))
+        .route("/api/chats/{id}/queue/{job}/edit", post(queue::edit))
         .route("/api/chats/{id}/stop", post(stop))
         .route("/api/chats/{id}/resume", post(resume))
         .route("/api/chats/{id}/respond", post(respond))
@@ -381,12 +383,15 @@ async fn history(
     let mut backfill = None;
     let mut authors = serde_json::Map::new();
     let mut files = outputs::history(&mut tx, &id).await?;
-    let rows = sqlx::query(
-        "SELECT id,selection,text,state,reason,snapshot,binding IS NOT NULL AS bound,
+    let rows = sqlx::query(&format!(
+        "SELECT id,selection,text,state,reason,context,snapshot,binding IS NOT NULL AS bound,
+        CASE WHEN j.state='queued' THEN {} END AS editable,
+        CASE WHEN j.state='queued' THEN EXISTS(SELECT 1 FROM pending_live_inputs WHERE job=j.id) END AS awaiting_live,
         json_extract(binding,'$.provider.appId') AS provider,l.source,l.anchor,a.apps
         FROM jobs j LEFT JOIN live_inputs l ON l.job=j.id
         LEFT JOIN input_apps a ON a.job=j.id WHERE chat=? ORDER BY seq",
-    )
+        queue::EDITABLE
+    ))
     .bind(&id)
     .fetch_all(&mut *tx)
     .await?;
@@ -412,6 +417,14 @@ async fn history(
             item["id"] = json!(job);
             item["text"] = json!(text);
             item["reason"] = json!(j.get::<&str, _>("reason"));
+            item["editable"] = json!(j.get::<bool, _>("editable"));
+            item["awaitingLiveInput"] = json!(j.get::<bool, _>("awaiting_live"));
+            let context = j.get::<&str, _>("context");
+            item["context"] = json!(context.strip_prefix("fresh:").unwrap_or(context));
+            item["freshSession"] = json!(context.starts_with("fresh:"));
+            if let Some(apps) = j.get::<Option<&str>, _>("apps") {
+                item["appIds"] = read_json(apps)?;
+            }
             queue.push(item);
             continue;
         }
@@ -480,7 +493,7 @@ async fn history(
         }
     }
     steering::interleave(&mut messages, applied);
-    inputs::append_files(&mut tx, &id, &mut messages).await?;
+    inputs::append_files(&mut tx, &id, &mut messages, &mut queue).await?;
     for row in
         sqlx::query("SELECT * FROM open_decisions WHERE chat=? AND NOT interrupted ORDER BY seq")
             .bind(&id)
@@ -601,17 +614,7 @@ async fn enqueue(
             return Err(auth::denied());
         }
     }
-    if let Some((hash, original)) = sqlx::query_as::<_, (String, String)>(
-        "SELECT fingerprint,chat FROM requests WHERE owner=? AND request_id=?",
-    )
-    .bind(&a.user)
-    .bind(&request)
-    .fetch_optional(&mut *tx)
-    .await?
-    {
-        if hash != fingerprint {
-            return Err(conflict("Запрос с таким номером уже был выполнен"));
-        }
+    if let Some(original) = queue::replayed(&mut tx, &a.user, &request, &fingerprint).await? {
         return Ok(Json(json!({"id":original,"ok":true})));
     }
     if let Origin::Retry(source) = origin {
@@ -751,20 +754,15 @@ async fn enqueue(
     } else {
         inputs::bind(&mut tx, &a.user, &job, &v).await?;
     }
-    let live_input = previous.is_some()
+    let check_live_input = matches!(origin, Origin::Manual)
+        && previous.is_some()
         && !changed
         && !fresh
         && mode == "none"
         && steering::stage(&mut tx, &chat, &job).await?;
-    sqlx::query("INSERT INTO requests(owner,request_id,fingerprint,chat) VALUES(?,?,?,?)")
-        .bind(&a.user)
-        .bind(request)
-        .bind(fingerprint)
-        .bind(&chat)
-        .execute(&mut *tx)
-        .await?;
+    queue::record(&mut tx, &a.user, &request, &fingerprint, &chat).await?;
     tx.commit().await?;
-    if live_input {
+    if check_live_input {
         app.feeds.interrupt(&chat);
     }
     app.wake.notify_one();

@@ -55,10 +55,12 @@ pub fn interleave(messages: &mut Vec<Value>, inputs: Vec<(String, String, Value)
 // Called inside enqueue's BEGIN IMMEDIATE. Neither the browser nor an old
 // capability list can opt into live input on behalf of the current run.
 pub async fn stage(db: &mut SqliteConnection, chat: &str, job: &str) -> Result<bool> {
-    let Some((source, data)) = sqlx::query_as::<_, (String, String)>(
-        "SELECT r.id,r.snapshot FROM jobs r JOIN jobs j ON j.chat=r.chat
-         WHERE r.chat=? AND j.id=? AND r.state='running' AND r.snapshot IS NOT NULL
-           AND r.binding IS NOT NULL AND r.selection=j.selection
+    let Some((source, data)) = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT r.id,CASE WHEN r.state='running' THEN r.snapshot END FROM jobs r JOIN jobs j ON j.chat=r.chat
+         WHERE r.chat=? AND j.id=? AND r.selection=j.selection
+           AND (r.state='running' AND r.binding IS NOT NULL OR
+                r.state='starting' AND NOT EXISTS(SELECT 1 FROM decision_replies WHERE job=r.id))
+           AND NOT EXISTS(SELECT 1 FROM assignment_turns WHERE job=r.id)
            AND NOT EXISTS(SELECT 1 FROM jobs q WHERE q.chat=r.chat AND q.state='queued' AND q.id!=j.id)
            AND NOT EXISTS(SELECT 1 FROM input_files f WHERE f.job=j.id)
            AND NOT EXISTS(SELECT 1 FROM input_apps a WHERE a.job=j.id)",
@@ -70,25 +72,85 @@ pub async fn stage(db: &mut SqliteConnection, chat: &str, job: &str) -> Result<b
     else {
         return Ok(false);
     };
-    let snapshot = read_json(&data)?;
-    if !supported(db, &source, &snapshot).await? {
+    let snapshot = data
+        .as_deref()
+        .map(read_json)
+        .transpose()?
+        .unwrap_or_default();
+    if recovery::uncertain(&snapshot) || snapshot["stopConfirmed"] == true {
         return Ok(false);
     }
+    if supported(db, &source, &snapshot).await? {
+        reserve(db, &source, job, &snapshot).await?;
+    } else {
+        // The provider may still be preparing the run or resolving a question.
+        // Remember the original run, never infer eligibility from queue order later.
+        sqlx::query("INSERT INTO pending_live_inputs(job,source,generation) VALUES(?,?,?)")
+            .bind(job)
+            .bind(&source)
+            .bind(snapshot["generation"].as_str())
+            .execute(db)
+            .await?;
+    }
+    Ok(true)
+}
+
+// Called in the same write transaction as the new provider snapshot. Editing
+// or cancelling the queued message removes its candidacy via the foreign key.
+pub async fn reconsider(db: &mut SqliteConnection, source: &str, snapshot: &Value) -> Result<()> {
+    let Some((job, generation)) = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT job,generation FROM pending_live_inputs WHERE source=?",
+    )
+    .bind(source)
+    .fetch_optional(&mut *db)
+    .await?
+    else {
+        return Ok(());
+    };
+    let observed = snapshot["generation"].as_str();
+    let same_run = generation.is_none() || generation.as_deref() == observed;
+    if same_run && !supported(db, source, snapshot).await? {
+        if generation.is_none() && observed.is_some() {
+            sqlx::query("UPDATE pending_live_inputs SET generation=? WHERE job=?")
+                .bind(observed)
+                .bind(&job)
+                .execute(db)
+                .await?;
+        }
+        return Ok(());
+    }
+    // An explicit rejection must be final, even if live input later reopens.
+    sqlx::query("DELETE FROM pending_live_inputs WHERE job=?")
+        .bind(&job)
+        .execute(&mut *db)
+        .await?;
+    if same_run {
+        reserve(db, source, &job, snapshot).await?;
+    }
+    Ok(())
+}
+
+async fn reserve(
+    db: &mut SqliteConnection,
+    source: &str,
+    job: &str,
+    snapshot: &Value,
+) -> Result<()> {
     let mut existing = Vec::new();
-    api::transcript(&mut existing, &source, &snapshot);
+    api::transcript(&mut existing, source, snapshot);
     let anchor = existing
         .last()
         .and_then(|m| m["id"].as_str())
-        .unwrap_or(&source);
+        .unwrap_or(source);
     sqlx::query("INSERT INTO live_inputs(job,source,generation,revision,anchor) VALUES(?,?,?,?,?)")
         .bind(job)
-        .bind(&source)
+        .bind(source)
         .bind(snapshot["generation"].as_str())
         .bind(snapshot["revision"].as_str())
         .bind(anchor)
         .execute(db)
         .await?;
-    Ok(true)
+    Ok(())
 }
 
 pub async fn deliver(app: &App, actor: &Actor, row: &SqliteRow) -> Result<()> {

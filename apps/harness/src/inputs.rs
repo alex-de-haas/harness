@@ -15,6 +15,7 @@ use sqlx::Row;
 
 mod files;
 mod voice;
+pub use files::release_files;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -46,10 +47,15 @@ pub async fn append_files(
     db: &mut sqlx::SqliteConnection,
     chat: &str,
     messages: &mut [Value],
+    queue: &mut [Value],
 ) -> Result<()> {
-    let rows = sqlx::query("SELECT f.id, f.job, f.name, f.mime, length(f.data) AS size
-        FROM message_files f JOIN jobs j ON j.id=f.job WHERE j.chat=? AND j.state!='queued' ORDER BY f.position")
-        .bind(chat).fetch_all(db).await?;
+    let rows = sqlx::query(
+        "SELECT f.id, f.job, f.name, f.mime, length(f.data) AS size
+        FROM message_files f JOIN jobs j ON j.id=f.job WHERE j.chat=? ORDER BY f.position",
+    )
+    .bind(chat)
+    .fetch_all(db)
+    .await?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -60,10 +66,9 @@ pub async fn append_files(
             "sizeBytes":row.get::<i64,_>("size"), "mediaType":row.get::<&str,_>("mime")
         }));
     }
-    for message in messages {
-        if message["role"] == "user"
-            && let Some(items) = message["id"].as_str().and_then(|job| files.remove(job))
-        {
+    let prompts = messages.iter_mut().filter(|m| m["role"] == "user");
+    for message in prompts.chain(queue) {
+        if let Some(items) = message["id"].as_str().and_then(|job| files.remove(job)) {
             message["files"] = Value::Array(items);
         }
     }

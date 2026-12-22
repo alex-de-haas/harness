@@ -302,6 +302,17 @@ async fn async_decision_waits_for_stop_then_uses_exact_reservation() {
     )
     .await;
     assert_eq!(queued["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(queued["queue"][0]["editable"], false);
+    f.post(
+        &format!(
+            "{path}/queue/{}/edit",
+            queued["queue"][0]["id"].as_str().unwrap()
+        ),
+        "owner",
+        &json!({"requestId":id()}),
+        StatusCode::CONFLICT,
+    )
+    .await;
     assert_eq!(queued["pending"], json!([]));
     assert_eq!(queued["chat"]["pendingCount"], 0);
     assert_eq!(
