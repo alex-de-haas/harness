@@ -75,6 +75,8 @@ def select(paths, before, after, *, runtime_only=False):
                 selected.add(app)
         if path in {"Dockerfile", ".dockerignore"}:
             selected.add("harness")
+        if path == "providers/file_changes.rs":
+            selected.update(("harness", "codex-provider"))
         if path.startswith(("providers/agent/", "scripts/")):
             selected.update(PROVIDERS)
         if path.startswith("providers/runtime/"):

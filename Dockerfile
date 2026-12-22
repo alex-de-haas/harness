@@ -16,6 +16,7 @@ COPY apps/ollama-provider/Cargo.toml apps/ollama-provider/Cargo.toml
 # Cargo resolves the whole workspace but only builds haas-harness.
 RUN for app in apps/*-provider; do mkdir -p "$app/src" && touch "$app/src/main.rs"; done
 COPY apps/harness/src/ apps/harness/src/
+COPY providers/file_changes.rs providers/file_changes.rs
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/build/target,sharing=locked \

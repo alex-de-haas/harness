@@ -9,6 +9,8 @@ mod delegation;
 mod diagnostics;
 mod engine;
 mod external;
+#[path = "../../../providers/file_changes.rs"]
+mod file_changes;
 mod inputs;
 mod invocation;
 mod links;
@@ -18,6 +20,7 @@ mod pulls;
 mod recovery;
 mod sidebar;
 mod steering;
+mod tool_history;
 mod tools;
 
 use axum::{
@@ -192,6 +195,7 @@ fn router(app: App, dist: PathBuf) -> Router {
         .merge(assistant::routes())
         .merge(delegation::routes())
         .merge(external::routes())
+        .route("/api/diagnostics/mcp", post(diagnostics::mcp))
         .merge(api::routes(app.clone()))
         .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(SetResponseHeaderLayer::overriding(

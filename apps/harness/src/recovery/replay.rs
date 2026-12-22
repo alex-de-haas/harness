@@ -361,6 +361,9 @@ impl Blocks {
                 "inputMetrics",
                 "output",
                 "command",
+                "durationMs",
+                "fileChanges",
+                "toolSource",
             ] {
                 if let Some(v) = data.get(key) {
                     item[key] = v.clone();

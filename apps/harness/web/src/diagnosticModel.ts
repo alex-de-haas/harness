@@ -119,28 +119,3 @@ export function excerpt(text: string, headBytes?: number | null) {
     return [decoder.decode(raw.subarray(0, headBytes)), decoder.decode(raw.subarray(headBytes))]
   } catch { return null }
 }
-
-export function toolDigest(calls: Row[]) {
-  const groups = new Map<string, Row[]>()
-  for (const call of calls) {
-    if (!groups.has(call.name)) groups.set(call.name, [])
-    groups.get(call.name)!.push(call)
-  }
-  const known = (items: Row[]) => items.reduce((sum, item) => sum + (item.tokens ?? 0), 0)
-  function totals(items: Row[]) {
-    const unknown = items.filter(item => item.tokens == null).length
-    const mark = items.some(item => item.tokens != null && item.estimated) ? '≈ ' : ''
-    const tokens = unknown === items.length ? 'н/д' : mark + count(known(items)) + (unknown ? ' (н/д у ' + unknown + ')' : '')
-    return [items.length, items.filter(filters.Ошибки).length, items.filter(filters.Усечения).length,
-      items.filter(filters.Повторы).length, tokens].join(' / ')
-  }
-  const rows = [...groups].map(([name, items]) => ({ name, items, tokens: known(items) }))
-    .sort((a, b) => b.tokens - a.tokens || b.items.length - a.items.length)
-  const summary = [
-    'Инструмент — вызовы / ошибки / усечения / повторы / токены аргументов и результатов',
-    'Всего — ' + totals(calls),
-    ...rows.slice(0, 40).map(({ name, items }) => JSON.stringify(name.slice(0, 160)) + ' — ' + totals(items)),
-  ]
-  if (rows.length > 40) summary.push('Показаны 40 инструментов из ' + rows.length + ' по числу известных токенов.')
-  return summary
-}

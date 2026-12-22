@@ -28,6 +28,8 @@ export type RunOutput = {
   sizeBytes?: number
   url?: string
 }
+export type Lines = { additions: number; deletions: number }
+export type FileEdit = { path: string; kind: 'add' | 'delete' | 'update' | 'unknown'; lines: Lines | null }
 export type Message = {
   id: string
   createdAt?: string
@@ -47,6 +49,12 @@ export type Message = {
   retryable?: boolean
   durationMs?: number
   state?: string
+  commandLabel?: string
+  toolSource?: string
+  fileChanges?: { files: FileEdit[]; fileCount: number; lines: Lines | null; partial: boolean }
+  diagnosticId?: number
+  cleared?: boolean
+  retryId?: string
 }
 export type Queued = Selection & {
   id: string; text: string; reason: string

@@ -3,8 +3,8 @@ import { Activity, ArrowRightLeft, ArrowUp, ChevronDown, Clock3, Pencil, Play, R
 import { toast } from 'sonner'
 import { api, HttpError, read, requestId, save, takeQueuedMessage } from './api'
 import { useAction } from './data'
-import { asSelection, choice, different, initialTarget, isSend, settingsOf } from './model'
-import type { Catalog, ContextMode, History, Profile, Queued, Selection } from './model'
+import { choice, different, initialTarget, isSend, settingsOf } from './model'
+import type { Catalog, ContextMode, History, Queued, Selection } from './model'
 import { Textarea } from './controls'
 import { Badge, Button, IconButton } from './ui'
 import { Picker, Transfer } from './Selection'
@@ -28,11 +28,11 @@ function fit(field: HTMLTextAreaElement) {
   field.style.height = field.scrollHeight + 'px'
 }
 
-function loadDraft(key: string, incoming: string, analysis?: Profile): Draft {
-  if (analysis && incoming) return { text: incoming, selected: asSelection(analysis), mode: 'none', requestId: requestId() }
+function loadDraft(key: string, incoming: string, analysis?: boolean): Draft {
+  if (analysis && incoming) return { text: incoming, mode: 'none', requestId: requestId() }
   let previous: Draft | undefined
   try { previous = JSON.parse(read(key) || 'null') } catch { /* Discard malformed storage. */ }
-  if (!incoming) return previous ?? { mode: 'none', requestId: requestId(), selected: analysis && asSelection(analysis) }
+  if (!incoming) return previous ?? { mode: 'none', requestId: requestId() }
   const text = [previous?.text, incoming].filter(Boolean).join('\n\n')
   return { ...previous, text, mode: 'none', requestId: requestId(), submittedMode: undefined }
 }
@@ -93,24 +93,24 @@ function Queue({ history, catalog, action, busy, limits, edit, locked }: {
 
 type Props = {
   inspect: () => void
-  analysisProfile?: Profile
+  analysis?: boolean
   user: string; history?: History; catalog: Catalog; incoming: string; workspaceId?: string
   refreshCatalog: () => void; openSettings: (section?: string) => void; consume: () => void
   completed: (newId?: string) => void
 }
 
 export function Composer(props: Props) {
-  const analysis = !props.history && props.analysisProfile
-  const key = draftKey(props.user, analysis ? 'analysis:' + (props.workspaceId ?? '') + ':' + analysis.id
+  const analysis = !props.history && props.analysis
+  const key = draftKey(props.user, analysis ? 'analysis:' + (props.workspaceId ?? '')
     : props.history?.chat.id ?? (props.workspaceId ? 'area:' + props.workspaceId : ''))
   return <Editor key={key} storageKey={key} {...props} />
 }
 
-function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key, analysisProfile }: Props & { storageKey: string }) {
+function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key, analysis }: Props & { storageKey: string }) {
   const [taken, setTaken] = useState('')
   const history = snapshot && taken ? { ...snapshot, queue: snapshot.queue.filter(item => item.id !== taken) } : snapshot
   const chat = history?.chat
-  const [draft, setDraft] = useState(() => loadDraft(key, incoming, history ? undefined : analysisProfile))
+  const [draft, setDraft] = useState(() => loadDraft(key, incoming, !history && analysis))
   const shell = history?.draft
   const text = draft.text ?? (shell ? [...shell.appIds.map(id => '@' + id), shell.prompt].join('\n') : '')
   const previous = history?.queue.at(-1) ?? (chat?.connectionId || chat?.model ? chat : undefined)
@@ -138,8 +138,14 @@ function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCata
   const canPrepare = stop && stop.canContinue && !chat?.error && !waiting && !history?.pending?.length &&
     !text && !files.length && !appIds.length && !switching && !draft.fresh
   useEffect(() => {
-    if (incoming) consume()
-  }, [incoming, consume])
+    if (!incoming) return
+    const field = textArea.current
+    if (analysis && field) {
+      field.focus()
+      field.setSelectionRange(field.value.length, field.value.length)
+    }
+    consume()
+  }, [analysis, incoming, consume])
   const keepDraft = !!pendingEdit || !!draft.fresh || !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
   useEffect(() => {
     save(key, keepDraft ? JSON.stringify(draft) : null)

@@ -1,5 +1,96 @@
 use super::*;
 
+#[test]
+fn shell_wrappers_and_arbitrary_arguments_stay_out_of_command_labels() {
+    for (command, label) in [
+        (
+            r#""C:\Program Files\PowerShell\pwsh.exe" -Command "npm run build""#,
+            "npm run build",
+        ),
+        ("/bin/bash -lc 'git status --short'", "git status --short"),
+        ("echo private", "echo …"),
+        ("cargo test -p private", "cargo test -p …"),
+    ] {
+        let tool = json!({"name":"Command","input":{"command":command}});
+        let saved = tool_history::compact(&tool);
+        assert_eq!(api::tool("job", &saved)["commandLabel"], label, "{command}");
+        assert!(!saved.to_string().contains("private"));
+    }
+}
+
+#[tokio::test]
+async fn history_joins_only_root_calls_and_recovers_complete_old_patches() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("history").await;
+    let chat = path.split('/').next_back().unwrap();
+    let job: String = sqlx::query_scalar("SELECT id FROM jobs WHERE chat=?")
+        .bind(chat)
+        .fetch_one(&f.app.db)
+        .await
+        .unwrap();
+    let mut snapshot = json!({"tools":[
+        {"id":"a","name":"Command","state":"failed","input":{"command":"npm test"},"command":{"exitCode":1},"output":"secret"},
+        {"id":"b","name":"FileChange","state":"completed","input":{"changes":[
+            {"path":"src/lib.rs","kind":"add","diff":"secret\nline\n"}]}},
+        {"id":"c","name":"Command","state":"completed","input":{"command":"npm test"}},
+        {"id":"d","name":"FileChange","state":"completed","output":"{\"path\":\"secret\",\"kind\":\"add\",\"diff\":\"a\"}","truncated":true},
+        {"id":"e","name":"FileChange","state":"failed","input":{"changes":[{"path":"secret","kind":"add","diff":"text"}]}},
+        {"id":"f","name":"FileChange","state":"completed","output":"clipped","truncated":true,
+         "fileChanges":{"fileCount":1,"partial":false,"lines":{"additions":8000,"deletions":1},
+            "files":[{"path":"large.rs","kind":"update","lines":{"additions":8000,"deletions":1},"diff":"secret"}]}},
+        {"id":"g","name":"Command","state":"completed","input":{"command":"echo secret"}},
+        {"id":"b","name":"FileChange","state":"completed","source":{"agentId":"child"},"input":{"changes":[{"path":"secret","kind":"delete","diff":"x"}]}}
+    ]});
+    let mut db = f.app.db.acquire().await.unwrap();
+    diagnostics::observe(&mut db, &job, &snapshot)
+        .await
+        .unwrap();
+    drop(db);
+    for tool in snapshot["tools"].as_array_mut().unwrap() {
+        *tool = tool_history::compact(tool);
+    }
+    // Simulate a pre-upgrade compact snapshot.
+    snapshot["tools"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("fileChanges");
+    snapshot["tools"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("commandLabel");
+    sqlx::query("UPDATE jobs SET state='succeeded',snapshot=? WHERE id=?")
+        .bind(snapshot.to_string())
+        .bind(&job)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let history = f.get(&path, "owner", StatusCode::OK).await;
+    let rows = &history["messages"];
+    assert_eq!(rows[1]["commandLabel"], "npm test");
+    assert_eq!(rows[1]["retryId"], rows[3]["id"]);
+    assert_eq!(rows[2]["fileChanges"]["lines"]["additions"], 2);
+    assert_eq!(rows[2]["fileChanges"]["files"][0]["path"], "src/lib.rs");
+    assert!(rows[4]["fileChanges"].is_null());
+    assert!(rows[5]["fileChanges"].is_null());
+    assert_eq!(rows[6]["fileChanges"]["lines"]["additions"], 8000);
+    assert!(!history.to_string().contains("secret"));
+    let detail = format!("{path}/diagnostics/{}", rows[2]["diagnosticId"]);
+    f.get(&detail, "other", StatusCode::NOT_FOUND).await;
+    let full = f.get(&detail, "owner", StatusCode::OK).await;
+    assert!(full["arguments"].as_str().unwrap().contains("secret"));
+    sqlx::query("UPDATE diagnostic_runs SET cleared=1 WHERE job=?")
+        .bind(&job)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let cleared = f.get(&path, "owner", StatusCode::OK).await;
+    assert!(cleared["messages"][2]["fileChanges"].is_null());
+    assert_eq!(
+        cleared["messages"][6]["fileChanges"]["lines"]["additions"],
+        8000
+    );
+}
+
 #[tokio::test]
 async fn diagnostics_are_lazy_owner_scoped_and_follow_chat_deletion() {
     let f = Fixture::new().await;

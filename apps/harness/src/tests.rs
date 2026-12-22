@@ -29,6 +29,7 @@ mod steering_tests;
 mod stream_tests;
 mod timeline_tests;
 mod tool_tests;
+mod usage_tests;
 
 // Only Core and the provider are doubles. The Harness router, SDK, worker and
 // file-backed SQLite store exercise the same paths as a running installation.

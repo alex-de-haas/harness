@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { chooseOption } from './controls'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Preferences } from '../src/Settings'
@@ -113,7 +112,7 @@ it('lets the user clear the default workspace instructions without restoring the
   expect(field.value).toBe('')
 })
 
-it('offers a manual profile for analysis and only drafts aggregate diagnostics, without payload lookups', async () => {
+it('opens a short analysis draft without choosing a profile or loading tool details', async () => {
   const request = vi.fn(async () => Response.json({
     title: 'Проверка памяти',
     turns: [{ id: 'turn', input: 20, output: 100, calls: [
@@ -123,13 +122,10 @@ it('offers a manual profile for analysis and only drafts aggregate diagnostics, 
   }))
   vi.stubGlobal('fetch', request)
   const open = vi.fn()
-  render(<Diagnostics catalog={catalog} onAnalyze={open} chatId="chat" />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Анализ профилем' }))
-  await chooseOption('Профиль', 'Проверка')
-  fireEvent.change(screen.getByLabelText('Задание'), { target: { value: 'Проверь расход' } })
-  expect(open).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: 'Открыть черновик' }))
-  expect(open).toHaveBeenCalledWith('p', expect.stringContaining('Проверь расход'))
-  expect(open.mock.calls[0][1]).toContain('"read_file" — 2 / 1 / 1 / 1')
+  render(<Diagnostics onAnalyze={open} chatId="chat" />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Анализ статистики' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(open).toHaveBeenCalledWith(expect.stringContaining('get_usage_statistics({"chatId":"chat"})'))
+  expect(open.mock.calls[0][0]).not.toMatch(/read_file|Проверка памяти|\n|Сводка/)
   expect(request).toHaveBeenCalledTimes(1)
 })
