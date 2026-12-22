@@ -21,6 +21,24 @@ const question: Decision = {
 
 const dismissTitle = 'Закрыть вопрос без ответа'
 
+it('formats question blocks and labels the controls with the visible question', () => {
+  const text = 'Выберите **режим**\n\n- [План](https://example.test/plan)\n- `gh`'
+  const pick = { ...question.questions![0], multiple: false, text, allowText: true }
+  render(<Respond decision={{ ...question, questions: [pick] }} path="chats/c" refresh={() => {}} />)
+  expect(screen.getByRole('link', { name: 'План' }).closest('li')).toBeTruthy()
+  expect(screen.getByRole('radiogroup', { name: 'Выберите режим План gh' })).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'Ответ · Выберите режим План gh' })).toBeTruthy()
+})
+
+it('does not load remote images or enable raw HTML or scripts in a question', () => {
+  const text = '[Ссылка](javascript:alert) ![Фото](https://example.test/image) <button>Нажать</button>'
+  const { container } = render(<Respond inbox decision={{ ...question, questions: [{ id: 'q', text }] }}
+    path="chats/c" refresh={() => {}} />)
+  expect(container.querySelector('img, a[href^="javascript:"]')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Нажать' })).toBeNull()
+  expect(screen.getByText('Фото')).toBeTruthy()
+})
+
 it.each(['next_turn', 'continue_run'] as const)('dismisses the optional %s question without submitting its draft', async delivery => {
   let release!: (response: Response) => void
   const fetcher = vi.fn<typeof fetch>(() => new Promise<Response>(resolve => { release = resolve }))
