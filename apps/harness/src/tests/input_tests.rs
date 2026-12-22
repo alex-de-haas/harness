@@ -32,6 +32,86 @@ async fn shortcuts_are_private_and_reject_duplicate_aliases() {
 }
 
 #[tokio::test]
+async fn editing_a_queued_prompt_restores_its_inputs_for_one_new_send() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("First").await;
+    let file = f
+        .send(
+            Request::post("/api/inputs/files?name=plan.txt")
+                .header(header::AUTHORIZATION, "Bearer owner")
+                .header("X-Harness-Request", "1")
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(Body::from("plan"))
+                .unwrap(),
+            StatusCode::OK,
+        )
+        .await;
+    let body = json!({"requestId":id(),"text":"Review @shell","appIds":["shell"],
+        "fileIds":[file["id"]],"freshSession":true,"context":"last"});
+    let send = format!("{path}/messages");
+    f.post(&send, "owner", &body, StatusCode::OK).await;
+    let history = f.get(&path, "owner", StatusCode::OK).await;
+    let item = &history["queue"][1];
+    assert_eq!(item["editable"], true);
+    assert_eq!(item["files"], json!([file]));
+    assert_eq!(item["appIds"], body["appIds"]);
+    assert_eq!(item["context"], "last");
+    assert_eq!(item["freshSession"], true);
+    let edit = format!("{path}/queue/{}/edit", item["id"].as_str().unwrap());
+    let request = json!({"requestId":id()});
+    f.post(&edit, "other", &request, StatusCode::NOT_FOUND)
+        .await;
+    sqlx::query("UPDATE input_files SET created=0")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        f.post(&edit, "owner", &request, StatusCode::OK).await;
+    }
+    f.post(
+        &edit,
+        "owner",
+        &json!({"requestId":id()}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    f.post(&send, "owner", &body, StatusCode::OK).await;
+    let after = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(after["queue"], json!([history["queue"][0]]));
+    inputs::sweep(&f.app.db).await.unwrap();
+    let mut edited = body;
+    edited["requestId"] = json!(id());
+    edited["text"] = json!("Edited @shell");
+    f.post(&send, "owner", &edited, StatusCode::OK).await;
+    let resent = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(resent["queue"][1]["files"], item["files"]);
+    assert_eq!(resent["queue"][1]["text"], edited["text"]);
+    assert_ne!(resent["queue"][1]["id"], item["id"]);
+}
+
+#[tokio::test]
+async fn editing_cannot_take_a_prompt_already_claimed_by_the_worker() {
+    let f = Fixture::new().await;
+    let path = f.new_chat("Begin").await;
+    let history = f.get(&path, "owner", StatusCode::OK).await;
+    let job = history["queue"][0]["id"].as_str().unwrap();
+    sqlx::query("UPDATE jobs SET state='starting' WHERE id=?")
+        .bind(job)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    f.post(
+        &format!("{path}/queue/{job}/edit"),
+        "owner",
+        &json!({"requestId":id()}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let after = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(after["messages"][0]["id"], job);
+}
+
+#[tokio::test]
 async fn history_preserves_only_the_apps_attached_to_each_prompt() {
     let f = Fixture::new().await;
     let worker = tokio::spawn(engine::serve(f.app.clone()));

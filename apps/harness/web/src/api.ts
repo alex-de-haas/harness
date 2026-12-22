@@ -57,6 +57,18 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
   return data
 }
 
+export async function takeQueuedMessage(chatPath: string, job: string) {
+  const path = chatPath + '/queue/' + encodeURIComponent(job) + '/edit'
+  const body = { requestId: requestId() }
+  try {
+    await api(path, 'POST', body)
+  } catch (error) {
+    if (error instanceof HttpError && error.status < 500) throw error
+    // The first attempt may already have released the files and removed the row.
+    await api(path, 'POST', body)
+  }
+}
+
 export function sidebarEvents(signal: AbortSignal) {
   return request('sidebar/events', 'GET', undefined, signal, 'text/event-stream')
 }

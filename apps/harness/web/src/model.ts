@@ -48,7 +48,11 @@ export type Message = {
   durationMs?: number
   state?: string
 }
-export type Queued = Selection & { id: string; text: string; reason: string }
+export type Queued = Selection & {
+  id: string; text: string; reason: string
+  editable?: boolean; context?: ContextMode; freshSession?: boolean; awaitingLiveInput?: boolean
+  appIds?: string[]; files?: Message['files']
+}
 export type Question = {
   id: string
   text: string

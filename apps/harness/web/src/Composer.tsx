@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Activity, ArrowRightLeft, ArrowUp, ChevronDown, Clock3, Play, RefreshCcw, RotateCw, Settings2, Square, X } from 'lucide-react'
-import { api, read, requestId, save } from './api'
+import { Activity, ArrowRightLeft, ArrowUp, ChevronDown, Clock3, Pencil, Play, RefreshCcw, RotateCw, Settings2, Square, X } from 'lucide-react'
+import { toast } from 'sonner'
+import { api, read, requestId, save, takeQueuedMessage } from './api'
 import { useAction } from './data'
 import { asSelection, choice, different, initialTarget, isSend, settingsOf } from './model'
 import type { Catalog, ContextMode, History, Profile, Queued, Selection } from './model'
@@ -35,9 +36,19 @@ function loadDraft(key: string, incoming: string, analysis?: Profile): Draft {
   return { ...previous, text, mode: 'none', requestId: requestId(), submittedMode: undefined }
 }
 
-function Queue({ history, catalog, action, busy, limits }: {
+function queueReason(item: Queued, switching: boolean, running: boolean) {
+  if (switching && item.reason === 'Смена исполнителя после текущего запуска') return ''
+  if (item.reason !== 'Ожидает запуска') return item.reason
+  if (!running) return ''
+  if (item.awaitingLiveInput) return 'Агент пока не принимает сообщения'
+  if (item.files?.length) return 'Файлы можно передать только в начале шага'
+  if (item.appIds?.length) return 'Контекст приложений можно передать только в начале шага'
+  return ''
+}
+
+function Queue({ history, catalog, action, busy, limits, edit, locked }: {
   history: History; catalog: Catalog; action: (path: string, method: string) => void; busy: boolean
-  limits: () => void
+  limits: () => void; edit: (item: Queued) => void; locked: boolean
 }) {
   const { queue, chat } = history
   const [expanded, expand] = useState(true)
@@ -48,7 +59,7 @@ function Queue({ history, catalog, action, busy, limits }: {
         onClick={() => expand(!expanded)} aria-expanded={expanded}>
         <ChevronDown className={expanded ? '' : '-rotate-90'} />
         {chat.paused ? 'Очередь на паузе' : 'В очереди'}<Badge className="h-[18px] min-w-[18px] px-1 text-[11px] text-nav">{queue.length}</Badge>
-        {!chat.paused && !capacity && chat.status === 'running' &&
+        {!chat.paused && !capacity && !queue[0]?.awaitingLiveInput && chat.status === 'running' &&
           <span className="queue-hint truncate">По одному после текущего шага</span>}
       </button>
       {capacity && <IconButton title="Лимит одновременных запусков" size="xs" onClick={limits}><Settings2 /></IconButton>}
@@ -61,15 +72,17 @@ function Queue({ history, catalog, action, busy, limits }: {
         const { label, profile } = settingsOf(catalog, item)
         const prior = queue[index - 1] ?? chat
         const switching = !!prior.connectionId && different(item, prior)
-        const reason = item.reason !== 'Ожидает запуска' && !(switching && item.reason === 'Смена исполнителя после текущего запуска')
+        const reason = queueReason(item, switching, chat.status === 'running')
         return <li key={item.id}>
           <span className="w-[17px] shrink-0 text-center text-xs text-muted">{index + 1}</span>
           <div className="min-w-0 flex-1">
             <p className="truncate" title={item.text}>{item.text}</p>
-            {reason && item.reason && <p className="text-xs text-muted">{item.reason}</p>}
+            {reason && <p className="text-xs text-muted">{reason}</p>}
             {switching && <p className="queue-switch"><ArrowRightLeft />Смена исполнителя · {[profile?.name, label].filter(Boolean).join(' · ')}</p>}
           </div>
-          <IconButton title={'Отменить сообщение ' + (index + 1)} size="xs" disabled={busy}
+          {item.editable && <IconButton title={'Редактировать сообщение ' + (index + 1)} size="xs" disabled={locked}
+            onClick={() => edit(item)}><Pencil /></IconButton>}
+          <IconButton className="queue-cancel" title={'Отменить сообщение ' + (index + 1)} size="xs" disabled={busy}
             onClick={() => action('queue/' + encodeURIComponent(item.id), 'DELETE')}><X /></IconButton>
         </li>
       })}
@@ -92,7 +105,9 @@ export function Composer(props: Props) {
   return <Editor key={key} storageKey={key} {...props} />
 }
 
-function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key, analysisProfile }: Props & { storageKey: string }) {
+function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key, analysisProfile }: Props & { storageKey: string }) {
+  const [taken, setTaken] = useState('')
+  const history = snapshot && taken ? { ...snapshot, queue: snapshot.queue.filter(item => item.id !== taken) } : snapshot
   const chat = history?.chat
   const [draft, setDraft] = useState(() => loadDraft(key, incoming, history ? undefined : analysisProfile))
   const shell = history?.draft
@@ -149,6 +164,35 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
     await api(path + '/' + suffix, method)
     completed()
   })
+  const edit = (item: Queued) => {
+    if (locked || !item.editable) return
+    if (text || files.length || appIds.length || draft.fresh) {
+      toast.info('Сначала отправьте или очистите текущий черновик.')
+      textArea.current?.focus()
+      return
+    }
+    menu.close()
+    void run(async () => {
+      try {
+        await takeQueuedMessage(path, item.id)
+        const restored: Draft = {
+          text: item.text, files: item.files, appIds: item.appIds, selected: choice(item),
+          mode: item.context ?? 'none', fresh: item.freshSession, requestId: requestId(),
+        }
+        // Navigation can unmount this editor while the request is in flight.
+        save(key, JSON.stringify(restored))
+        setTaken(item.id)
+        setDraft(restored)
+        requestAnimationFrame(() => {
+          const field = textArea.current
+          field?.focus()
+          field?.setSelectionRange(item.text.length, item.text.length)
+        })
+      } finally {
+        completed()
+      }
+    })
+  }
   const send = () => {
     if (!canSend) return
     menu.close()
@@ -195,7 +239,8 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
         textArea.current?.focus()
       }}>Подготовить сообщение</Button>}
     </section>}
-    {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} limits={() => openSettings('runs')} />}
+    {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy}
+      edit={edit} locked={locked} limits={() => openSettings('runs')} />}
     {(switching || draft.fresh) && <div className="transfer-plan">
       <ArrowRightLeft className="text-active" />
       <Transfer fresh={draft.fresh} mode={draft.mode} change={mode => modify({ mode })} />
