@@ -1,19 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Read the single-image docker save archive directly. Use the digest of the
+# copied manifest so a later tag lookup cannot substitute a different image.
+copy_image() {
+  local arch=$1 destination=$2
+  local archive="docker-archive:$RUNNER_TEMP/images/harness-$arch.tar.gz"
+  skopeo inspect --config "$archive" | jq -e --arg arch "$arch" --arg revision "$GITHUB_SHA" '
+    .os == "linux" and .architecture == $arch and
+    .config.Labels["org.opencontainers.image.revision"] == $revision
+  ' >/dev/null || {
+    echo "::error::Expected a linux/$arch archive for revision $GITHUB_SHA" >&2
+    return 1
+  }
+  skopeo copy --retry-times 3 --format v2s2 --digestfile "$RUNNER_TEMP/$arch.digest" \
+    "$archive" "$destination"
+}
+
+# Exercise the same archive and copy path on unprivileged pull request runners.
+if [[ ${1:-} == --check-archive ]]; then
+  copy_image "$2" "dir:$RUNNER_TEMP/check-image"
+  checksum=$(sha256sum "$RUNNER_TEMP/check-image/manifest.json")
+  test "$(<"$RUNNER_TEMP/$2.digest")" = "sha256:${checksum%% *}"
+  exit 0
+fi
+
 repo=ghcr.io/alex-de-haas/harness
 version=$(jq -er .version apps/harness/manifest.json)
 image="$repo:$version"
 sources=()
 declare -A digests
 for arch in amd64 arm64; do
-  docker load -i "$RUNNER_TEMP/images/harness-$arch.tar.gz"
-  test "$(docker image inspect harness:ci --format '{{.Os}}/{{.Architecture}}')" = "linux/$arch"
-  test "$(docker image inspect harness:ci --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
   source="$repo:sha-$GITHUB_SHA-$arch"
-  docker tag harness:ci "$source"
-  docker push "$source"
-  digest=$(docker buildx imagetools inspect "$source" | awk '$1 == "Digest:" {print $2}')
+  copy_image "$arch" "docker://$source"
+  digest=$(<"$RUNNER_TEMP/$arch.digest")
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
   digests[$arch]=$digest
   sources+=("$repo@$digest")
