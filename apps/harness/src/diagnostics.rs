@@ -8,10 +8,13 @@ use axum::{
 };
 use sqlx::{Row, SqliteConnection};
 
+mod mcp;
 mod migration;
 mod part;
 mod quota;
 mod retention;
+mod statistics;
+pub(crate) use mcp::handle as mcp;
 pub use migration::initialize;
 use part::Part;
 
@@ -280,37 +283,19 @@ async fn area(
         .bind(&id)
         .fetch_one(&mut *tx)
         .await?;
-    let rows = sqlx::query(
-        "WITH members AS (
-            SELECT c.id,c.title,c.updated FROM area_chats ac JOIN chats c ON ac.chat=c.id
-            WHERE ac.area=? AND c.owner=?
-        ), tools AS (
-            SELECT d.job,COUNT(*) AS calls,SUM(d.state='failed') AS errors,
-              SUM(COALESCE(i.tokens,(COALESCE(i.bytes,i.stored)+3)/4,0)
-                  +COALESCE(o.tokens,(COALESCE(o.bytes,o.stored)+3)/4,0)) AS tokens
-            FROM members m JOIN jobs j ON j.chat=m.id JOIN diagnostic_calls d ON d.job=j.id
-            LEFT JOIN diagnostic_parts i ON i.call=d.seq AND i.side='input'
-            LEFT JOIN diagnostic_parts o ON o.call=d.seq AND o.side='output'
-            GROUP BY d.job
-        ), usage AS (
-            SELECT t.chat,t.id,t.estimated_usage,
-              CASE WHEN typeof(t.input_tokens)='integer' AND t.input_tokens>=0
-                    AND typeof(t.output_tokens)='integer' AND t.output_tokens>=0
-                    THEN t.input_tokens+t.output_tokens END AS reported,
-              (t.prompt_bytes+3)/4 + COALESCE(d.tokens,0) + (t.reply_bytes+3)/4 AS estimate,
-              COALESCE(d.calls,json_array_length(t.snapshot,'$.tools')) AS calls,
-              COALESCE(d.errors,(SELECT COUNT(*) FROM json_each(t.snapshot,'$.tools')
-                  WHERE type='object' AND json_extract(value,'$.state')='failed')) AS errors
-            FROM members m JOIN diagnostic_turns t ON m.id=t.chat LEFT JOIN tools d ON d.job=t.id
-        )
-        SELECT m.id,m.title,COUNT(u.id) AS turns,
-            COALESCE(SUM(COALESCE(u.reported,u.estimate)),0) AS tokens,
-            MAX(u.id IS NOT NULL AND (u.estimated_usage OR u.reported IS NULL)) AS estimated,
+    let rows = sqlx::query(concat!(
+        include_str!("diagnostics/usage.sql"),
+        "SELECT m.id,m.title,COUNT(u.id) AS turns,
+            COALESCE(SUM(u.input+u.output),0) AS tokens,
+            COALESCE(MAX(u.estimated),0) AS estimated,
             COALESCE(SUM(u.calls),0) AS calls,COALESCE(SUM(u.errors),0) AS errors
         FROM members m LEFT JOIN usage u ON u.chat=m.id GROUP BY m.id ORDER BY m.updated DESC",
-    )
-    .bind(&id)
+    ))
     .bind(&actor.user)
+    .bind(None::<&str>)
+    .bind(&id)
+    .bind(0_i64)
+    .bind(i64::MAX)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -192,6 +192,7 @@ fn router(app: App, dist: PathBuf) -> Router {
         .merge(assistant::routes())
         .merge(delegation::routes())
         .merge(external::routes())
+        .route("/api/diagnostics/mcp", post(diagnostics::mcp))
         .merge(api::routes(app.clone()))
         .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(SetResponseHeaderLayer::overriding(
