@@ -118,7 +118,7 @@ Attach repositories to the workspace before sending a prompt to give Codex a sta
 
 ### External clients through Core
 
-Harness 0.12.0 publishes the `agent-sessions` and `conversation-history` interfaces to Core. Use Core's MCP tools with the `haas.harness` installation and the `default` provider key. Harness validates each mediated request with Core and limits results to the authenticated administrator's own chats. Since 0.24.0, Harness also provides a read-only MCP tool for diagnostics.
+Harness 0.12.0 publishes the `agent-sessions` and `conversation-history` interfaces to Core. Use Core's MCP tools with the `haas.harness` installation and the `default` provider key. Harness validates each mediated request with Core and limits results to the authenticated administrator's own chats. Since 0.25.0, Harness also provides a read-only MCP tool for diagnostics.
 
 - List sessions, inspect a run or request cancellation. An accepted stop remains pending until the provider confirms it.
 - To start a new chat, either enable MCP launch on a profile or, in Harness 0.15.0 with Core 0.199.0 or later, approve an individual connection under **Настройки → Запуски → Запуск через MCP без профиля**. Direct access is off by default for each user. Revoking a connection invalidates its pending launches even if you grant access again.
