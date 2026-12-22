@@ -54,6 +54,71 @@ async function mock(page) {
 const btn = (page, name) => page.getByRole('button', { name, exact: true })
 const input = page => page.getByRole('textbox', { name: 'Сообщение' })
 
+for (const width of [320, 1366]) {
+  test('compact call history with partial totals at ' + width + 'px', async ({ page }) => {
+    await mock(page)
+    const lines = { additions: 14, deletions: 6 }
+    const path = 'src/chat/Timeline.tsx'
+    const edit = { text: 'FileChange', durationMs: 74, diagnosticId: 7, fileChanges: {
+      fileCount: 1, partial: false, lines, files: [{ path, kind: 'update', lines }],
+    } }
+    const calls = [
+      { text: 'mcp_1234567890abcdef__get_workspace', toolSource: 'core', durationMs: 78 },
+      { text: 'Command', commandLabel: 'rg --files', durationMs: 89 }, edit,
+      { text: 'Command', commandLabel: 'npm test', durationMs: 1600, failed: true, state: 'failed', retryId: 'run:tool:5' },
+      { text: 'FileChange' },
+      { text: 'Command', commandLabel: 'npm test', durationMs: 1120 },
+      ...Array.from({ length: 27 }, () => ({ text: 'long_tool_name_'.repeat(5), durationMs: 108 })),
+    ]
+    const history = {
+      chat: { ...target, id: 'c1', title: 'Проверка', status: 'idle' }, queue: [],
+      messages: [
+        { id: 'run', role: 'user', text: 'Проверь поиск' },
+        ...calls.map((call, i) => ({ id: 'run:tool:' + i, role: 'tool', state: 'completed', ...call })),
+        { id: 'run:result', role: 'assistant', text: 'Готово' },
+      ],
+    }
+    await page.route('**/api/chats/c1', route => route.fulfill({ json: history }))
+    let reads = 0
+    await page.route('**/api/chats/c1/diagnostics/7', route => {
+      reads++
+      return route.fulfill({ json: { arguments: JSON.stringify({ changes: [{ path, diff: '@@ -1 +1 @@\n-old\n+new' }] }) } })
+    })
+    await page.setViewportSize({ width, height: 820 })
+    await page.emulateMedia({ colorScheme: width === 320 ? 'dark' : 'light' })
+    await page.goto((width === 320 ? '/assistant' : '/') + '?chat=c1')
+    const heading = page.locator('.tool summary')
+    await expect(heading).toContainText('Вызовы инструментов · 33')
+    await expect(heading).toContainText('частично')
+    await heading.press('Enter')
+    const rows = page.locator('.call-row')
+    await expect(rows).toHaveCount(33)
+    await expect(heading).toBeInViewport()
+    await expect(rows.first()).toContainText('get_workspace')
+    await expect(rows.nth(2)).toContainText('+14')
+    await expect(rows.nth(2)).not.toContainText('74 мс')
+    await expect(rows.nth(3)).not.toHaveText(/Ошибка/)
+    await expect(rows.nth(3).locator('[aria-label="Ошибка"]')).toBeVisible()
+    await expect(rows.nth(4)).toContainText('Нет данных')
+    expect(reads).toBe(0)
+    await rows.nth(2).press('Enter')
+    await expect(page.getByText('Фрагмент правки')).toBeVisible()
+    await expect(page.getByText('74 мс')).toBeVisible()
+    expect(reads).toBe(1)
+    expect(await page.locator('.tool').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await heading.evaluate(el => el.scrollIntoView({ block: 'start' }))
+    await page.screenshot({path: 'test-results/calls-' + width + '.png'})
+    await rows.nth(3).click()
+    await page.getByRole('button', { name: 'Перейти к повторному запуску №6' }).click()
+    await expect(rows.nth(5)).toBeFocused()
+    await expect(rows.nth(5)).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(rows.nth(5)).toHaveAttribute('aria-expanded', 'false')
+    await page.keyboard.press('Escape')
+    await expect(rows.first()).toBeHidden()
+  })
+}
+
 test('history and stop stay usable without a catalog, but disappear if access is revoked', async ({page}) => {
   await mock(page)
   await page.route('**/api/connections', route => route.fulfill({ status: 503, json: {error:'Нет ответа'} }))

@@ -769,8 +769,7 @@ async fn save(
     }
     if let Some(tools) = compact["tools"].as_array_mut() {
         for tool in tools {
-            *tool = json!({"id":tool["id"],"name":tool["name"],"state":tool["state"],"source":tool["source"],
-                "durationMs":tool["command"]["durationMs"].as_u64().or_else(||tool["durationMs"].as_u64())});
+            *tool = tool_history::compact(tool);
         }
     }
     let data = compact.to_string();

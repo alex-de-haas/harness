@@ -15,6 +15,7 @@ mod tools;
 #[derive(Default)]
 pub(super) struct Projection {
     started: HashSet<String>,
+    file_started: HashMap<String, std::time::Instant>,
     done: HashSet<String>,
     pub agents: agents::Agents,
     images: images::Images,
@@ -26,6 +27,20 @@ fn identifier(prefix: &str, id: &str) -> String {
 
 fn event(kind: &str, data: Value) -> Value {
     json!({"type":kind,"data":data,"source":{"agentId":"root"}})
+}
+
+#[test]
+fn file_duration_requires_a_start_notification() {
+    let mut projection = Projection::default();
+    let home = std::path::Path::new(".");
+    let mut params =
+        json!({"item":{"id":"a","type":"fileChange","status":"completed","changes":[]}});
+    projection.observe("item/started", &params, home);
+    let timed = projection.observe("item/completed", &params, home);
+    assert!(timed[0]["data"]["durationMs"].is_u64());
+    params["item"]["id"] = json!("b");
+    let untimed = projection.observe("item/completed", &params, home);
+    assert!(untimed[1]["data"]["durationMs"].is_null());
 }
 
 fn question(params: &Value) -> Option<Value> {
@@ -175,10 +190,20 @@ impl Projection {
             name if tools::recognized(name) => {
                 let call_id = identifier("t", id);
                 if self.started.insert(id.to_owned()) {
+                    if name == "fileChange" && !completed {
+                        self.file_started
+                            .insert(id.to_owned(), std::time::Instant::now());
+                    }
                     events.push(tools::start(item, &call_id));
                 }
                 if completed {
-                    events.push(tools::end(item, &call_id));
+                    let mut end = tools::end(item, &call_id);
+                    if let Some(start) = self.file_started.remove(id)
+                        && end["data"]["durationMs"].is_null()
+                    {
+                        end["data"]["durationMs"] = json!(start.elapsed().as_millis());
+                    }
+                    events.push(end);
                     if name == "collabAgentToolCall" && item["senderThreadId"] == params["threadId"]
                     {
                         events.extend(self.agents.observe(item, &call_id));

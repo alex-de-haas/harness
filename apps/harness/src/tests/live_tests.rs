@@ -16,12 +16,14 @@ pub(super) fn events(uri: Uri) -> Response {
         (
             5,
             "tool.started",
-            json!({"toolCallId":"t","name":"read","state":"running","input":"secret arguments"}),
+            json!({"toolCallId":"t","name":"FileChange","state":"running","input":"secret arguments"}),
         ),
         (
             6,
             "tool.completed",
-            json!({"toolCallId":"t","state":"completed","output":"secret output"}),
+            json!({"toolCallId":"t","state":"completed","durationMs":27,"output":"secret output",
+                "fileChanges":{"fileCount":1,"partial":false,"lines":{"additions":9,"deletions":3},
+                    "files":[{"path":"src/lib.rs","kind":"update","lines":{"additions":9,"deletions":3}}]}}),
         ),
         (
             7,
@@ -98,8 +100,11 @@ async fn live_frames_resume_from_the_owned_checkpoint_without_mutating_the_run()
     assert_eq!(frames[0]["message"]["streaming"], true);
     assert_eq!(frames[0]["message"]["text"], "Hi again\nnext");
     assert_eq!(frames[1]["message"]["id"], "live:tool:\"t\"");
-    assert_eq!(frames[1]["message"]["text"], "read");
+    assert_eq!(frames[1]["message"]["text"], "FileChange");
+    assert!(frames[1]["message"]["fileChanges"].is_null());
     assert_eq!(frames[2]["message"]["state"], "completed");
+    assert_eq!(frames[2]["message"]["durationMs"], 27);
+    assert_eq!(frames[2]["message"]["fileChanges"]["lines"]["additions"], 9);
     assert_eq!(frames[3]["message"]["text"], "Final");
     assert_eq!(frames[3]["message"]["streaming"], false);
     let saved: String = sqlx::query_scalar("SELECT snapshot FROM jobs WHERE id='live'")
