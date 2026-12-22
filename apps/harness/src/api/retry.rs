@@ -187,7 +187,8 @@ pub(super) async fn candidate(
            AND NOT EXISTS(SELECT 1 FROM external_launches WHERE job=j.id)
            AND NOT EXISTS(SELECT 1 FROM delegated_chats WHERE job=j.id)
            AND NOT EXISTS(SELECT 1 FROM area_chats m JOIN areas a ON a.id=m.area WHERE m.chat=c.id
-               AND (a.completed=1 OR a.deletion IS NOT NULL OR a.preparing IS NOT NULL))",
+               AND (a.completed=1 OR a.deletion IS NOT NULL OR a.preparing IS NOT NULL
+                    OR EXISTS(SELECT 1 FROM area_workflows WHERE area=a.id)))",
     )
     .bind(owner)
     .bind(chat)

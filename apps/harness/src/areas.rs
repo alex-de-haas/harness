@@ -12,6 +12,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 pub mod discovery;
 mod operations;
 mod repositories;
+mod workflow;
 
 // Use the platform resource ID only as a key for the component picker.
 // Core source is never represented by an installed application binding.
@@ -147,6 +148,13 @@ pub async fn check_submit(
             .fetch_one(&mut *db)
             .await?;
         require_idle(&row)?;
+        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM area_workflows WHERE area=?)")
+            .bind(area)
+            .fetch_one(&mut *db)
+            .await?
+        {
+            return Err(conflict("Повторите изменение статуса рабочей области"));
+        }
         if row.get::<bool, _>("completed") {
             return Err(conflict("Сначала возобновите рабочую область"));
         }
@@ -214,7 +222,9 @@ async fn change(
     if chat.is_some() && completed.unwrap_or(row.get("completed")) {
         return Err(conflict("Сначала возобновите область"));
     }
-    if name.is_some() && (chat.is_some() || completed.is_some()) {
+    if name.is_some() && (chat.is_some() || completed.is_some())
+        || chat.is_some() && completed.is_some()
+    {
         return Err(bad());
     }
     if let (Some(name), Ok(_)) = (name, core(&row)) {
@@ -228,9 +238,19 @@ async fn change(
             .await?;
         app.views.invalidate().await;
     }
+    if let (Some(done), Ok(core)) = (completed, core(&row)) {
+        workflow::change(&app, &a, &area, core, done).await?;
+        app.views.invalidate().await;
+    }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if completed == Some(true) {
-        operations::ensure_quiet(&mut tx, &area, true).await?
+        operations::ensure_quiet(&mut tx, &area, true).await?;
+    }
+    if completed.is_some() {
+        sqlx::query("DELETE FROM area_workflows WHERE area=?")
+            .bind(&area)
+            .execute(&mut *tx)
+            .await?;
     }
     if let Some(chat) = chat {
         link(&mut tx, &a.user, &area, chat).await?

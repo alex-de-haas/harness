@@ -12,6 +12,12 @@ CREATE TABLE IF NOT EXISTS area_chats (
 );
 CREATE INDEX IF NOT EXISTS area_members ON area_chats(area);
 
+-- An interrupted workflow request is retried at its original revision.
+CREATE TABLE IF NOT EXISTS area_workflows (
+    area TEXT PRIMARY KEY REFERENCES areas(id) ON DELETE CASCADE,
+    request TEXT NOT NULL, revision INTEGER NOT NULL, action TEXT NOT NULL
+);
+
 -- A native provider may allocate worktrees through Core MCP during a run.
 CREATE TABLE IF NOT EXISTS area_discovery (
     job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
