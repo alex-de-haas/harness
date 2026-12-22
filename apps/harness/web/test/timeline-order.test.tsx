@@ -1,10 +1,32 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { Timeline } from '../src/Timeline'
+import { ToolCalls } from '../src/ToolCalls'
 import type { History, Message } from '../src/model'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+it('refreshes an open live result once when history confirms the same diagnostic', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ output: null }))
+    .mockResolvedValueOnce(Response.json({ output: 'Saved output' }))
+  vi.stubGlobal('fetch', fetch)
+  const item: Message = { id: 'tool', role: 'tool', text: 'Command', diagnosticId: 7, state: 'completed' }
+  const calls = (preview?: boolean) => <ToolCalls chat="c" group={[{ ...item, preview }]}
+    inspect={() => {}} onResize={() => {}} />
+  const { container, rerender, findByText } = render(calls(true))
+  fireEvent.click(container.querySelector('summary')!)
+  fireEvent.click(container.querySelector('.call-row')!)
+  await findByText('Ожидаем сохранения результата…')
+  rerender(calls())
+  await findByText('Saved output')
+  rerender(calls())
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/chats/c/diagnostics/7'))
+})
 
 it('keeps an inspected call open as the first reply arrives and the live frame is saved', () => {
   const history: History = {

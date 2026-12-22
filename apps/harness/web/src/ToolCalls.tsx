@@ -188,7 +188,8 @@ export function ToolCalls({ group, chat, inspect, onResize, className }: Props) 
                 kind === 'file' && !item.failed ? <Delta lines={item.fileChanges?.lines} partial={item.fileChanges?.partial} /> :
                 <span className="text-xs whitespace-nowrap text-muted">{item.durationMs != null ? duration(item.durationMs) : '—'}</span>}
             </button>
-            {open && <div id={id}><CallDetail key={[item.state, item.diagnosticId, item.cleared].join(':')}
+            {/* A live completion can precede the diagnostic write even when its ID is already known. */}
+            {open && <div id={id}><CallDetail key={[item.state, item.diagnosticId, item.cleared, !!item.preview].join(':')}
               item={item} chat={chat} index={index} retry={retry} jump={() => jump(group[retry].id)} /></div>}
           </li>
         })}
