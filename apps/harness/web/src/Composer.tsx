@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Activity, ArrowRightLeft, ArrowUp, ChevronDown, Clock3, Pencil, Play, RefreshCcw, RotateCw, Settings2, Square, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, read, requestId, save, takeQueuedMessage } from './api'
+import { api, HttpError, read, requestId, save, takeQueuedMessage } from './api'
 import { useAction } from './data'
 import { asSelection, choice, different, initialTarget, isSend, settingsOf } from './model'
 import type { Catalog, ContextMode, History, Profile, Queued, Selection } from './model'
@@ -16,6 +16,7 @@ import './composer.css'
 
 // Undefined text follows Shell's draft. An explicit empty string is a local edit.
 type Draft = {
+  pendingEdit?: { item: Queued; requestId: string }
   fresh?: boolean
   text?: string; selected?: Selection; mode: ContextMode; requestId: string; submittedMode?: ContextMode
   appIds?: string[]; files?: Attachment[]
@@ -117,7 +118,9 @@ function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCata
   const switching = !!previous && different(selected, previous)
   const { connection, valid } = settingsOf(catalog, selected)
   const textArea = useRef<HTMLTextAreaElement>(null)
-  const { run, busy } = useAction()
+  const { run, busy: working } = useAction()
+  const { pendingEdit } = draft
+  const busy = working || !!pendingEdit
   const path = chat ? 'chats/' + encodeURIComponent(chat.id) : 'chats'
   const running = chat?.status === 'running'
   const files = draft.files ?? []
@@ -137,7 +140,7 @@ function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCata
   useEffect(() => {
     if (incoming) consume()
   }, [incoming, consume])
-  const keepDraft = !!draft.fresh || !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
+  const keepDraft = !!pendingEdit || !!draft.fresh || !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
   useEffect(() => {
     save(key, keepDraft ? JSON.stringify(draft) : null)
   }, [key, draft, keepDraft])
@@ -172,27 +175,51 @@ function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCata
       return
     }
     menu.close()
+    // Verify the recovery copy before asking the server to remove the job.
+    const next = { ...draft, pendingEdit: { item, requestId: requestId() } }
+    const saved = JSON.stringify(next)
+    save(key, saved)
+    if (read(key) !== saved) {
+      toast.error('Не удалось сохранить черновик. Сообщение осталось в очереди.')
+      return
+    }
+    setDraft(next)
+  }
+  const resumeEdit = () => {
+    if (!pendingEdit) return
+    const { item, requestId: editId } = pendingEdit
     void run(async () => {
       try {
-        await takeQueuedMessage(path, item.id)
-        const restored: Draft = {
-          text: item.text, files: item.files, appIds: item.appIds, selected: choice(item),
-          mode: item.context ?? 'none', fresh: item.freshSession, requestId: requestId(),
-        }
-        // Navigation can unmount this editor while the request is in flight.
-        save(key, JSON.stringify(restored))
+        await takeQueuedMessage(path, item.id, editId)
         setTaken(item.id)
-        setDraft(restored)
+        setDraft({
+          text: [item.text, draft.text].filter(Boolean).join('\n\n'),
+          files: item.files, appIds: item.appIds, selected: choice(item),
+          mode: item.context ?? 'none', fresh: item.freshSession, requestId: requestId(),
+        })
         requestAnimationFrame(() => {
           const field = textArea.current
           field?.focus()
           field?.setSelectionRange(item.text.length, item.text.length)
         })
+      } catch (error) {
+        // Only a definitive refusal rules out a committed edit with a lost receipt.
+        if (error instanceof HttpError && [400, 404, 409, 413, 422].includes(error.status)) {
+          setDraft({ ...draft, pendingEdit: undefined })
+        }
+        throw error
       } finally {
         completed()
       }
     })
   }
+  const reconcileEdit = useEffectEvent(resumeEdit)
+  useEffect(() => {
+    if (!pendingEdit) return
+    reconcileEdit()
+    window.addEventListener('online', reconcileEdit)
+    return () => window.removeEventListener('online', reconcileEdit)
+  }, [pendingEdit])
   const send = () => {
     if (!canSend) return
     menu.close()
@@ -241,6 +268,12 @@ function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCata
     </section>}
     {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy}
       edit={edit} locked={locked} limits={() => openSettings('runs')} />}
+    {pendingEdit && <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-muted">
+      {working ? 'Возвращаем сообщение в черновик…' : <>
+        Не удалось подтвердить перенос в черновик.
+        <Button variant="outline" size="sm" onClick={resumeEdit}>Повторить</Button>
+      </>}
+    </div>}
     {(switching || draft.fresh) && <div className="transfer-plan">
       <ArrowRightLeft className="text-active" />
       <Transfer fresh={draft.fresh} mode={draft.mode} change={mode => modify({ mode })} />
@@ -270,7 +303,7 @@ function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCata
         </div>
         <div className="compose-send">
           <Dictation target={textArea} disabled={busy || menu.uploading} active={setRecording} insert={menu.insert} />
-          {running && <IconButton title="Остановить агента" className="stop-run" variant="outline" disabled={busy}
+          {running && <IconButton title="Остановить агента" className="stop-run" variant="outline" disabled={working}
             onClick={() => action('stop', 'POST')}><Square /></IconButton>}
           <IconButton title={waiting ? 'Добавить в очередь' : 'Отправить'} aria-label="Отправить"
             className="send" variant="primary" onClick={send} disabled={!canSend}><ArrowUp /></IconButton>

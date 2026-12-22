@@ -202,6 +202,39 @@ for (const [view, width] of [['/assistant', 360], ['/', 1366]]) {
   })
 }
 
+test('recover a queued edit in the sidebar after losing the receipt, reloading and reconnecting', async ({ page }) => {
+  const calls = await mock(page)
+  const history = {
+    chat: { ...target, id: 'c1', title: 'Проверка', status: 'running' }, messages: [],
+    queue: [{ id: 'j1', ...target, text: 'Уточни детали', editable: true, reason: 'Ожидает запуска' }],
+  }
+  const attempts = []
+  let online = false
+  await page.route('**/api/chats/c1', route => route.fulfill({ json: history }))
+  await page.route('**/api/chats/c1/queue/j1/edit', async route => {
+    attempts.push(route.request().postDataJSON().requestId)
+    history.queue = []
+    if (!online) return route.abort('connectionreset')
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.setViewportSize({ width: 360, height: 760 })
+  await page.goto('/assistant?chat=c1')
+  await btn(page, 'Редактировать сообщение 1').click()
+  await expect(btn(page, 'Повторить')).toBeVisible()
+  await expect(input(page)).not.toBeEditable()
+  await expect(btn(page, 'Отправить')).toBeDisabled()
+  await page.reload()
+  await expect(btn(page, 'Повторить')).toBeVisible()
+  await expect(page.locator('.turn-queue')).toHaveCount(0)
+  online = true
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(input(page)).toHaveValue('Уточни детали')
+  await expect(input(page)).toBeEditable()
+  expect(attempts[0]).toBeTruthy()
+  expect(new Set(attempts).size).toBe(1)
+  expect(calls).toEqual([])
+})
+
 test('running chat, switch, decision, stop, cancel', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/?chat=c1')

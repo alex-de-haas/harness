@@ -57,9 +57,9 @@ export async function api<T = void>(path: string, method = 'GET', body?: unknown
   return data
 }
 
-export async function takeQueuedMessage(chatPath: string, job: string) {
+export async function takeQueuedMessage(chatPath: string, job: string, editId: string) {
   const path = chatPath + '/queue/' + encodeURIComponent(job) + '/edit'
-  const body = { requestId: requestId() }
+  const body = { requestId: editId }
   try {
     await api(path, 'POST', body)
   } catch (error) {
