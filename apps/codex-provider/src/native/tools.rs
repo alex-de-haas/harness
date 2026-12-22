@@ -110,12 +110,23 @@ pub(super) fn end(item: &Value, id: &str) -> Value {
         _ if item["type"] == "webSearch" => "completed",
         _ => "unknown",
     };
+    let changes =
+        (item["type"] == "fileChange" && state == "completed" && item["truncated"] != true)
+            .then(|| {
+                item["changes"]
+                    .as_array()
+                    .and_then(|files| crate::file_changes::Changes::collect(files))
+            })
+            .flatten();
     let (text, metrics) = preview(&output(item));
     let clipped = metrics["headBytes"].is_number()
         || item["truncated"] == true
         || item["aggregatedOutputTruncated"] == true;
     let mut data = json!({"toolCallId":id,"name":name(item),"state":state,
         "output":text,"outputMetrics":metrics,"truncated":clipped});
+    if let Some(summary) = changes {
+        data["fileChanges"] = json!(summary);
+    }
     if command {
         data["command"] = json!({"status":state});
         if let Some(code) = item["exitCode"].as_i64() {
@@ -129,6 +140,25 @@ pub(super) fn end(item: &Value, id: &str) -> Value {
         }
     }
     event("tool.completed", data)
+}
+
+#[test]
+fn completed_file_counts_survive_clipping_and_rejected_patches_do_not_count() {
+    let mut item = json!({"type":"fileChange","status":"completed","changes":[
+        {"kind":{"type":"add"},"path":"src/a","diff":"abc\n".repeat(3000)},
+        {"kind":{"type":"update"},"path":"src/b","diff":"@@ -1 +1 @@\n-a\n+b\n"}
+    ]});
+    let event = end(&item, "change");
+    let data = &event["data"];
+    assert_eq!(data["truncated"], true);
+    assert_eq!(
+        data["fileChanges"]["lines"],
+        json!({"additions":3001,"deletions":1})
+    );
+    assert_eq!(data["fileChanges"]["files"][1]["lines"]["deletions"], 1);
+    assert!(!data["fileChanges"].to_string().contains("abc"));
+    item["status"] = json!("declined");
+    assert!(end(&item, "change")["data"]["fileChanges"].is_null());
 }
 
 #[test]

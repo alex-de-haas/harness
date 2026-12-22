@@ -39,6 +39,19 @@ When embedded, Harness follows the Shell theme as it changes. In a separate wind
 
 ### Reading a turn
 
+Open **Вызовы инструментов** to see commands, file edits and other calls in execution order.
+The header adds up known durations and the lines changed by successful edits in this group.
+Editing the same file twice counts both operations. Missing line counts appear as **Нет данных**,
+and **частично** marks a subtotal. Open a row to inspect the retained details. Clearing diagnostic
+texts removes those excerpts. The compact history keeps the file summaries for new edits.
+The row shows recognized command names and common options. Open it for the original command
+when available. Full arguments and output stay out of the chat feed and exported history.
+
+Codex Provider 0.4.0 counts lines before shortening diagnostic text. A multi-file call shows up
+to 24 paths and includes every known file in its total. Older conversations use complete,
+retained diagnostic fragments when available. Clearing those fragments also removes any
+counts derived solely from them.
+
 Harness follows a running provider from its saved event cursor even when the chat is closed. Harness keeps a healthy stream open across snapshot checks while the grant, provider and run generation stay the same. Tabs with the same user grant and checkpoint share that stream. When the stream already covers the saved interval, Harness reuses its events to restore message and tool order. Text and tool events reach the open chat immediately. Harness checks the provider snapshot within 8 seconds of progress or after 30 seconds of silence. Decisions, run state changes, new outputs, stop and manual checks wake the worker early. Only a confirmed snapshot can release the execution slot.
 
 After an unexpected disconnect or a gap Harness immediately checks the same run and uses 3-second snapshot checks for 30 seconds before trying the stream again. Startup, ambiguous admissions, interrupted runs and stops retain their existing recovery paths. The browser continues to reconcile saved history, with slower reads while a shared feed is connected.

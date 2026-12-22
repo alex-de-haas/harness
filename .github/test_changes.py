@@ -66,6 +66,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(select(["providers/runtime/cli.rs"], None, None),
                          {"claude-code-provider", "ollama-provider"})
         self.assertEqual(select(["Dockerfile", ".dockerignore"], None, None), {"harness"})
+        self.assertEqual(select(["providers/file_changes.rs"], None, None), {"harness", "codex-provider"})
         self.assertEqual(select([".github/changes.py"], None, None, runtime_only=True), set())
 
     def test_own_version_and_transitive_lock_changes(self):

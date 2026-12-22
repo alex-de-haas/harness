@@ -9,7 +9,7 @@
     "repository": "https://github.com/alex-de-haas/harness.git",
     "branch": "main",
     "manifestPath": "apps/harness/manifest.json",
-    "paths": ["apps/harness","Cargo.toml","Cargo.lock","Dockerfile",".dockerignore","apps/codex-provider/Cargo.toml","apps/codex-provider/src/main.rs","apps/claude-code-provider/Cargo.toml","apps/claude-code-provider/src/main.rs","apps/ollama-provider/Cargo.toml","apps/ollama-provider/src/main.rs"]
+    "paths": ["apps/harness","Cargo.toml","Cargo.lock","providers/file_changes.rs","Dockerfile",".dockerignore","apps/codex-provider/Cargo.toml","apps/codex-provider/src/main.rs","apps/claude-code-provider/Cargo.toml","apps/claude-code-provider/src/main.rs","apps/ollama-provider/Cargo.toml","apps/ollama-provider/src/main.rs"]
   },
   "runtimeProfiles": [
     { "key": "docker", "type": "docker", "default": true },
