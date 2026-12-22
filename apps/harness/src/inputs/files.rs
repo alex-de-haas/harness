@@ -3,6 +3,14 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub(super) const MAX: usize = 25 * 1024 * 1024;
 const CHUNK: usize = 512 * 1024;
+const DRAFT_LIMIT: i64 = 128 * 1024 * 1024;
+
+fn draft_limit() -> Problem {
+    Problem(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "В черновиках можно хранить до 128 МБ файлов.",
+    )
+}
 
 #[derive(serde::Deserialize)]
 pub(super) struct Metadata {
@@ -41,7 +49,7 @@ pub(super) async fn stage(
     let result = sqlx::query(
         "INSERT INTO input_files(id,owner,name,mime,digest,data)
         SELECT ?,?,?,?,?,? WHERE (SELECT COALESCE(SUM(length(data)),0) FROM input_files
-        WHERE owner=? AND job IS NULL) + ? <= 134217728",
+        WHERE owner=? AND job IS NULL) + ? <= ?",
     )
     .bind(&id)
     .bind(&a.user)
@@ -51,17 +59,38 @@ pub(super) async fn stage(
     .bind(data.as_ref())
     .bind(&a.user)
     .bind(data.len() as i64)
+    .bind(DRAFT_LIMIT)
     .execute(&app.db)
     .await?;
     if result.rows_affected() != 1 {
-        return Err(Problem(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "В черновиках можно хранить до 128 МБ файлов.",
-        ));
+        return Err(draft_limit());
     }
     Ok(Json(
         json!({"id":id,"name":name,"sizeBytes":data.len(),"mediaType":mime}),
     ))
+}
+
+// The caller holds the queue write transaction. Overflow rolls back both
+// the transfer to draft storage and the removal of the queued prompt.
+pub async fn release_files(db: &mut sqlx::SqliteConnection, owner: &str, job: &str) -> Result<()> {
+    let moved =
+        sqlx::query("UPDATE input_files SET job=NULL,created=unixepoch() WHERE job=? AND owner=?")
+            .bind(job)
+            .bind(owner)
+            .execute(&mut *db)
+            .await?;
+    if moved.rows_affected() > 0 {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT sum(length(data)) FROM input_files WHERE owner=? AND job IS NULL",
+        )
+        .bind(owner)
+        .fetch_one(db)
+        .await?;
+        if total > DRAFT_LIMIT {
+            return Err(draft_limit());
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn discard(

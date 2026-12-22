@@ -74,7 +74,7 @@
 }
 .compose-send .stop-run { background: var(--color-soft); color: var(--color-nav); }
 .compose-send .stop-run svg { width: 13px; height: 13px; fill: currentColor; }
-.compose-send .stop-run:hover, .turn-queue li button:hover { color: var(--color-danger); background: color-mix(in srgb, currentColor 9%, transparent); }
+.compose-send .stop-run:hover, .turn-queue .queue-cancel:hover { color: var(--color-danger); background: color-mix(in srgb, currentColor 9%, transparent); }
 .compose-send .send svg { width: 18px; height: 18px; stroke-width: 2.2; }
 .compose-send .send:disabled { opacity: .76; }
 

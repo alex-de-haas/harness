@@ -781,6 +781,9 @@ async fn save(
     }
     let mut refresh_sources = false;
     if changed.rows_affected() > 0 {
+        if state == "running" {
+            steering::reconsider(&mut tx, job, snapshot).await?;
+        }
         diagnostics::observe(&mut tx, job, snapshot).await?;
         refresh_sources = areas::discovery::observe(&mut tx, job, snapshot, state).await?;
         let problem = (state == "failed").then(|| api::retry::problem(snapshot));

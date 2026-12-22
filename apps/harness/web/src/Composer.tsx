@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Activity, ArrowRightLeft, ArrowUp, ChevronDown, Clock3, Play, RefreshCcw, RotateCw, Settings2, Square, X } from 'lucide-react'
-import { api, read, requestId, save } from './api'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { Activity, ArrowRightLeft, ArrowUp, ChevronDown, Clock3, Pencil, Play, RefreshCcw, RotateCw, Settings2, Square, X } from 'lucide-react'
+import { toast } from 'sonner'
+import { api, HttpError, read, requestId, save, takeQueuedMessage } from './api'
 import { useAction } from './data'
 import { asSelection, choice, different, initialTarget, isSend, settingsOf } from './model'
 import type { Catalog, ContextMode, History, Profile, Queued, Selection } from './model'
@@ -15,6 +16,7 @@ import './composer.css'
 
 // Undefined text follows Shell's draft. An explicit empty string is a local edit.
 type Draft = {
+  pendingEdit?: { item: Queued; requestId: string }
   fresh?: boolean
   text?: string; selected?: Selection; mode: ContextMode; requestId: string; submittedMode?: ContextMode
   appIds?: string[]; files?: Attachment[]
@@ -35,9 +37,19 @@ function loadDraft(key: string, incoming: string, analysis?: Profile): Draft {
   return { ...previous, text, mode: 'none', requestId: requestId(), submittedMode: undefined }
 }
 
-function Queue({ history, catalog, action, busy, limits }: {
+function queueReason(item: Queued, switching: boolean, running: boolean) {
+  if (switching && item.reason === 'Смена исполнителя после текущего запуска') return ''
+  if (item.reason !== 'Ожидает запуска') return item.reason
+  if (!running) return ''
+  if (item.awaitingLiveInput) return 'Агент пока не принимает сообщения'
+  if (item.files?.length) return 'Файлы можно передать только в начале шага'
+  if (item.appIds?.length) return 'Контекст приложений можно передать только в начале шага'
+  return ''
+}
+
+function Queue({ history, catalog, action, busy, limits, edit, locked }: {
   history: History; catalog: Catalog; action: (path: string, method: string) => void; busy: boolean
-  limits: () => void
+  limits: () => void; edit: (item: Queued) => void; locked: boolean
 }) {
   const { queue, chat } = history
   const [expanded, expand] = useState(true)
@@ -48,7 +60,7 @@ function Queue({ history, catalog, action, busy, limits }: {
         onClick={() => expand(!expanded)} aria-expanded={expanded}>
         <ChevronDown className={expanded ? '' : '-rotate-90'} />
         {chat.paused ? 'Очередь на паузе' : 'В очереди'}<Badge className="h-[18px] min-w-[18px] px-1 text-[11px] text-nav">{queue.length}</Badge>
-        {!chat.paused && !capacity && chat.status === 'running' &&
+        {!chat.paused && !capacity && !queue[0]?.awaitingLiveInput && chat.status === 'running' &&
           <span className="queue-hint truncate">По одному после текущего шага</span>}
       </button>
       {capacity && <IconButton title="Лимит одновременных запусков" size="xs" onClick={limits}><Settings2 /></IconButton>}
@@ -61,15 +73,17 @@ function Queue({ history, catalog, action, busy, limits }: {
         const { label, profile } = settingsOf(catalog, item)
         const prior = queue[index - 1] ?? chat
         const switching = !!prior.connectionId && different(item, prior)
-        const reason = item.reason !== 'Ожидает запуска' && !(switching && item.reason === 'Смена исполнителя после текущего запуска')
+        const reason = queueReason(item, switching, chat.status === 'running')
         return <li key={item.id}>
           <span className="w-[17px] shrink-0 text-center text-xs text-muted">{index + 1}</span>
           <div className="min-w-0 flex-1">
             <p className="truncate" title={item.text}>{item.text}</p>
-            {reason && item.reason && <p className="text-xs text-muted">{item.reason}</p>}
+            {reason && <p className="text-xs text-muted">{reason}</p>}
             {switching && <p className="queue-switch"><ArrowRightLeft />Смена исполнителя · {[profile?.name, label].filter(Boolean).join(' · ')}</p>}
           </div>
-          <IconButton title={'Отменить сообщение ' + (index + 1)} size="xs" disabled={busy}
+          {item.editable && <IconButton title={'Редактировать сообщение ' + (index + 1)} size="xs" disabled={locked}
+            onClick={() => edit(item)}><Pencil /></IconButton>}
+          <IconButton className="queue-cancel" title={'Отменить сообщение ' + (index + 1)} size="xs" disabled={busy}
             onClick={() => action('queue/' + encodeURIComponent(item.id), 'DELETE')}><X /></IconButton>
         </li>
       })}
@@ -92,7 +106,9 @@ export function Composer(props: Props) {
   return <Editor key={key} storageKey={key} {...props} />
 }
 
-function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key, analysisProfile }: Props & { storageKey: string }) {
+function Editor({ history: snapshot, catalog, workspaceId, incoming, refreshCatalog, openSettings, consume, completed, inspect, storageKey: key, analysisProfile }: Props & { storageKey: string }) {
+  const [taken, setTaken] = useState('')
+  const history = snapshot && taken ? { ...snapshot, queue: snapshot.queue.filter(item => item.id !== taken) } : snapshot
   const chat = history?.chat
   const [draft, setDraft] = useState(() => loadDraft(key, incoming, history ? undefined : analysisProfile))
   const shell = history?.draft
@@ -102,7 +118,9 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   const switching = !!previous && different(selected, previous)
   const { connection, valid } = settingsOf(catalog, selected)
   const textArea = useRef<HTMLTextAreaElement>(null)
-  const { run, busy } = useAction()
+  const { run, busy: working } = useAction()
+  const { pendingEdit } = draft
+  const busy = working || !!pendingEdit
   const path = chat ? 'chats/' + encodeURIComponent(chat.id) : 'chats'
   const running = chat?.status === 'running'
   const files = draft.files ?? []
@@ -122,7 +140,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
   useEffect(() => {
     if (incoming) consume()
   }, [incoming, consume])
-  const keepDraft = !!draft.fresh || !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
+  const keepDraft = !!pendingEdit || !!draft.fresh || !!files.length || !!draft.selected || !!draft.text || (draft.text === '' && !!shell)
   useEffect(() => {
     save(key, keepDraft ? JSON.stringify(draft) : null)
   }, [key, draft, keepDraft])
@@ -149,6 +167,59 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
     await api(path + '/' + suffix, method)
     completed()
   })
+  const edit = (item: Queued) => {
+    if (locked || !item.editable) return
+    if (text || files.length || appIds.length || draft.fresh) {
+      toast.info('Сначала отправьте или очистите текущий черновик.')
+      textArea.current?.focus()
+      return
+    }
+    menu.close()
+    // Verify the recovery copy before asking the server to remove the job.
+    const next = { ...draft, pendingEdit: { item, requestId: requestId() } }
+    const saved = JSON.stringify(next)
+    save(key, saved)
+    if (read(key) !== saved) {
+      toast.error('Не удалось сохранить черновик. Сообщение осталось в очереди.')
+      return
+    }
+    setDraft(next)
+  }
+  const resumeEdit = () => {
+    if (!pendingEdit) return
+    const { item, requestId: editId } = pendingEdit
+    void run(async () => {
+      try {
+        await takeQueuedMessage(path, item.id, editId)
+        setTaken(item.id)
+        setDraft({
+          text: [item.text, draft.text].filter(Boolean).join('\n\n'),
+          files: item.files, appIds: item.appIds, selected: choice(item),
+          mode: item.context ?? 'none', fresh: item.freshSession, requestId: requestId(),
+        })
+        requestAnimationFrame(() => {
+          const field = textArea.current
+          field?.focus()
+          field?.setSelectionRange(item.text.length, item.text.length)
+        })
+      } catch (error) {
+        // Only a definitive refusal rules out a committed edit with a lost receipt.
+        if (error instanceof HttpError && [400, 404, 409, 413, 422].includes(error.status)) {
+          setDraft({ ...draft, pendingEdit: undefined })
+        }
+        throw error
+      } finally {
+        completed()
+      }
+    })
+  }
+  const reconcileEdit = useEffectEvent(resumeEdit)
+  useEffect(() => {
+    if (!pendingEdit) return
+    reconcileEdit()
+    window.addEventListener('online', reconcileEdit)
+    return () => window.removeEventListener('online', reconcileEdit)
+  }, [pendingEdit])
   const send = () => {
     if (!canSend) return
     menu.close()
@@ -195,7 +266,14 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
         textArea.current?.focus()
       }}>Подготовить сообщение</Button>}
     </section>}
-    {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy} limits={() => openSettings('runs')} />}
+    {!!history?.queue.length && <Queue history={history} catalog={catalog} action={action} busy={busy}
+      edit={edit} locked={locked} limits={() => openSettings('runs')} />}
+    {pendingEdit && <div role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm text-muted">
+      {working ? 'Возвращаем сообщение в черновик…' : <>
+        Не удалось подтвердить перенос в черновик.
+        <Button variant="outline" size="sm" onClick={resumeEdit}>Повторить</Button>
+      </>}
+    </div>}
     {(switching || draft.fresh) && <div className="transfer-plan">
       <ArrowRightLeft className="text-active" />
       <Transfer fresh={draft.fresh} mode={draft.mode} change={mode => modify({ mode })} />
@@ -225,7 +303,7 @@ function Editor({ history, catalog, workspaceId, incoming, refreshCatalog, openS
         </div>
         <div className="compose-send">
           <Dictation target={textArea} disabled={busy || menu.uploading} active={setRecording} insert={menu.insert} />
-          {running && <IconButton title="Остановить агента" className="stop-run" variant="outline" disabled={busy}
+          {running && <IconButton title="Остановить агента" className="stop-run" variant="outline" disabled={working}
             onClick={() => action('stop', 'POST')}><Square /></IconButton>}
           <IconButton title={waiting ? 'Добавить в очередь' : 'Отправить'} aria-label="Отправить"
             className="send" variant="primary" onClick={send} disabled={!canSend}><ArrowUp /></IconButton>

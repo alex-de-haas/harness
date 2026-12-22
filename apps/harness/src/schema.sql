@@ -49,6 +49,18 @@ CREATE INDEX IF NOT EXISTS job_queue ON jobs(chat, seq)
   WHERE state IN ('starting','running','stopping','queued');
 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(chat)
   WHERE state IN ('starting','running','stopping');
+-- Only the first plain follow-up sent during this run can wait for live
+-- input. Until then it is an ordinary, cancellable queue entry.
+CREATE TABLE IF NOT EXISTS pending_live_inputs (
+    job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    source TEXT UNIQUE NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    generation TEXT
+);
+CREATE TRIGGER IF NOT EXISTS end_pending_live_input AFTER UPDATE OF state ON jobs
+WHEN OLD.state IN ('starting','running') AND NEW.state NOT IN ('starting','running')
+BEGIN
+    DELETE FROM pending_live_inputs WHERE source=NEW.id;
+END;
 -- Reserve the input's place before a provider call. A row is a control,
 -- never a runnable turn, unless an explicit rejection removes the row.
 CREATE TABLE IF NOT EXISTS live_inputs (
