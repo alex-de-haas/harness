@@ -245,7 +245,8 @@ async fn detail(
 ) -> Reply {
     let row = sqlx::query(
         "SELECT a.body AS arguments,b.body AS output,exit_code,descriptor_tokens,r.cleared,
-            i.head_bytes AS input_head,o.head_bytes AS output_head
+            i.head_bytes AS input_head,o.head_bytes AS output_head,
+            COALESCE(i.clipped,0) AS input_clipped,COALESCE(o.clipped,0) AS output_clipped
         FROM diagnostic_calls d JOIN jobs j ON d.job=j.id JOIN chats c ON c.id=j.chat
         JOIN diagnostic_runs r ON r.job=j.id
         LEFT JOIN diagnostic_parts i ON i.call=d.seq AND i.side='input'
@@ -263,6 +264,7 @@ async fn detail(
         json!({"arguments":row.get::<Option<&str>,_>("arguments"),
         "output":row.get::<Option<&str>,_>("output"),
         "inputHeadBytes":row.get::<Option<i64>,_>("input_head"),"outputHeadBytes":row.get::<Option<i64>,_>("output_head"),
+        "inputTruncated":row.get::<bool,_>("input_clipped"),"outputTruncated":row.get::<bool,_>("output_clipped"),
         "cleared":row.get::<bool,_>("cleared"),
         "exitCode":row.get::<Option<i64>,_>("exit_code"),
         "descriptorTokens":row.get::<Option<i64>,_>("descriptor_tokens")}),

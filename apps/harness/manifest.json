@@ -3,13 +3,13 @@
   "id": "haas.harness",
   "name": "Harness",
   "description": "Chat with installed agent providers using an administrator account.",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
     "branch": "main",
     "manifestPath": "apps/harness/manifest.json",
-    "paths": ["apps/harness","Cargo.toml","Cargo.lock","Dockerfile",".dockerignore","apps/codex-provider/Cargo.toml","apps/codex-provider/src/main.rs","apps/claude-code-provider/Cargo.toml","apps/claude-code-provider/src/main.rs","apps/ollama-provider/Cargo.toml","apps/ollama-provider/src/main.rs"]
+    "paths": ["apps/harness","Cargo.toml","Cargo.lock","providers/file_changes.rs","Dockerfile",".dockerignore","apps/codex-provider/Cargo.toml","apps/codex-provider/src/main.rs","apps/claude-code-provider/Cargo.toml","apps/claude-code-provider/src/main.rs","apps/ollama-provider/Cargo.toml","apps/ollama-provider/src/main.rs"]
   },
   "runtimeProfiles": [
     { "key": "docker", "type": "docker", "default": true },
@@ -23,7 +23,7 @@
       "runtimes": {
         "docker": {
           "type": "docker",
-          "image": "ghcr.io/alex-de-haas/harness:0.23.0",
+          "image": "ghcr.io/alex-de-haas/harness:0.24.0",
           "environment": { "PORT": "8080", "HOSTY_RUNTIME_TYPE": "docker" },
           "ports": [
             { "key": "http", "containerPort": 8080, "protocol": "http", "public": true }

@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "haas-codex-provider"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "haas-harness"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

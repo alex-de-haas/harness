@@ -83,10 +83,29 @@
   @media (hover: hover) and (pointer: fine) {
     .mine:not(:hover, :focus-within) .mine-actions:not(:has(.text-active)) { opacity: 0; }
   }
+  .tool { container-type: inline-size; }
   .tool summary::-webkit-details-marker { display:none; }
   .tool summary:hover { color:var(--color-active); }
   .tool .caret { transition: transform .12s; }
   .tool[open] .caret { transform: rotate(90deg); }
+  .call-row {
+    @apply flex min-h-[30px] w-full items-center gap-2 rounded-[5px] px-2 py-1 text-left leading-[18px] text-ink;
+  }
+  .call-row:is(:hover, :focus-visible, [aria-expanded=true]) { @apply bg-soft; }
+  .call-row code { @apply text-[12.5px]; }
+  .call-note { flex: 0 2 auto; }
+  .call-hint { opacity: 0; }
+  .call-row:is(:hover, :focus-visible, [aria-expanded=true]) .call-hint { opacity: 1; }
+  .call-row[aria-expanded=true] .call-hint { transform: rotate(90deg); }
+  .call-delta { @apply inline-flex flex-none items-baseline gap-2 font-semibold whitespace-nowrap; }
+  .call-row .call-delta > [aria-hidden=true] { min-width: 3ch; text-align: right; }
+  @container (max-width: 420px) {
+    .call-note, .call-hint { display: none; }
+    .call-row { @apply min-h-9 gap-1.5 px-1; }
+    .call-delta { @apply gap-1 text-xs; }
+    .call-row .call-delta { @apply flex-wrap justify-end; max-width: 52%; }
+    .tool summary { @apply gap-x-1.5; }
+  }
   .aurora {
     @apply relative isolate overflow-hidden border;
     background: linear-gradient(130deg, var(--color-panel), var(--color-soft));

@@ -1,7 +1,8 @@
 import { Fragment, useContext, useLayoutEffect, useRef, useState } from 'react'
 import { AssistantText } from './AssistantText'
 import { PromptPreview } from './PromptPreview'
-import { Check, ChevronRight, CircleHelp, Download, History as Earlier, LoaderCircle, RotateCw, Terminal, X } from 'lucide-react'
+import { Download, History as Earlier, LoaderCircle, RotateCw } from 'lucide-react'
+import { ToolCalls } from './ToolCalls'
 import { api, attachmentFile, requestId } from './api'
 import { useAction } from './data'
 import { groupMessages, settingsOf } from './model'
@@ -12,32 +13,6 @@ import { Respond, decisionKey } from './Decisions'
 import { Output } from './Output'
 import { Playback, SpeakButton } from './Voice'
 import { Button, cn, Directory, Logo, ProviderIcon } from './ui'
-
-function Tools({ group, inspect }: { group: Message[]; inspect: () => void }) {
-  const ms = group.reduce((sum, item) => sum + (item.durationMs ?? 0), 0)
-  return <details className="tool text-[13px] text-muted">
-    <summary className="flex cursor-pointer items-center gap-2">
-      <Terminal />Вызовы инструментов · {group.length}
-      {ms > 0 && <span className="tabular-nums" title="Сумма времени вызовов">· {ms < 1000 ? ms + ' мс' :
-        (ms / 1000).toLocaleString('ru', { maximumFractionDigits: 1 }) + ' с'}</span>}
-      {group.some(item => item.failed) && <X className="text-danger" aria-label="Есть ошибки" />}
-      <ChevronRight className="caret size-3" />
-    </summary>
-    <div className="mt-2 rounded-lg border p-3">
-    {group.map(item => <div key={item.id} className="flex items-center gap-2 py-1.5">
-      {item.failed ? <X className="text-danger" aria-label="Ошибка" /> :
-        item.state === 'running' ? <LoaderCircle className="motion-safe:animate-spin" aria-label="Выполняется" /> :
-        item.state === 'unknown' ? <CircleHelp aria-label="Неизвестно" /> :
-        <Check className="text-active" aria-label="Успешно" />}
-      <code className="flex-1 truncate text-xs text-ink">{item.text}</code>
-      {item.durationMs != null && <span className="text-xs tabular-nums">
-        {item.durationMs >= 1000 ? (item.durationMs / 1000).toLocaleString('ru', { maximumFractionDigits: 2 }) + ' с' : item.durationMs + ' мс'}
-      </span>}
-    </div>)}
-    <button className="mt-1 text-[13px] font-medium text-link hover:underline" onClick={inspect}>Диагностика сессии</button>
-    </div>
-  </details>
-}
 
 type SentProps = { message: Message; history: History; refresh: () => void }
 
@@ -149,7 +124,10 @@ function Entry({ group, history, catalog, refresh, select, inspect, calls, onTog
 }) {
   const chatId = history.chat.id
   const first = group[0]
-  if (first.role === 'tool') return <Tools group={group} inspect={inspect} />
+  // Keep the same disclosure mounted when a live group acquires its reply.
+  const tools = first.role === 'tool' ? group : calls
+  const panel = tools && <ToolCalls key={tools[0].id} group={tools} chat={chatId} inspect={inspect} onResize={onToggle} />
+  if (first.role === 'tool') return <article>{panel}</article>
   if (first.role === 'native') return <NativeAgents message={first} chat={chatId} running={history.chat.status === 'running'} />
   if (first.role === 'output' && first.output) return <Output chatId={chatId} output={first.output} />
   const actions = <MessageActions message={first} chat={history.chat} catalog={catalog} refresh={refresh} select={select} />
@@ -162,7 +140,7 @@ function Entry({ group, history, catalog, refresh, select, inspect, calls, onTog
     !!live && (first.job ? first.job === live : first.id.startsWith(live + ':'))
   return <article id={messageAnchor(first.id)} className="space-y-3">
     <Author message={first} history={history} catalog={catalog} />
-    {calls && <Tools group={calls} inspect={inspect} />}
+    {panel}
     <AssistantText text={first.text} streaming={streaming} />
     {actions}
   </article>
@@ -243,7 +221,7 @@ export function Timeline({ history, refresh, path, catalog, select, inspect, anc
         const label = first.role === 'user' ? dayLabel(history.authors?.[first.id]?.firstObservedAt) : undefined
         const divider = label && day !== label && (!start || index > 0)
         if (label) day = label
-        return <Fragment key={first.id}>
+        return <Fragment key={withCalls ? previous[0].id : first.id}>
           {divider && <div className="thread-divider">{label}</div>}
           <Entry group={group} history={history} catalog={catalog} refresh={refresh} onToggle={updateFollowing}
             calls={withCalls ? previous : undefined} select={select} inspect={inspect} />

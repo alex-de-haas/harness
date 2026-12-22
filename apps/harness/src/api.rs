@@ -302,8 +302,10 @@ pub fn answer(s: &Value) -> String {
     answer::last(s).unwrap_or_default().into()
 }
 pub(crate) fn tool(job: &str, t: &Value) -> Value {
-    json!({"id":format!("{job}:tool:{}",t["id"]),"role":"tool","text":t["name"],
-        "state":t["state"],"durationMs":t["durationMs"],"failed":matches!(t["state"].as_str(),Some("failed"|"cancelled"))})
+    let mut row = json!({"id":format!("{job}:tool:{}",t["id"]),"role":"tool","text":t["name"],
+        "state":t["state"],"durationMs":t["durationMs"],"failed":matches!(t["state"].as_str(),Some("failed"|"cancelled"))});
+    tool_history::describe(t, &mut row);
+    row
 }
 pub(crate) fn message(job: &str, s: &Value, m: &Value) -> Option<Value> {
     let text = answer::message_text(s, m)?;
@@ -493,6 +495,7 @@ async fn history(
         }
     }
     steering::interleave(&mut messages, applied);
+    tool_history::attach(&mut tx, &id, &mut messages).await?;
     inputs::append_files(&mut tx, &id, &mut messages, &mut queue).await?;
     for row in
         sqlx::query("SELECT * FROM open_decisions WHERE chat=? AND NOT interrupted ORDER BY seq")

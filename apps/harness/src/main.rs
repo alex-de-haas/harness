@@ -9,6 +9,8 @@ mod delegation;
 mod diagnostics;
 mod engine;
 mod external;
+#[path = "../../../providers/file_changes.rs"]
+mod file_changes;
 mod inputs;
 mod invocation;
 mod links;
@@ -18,6 +20,7 @@ mod pulls;
 mod recovery;
 mod sidebar;
 mod steering;
+mod tool_history;
 mod tools;
 
 use axum::{
