@@ -136,9 +136,12 @@ function DeleteArea({ area, chats, close, done }: {
   const id = plan?.requestId ?? area.deleteRequestId ?? localId
   const localOnly = plan?.localOnly === true
   const [progress, report] = useState('')
+  const [failure, setFailure] = useState('')
   const running = chats.filter(chat => chat.status === 'running')
-  const label = localOnly ? 'Удалить из Harness' : area.deleteRequestId ? 'Продолжить удаление' : 'Удалить'
+  const label = localOnly ? 'Удалить из Harness' : failure ? 'Повторить удаление'
+    : area.deleteRequestId ? 'Продолжить удаление' : 'Удалить'
   const remove = () => run(async () => {
+    setFailure('')
     save(key, id)
     if (running.length) {
       report('Останавливаем агентов…')
@@ -149,14 +152,16 @@ function DeleteArea({ area, chats, close, done }: {
       returnTargets: plan?.returnTargets?.map(target => typeof target === 'string' ? target : target.key) ?? [] }
     const end = Date.now() + 90_000
     for (;;) {
-      const result = await api<{ ok: boolean; state?: string }>(path, 'POST', body)
+      const result = await api<{ ok: boolean; state?: string; error?: string | null }>(path, 'POST', body)
         .catch(error => {
           if (error instanceof HttpError && (error.status === 404 || error.status === 409)) refresh()
           throw error
         })
       if (result.ok) break
-      if (result.state !== 'pending' || Date.now() > end)
-        throw new Error('Очистка не завершена. Повторите удаление, чтобы продолжить.')
+      if (result.error || result.state !== 'pending' || Date.now() > end) {
+        setFailure(result.error || 'Очистка не завершена. Повторите удаление, чтобы продолжить.')
+        return
+      }
       await new Promise(resolve => setTimeout(resolve, 3000))
     }
     save(key, null)
@@ -185,10 +190,11 @@ function DeleteArea({ area, chats, close, done }: {
       {[...(plan.warnings ?? []).filter(message => message !== plan.progressWarning?.message), ...(plan.blockers ?? [])].map(message =>
         <p key={message} className="text-caution">{message}</p>)}
       {!localOnly && <p className="text-muted">Удалённые ветки на GitHub и pull requests сохранятся.</p>}
+      {failure && <p role="alert" className="text-danger">{failure}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
         <Button variant="destructive" disabled={busy} onClick={remove}><Trash2 />
-          {busy ? progress : running.length ? 'Остановить и удалить' : label}
+          {busy ? progress : !failure && running.length ? 'Остановить и удалить' : label}
         </Button>
       </div>
     </div>}
@@ -205,16 +211,12 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
   const [name, rename] = useState((area?.title ?? chat?.title ?? '').slice(0, 120))
   const [selected, select] = useState('')
   const sources = useSources(action.type === 'create')
-  if (action.type === 'complete') return <Modal title="Завершить рабочую область?" close={() => { if (!busy) close() }}>
+  if (action.type === 'complete') return <Modal title="Пока нельзя завершить область" close={close}>
     <div className="fields wrap-anywhere">
       <ProgressNotice warning={action.warning} />
-      <p>Завершение области «{action.area.title}» не закроет план. Область можно будет открыть заново.</p>
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" disabled={busy} onClick={close}>Отмена</Button>
-        <Button disabled={busy} onClick={() => run(async () => {
-          await api(workspacePath(action.area.id), 'PATCH', { completed: true })
-          done()
-        })}>Завершить область</Button>
+      <p>{action.warning ? 'Закройте план и снова выберите «Завершить».' : 'Повторите попытку, когда план станет доступен.'}</p>
+      <div className="flex justify-end">
+        <Button variant="outline" onClick={close}>Понятно</Button>
       </div>
     </div>
   </Modal>

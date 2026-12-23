@@ -532,7 +532,7 @@ fn platform() -> Router {
     .route("/workspace-inspection/{id}/delete",post(async move |Json(cmd):Json<Value>|{
         assert!(cmd["removeAttachedSessions"].is_null());
         let state=if attempts.fetch_add(1,Ordering::SeqCst)==0{"pending"}else{"removed"};
-        Json(json!({"state":state}))
+        Json(json!({"state":state,"errorCode":"workspace_io_failed","error":"/private/path"}))
     }))
 }
 
@@ -674,6 +674,74 @@ async fn linked_area(routes: Router) -> (Fixture, String, String) {
     )
     .await;
     (f, path, chat)
+}
+
+async fn set_completion(f: &Fixture, path: &str, completed: bool, expected: StatusCode) {
+    let request = Request::patch(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer owner")
+        .header("X-Harness-Request", "1")
+        .body(Body::from(json!({"completed":completed}).to_string()))
+        .unwrap();
+    f.send(request, expected).await;
+}
+
+#[tokio::test]
+async fn completion_checks_jobs_and_only_updates_local_state_after_core_confirms() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let routes = sources()
+        .route(
+            "/workspace-inspection/{id}/workflow",
+            get(async move || {
+                let state = if observed.load(Ordering::SeqCst) == 2 {
+                    "completed"
+                } else {
+                    "in-progress"
+                };
+                Json(json!({"state":state,"revision":7}))
+            }),
+        )
+        .route(
+            "/workspace-inspection/{id}/workflow/{kind}",
+            post(
+                async move |Param((ws, kind)): Param<(String, String)>, Json(v): Json<Value>| {
+                    assert_eq!(ws, core_id());
+                    assert_eq!(v["expectedRevision"], 7);
+                    assert!(v["requestId"].is_string());
+                    match calls.fetch_add(1, Ordering::SeqCst) {
+                        0 => (
+                            StatusCode::CONFLICT,
+                            Json(json!({"code":"workspace_dirty"})),
+                        ),
+                        1 => {
+                            assert_eq!(kind, "complete");
+                            (StatusCode::OK, Json(json!({"state":"completed"})))
+                        }
+                        _ => {
+                            assert_eq!(kind, "resume");
+                            (StatusCode::OK, Json(json!({"state":"in-progress"})))
+                        }
+                    }
+                },
+            ),
+        );
+    let (f, path, chat) = linked_area(routes).await;
+    set_completion(&f, &path, true, StatusCode::CONFLICT).await;
+    sqlx::query("DELETE FROM jobs WHERE chat=?")
+        .bind(chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    for (done, status) in [
+        (false, StatusCode::CONFLICT),
+        (true, StatusCode::OK),
+        (false, StatusCode::OK),
+    ] {
+        set_completion(&f, &path, done || status == StatusCode::CONFLICT, status).await;
+        let summary = f.get("/api/chats", "owner", StatusCode::OK).await;
+        assert_eq!(summary["workspaces"][0]["completed"], done);
+    }
 }
 
 #[tokio::test]
@@ -924,6 +992,8 @@ async fn real_worktree_revisions_and_recoverable_cleanup() {
     let confirm = json!({"confirmed":true,"requestId":id()});
     let pending = f.post(&delete, "owner", &confirm, StatusCode::OK).await;
     assert_eq!(pending["state"], "pending");
+    assert!(pending["error"].as_str().unwrap().contains("файлы"));
+    assert!(!pending.to_string().contains("/private/path"));
     f.post(
         &delete,
         "owner",
