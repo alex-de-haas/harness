@@ -143,6 +143,17 @@ impl Part {
         Some(providers::fingerprint(&key))
     }
 
+    pub(super) fn limit(&mut self, bytes: usize) {
+        if self.text.len() <= bytes {
+            return;
+        }
+        let start = self.text.floor_char_boundary(bytes * 3 / 4);
+        let end = self.text.ceil_char_boundary(self.text.len() - bytes / 4);
+        self.text = format!("{}{}", &self.text[..start], &self.text[end..]);
+        self.head = Some(start);
+        self.clipped = true;
+    }
+
     pub(super) async fn save(
         &self,
         db: &mut SqliteConnection,

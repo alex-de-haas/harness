@@ -41,6 +41,7 @@ pub async fn launch(app: App, job: Job, mut rx: mpsc::Receiver<controls::Input>)
             workflow: HashMap::new(),
             calls: JoinSet::new(),
             inflight: HashMap::new(),
+            measurements: HashMap::new(),
         };
         let result = driver.run(&job, &mut snap, &mut rx, events).await;
         driver.tools.stop_dispatch();
@@ -136,6 +137,7 @@ struct Driver<'a> {
     workflow: HashMap<String, Value>,
     calls: JoinSet<(Value, String, bridge::ToolResponse)>,
     inflight: HashMap<String, controls::Input>,
+    measurements: HashMap<String, Value>,
 }
 impl Driver<'_> {
     fn cancel(&mut self, reason: StopReason) -> Result<()> {
@@ -308,6 +310,18 @@ impl Driver<'_> {
                 }
                 journal::append(self.app, s, "extension", source, json!({"output":out})).await?;
             }
+            "tool.completed" => {
+                let mut data = data.clone();
+                if let Some(id) = data["toolCallId"].as_str()
+                    && let Some(measurement) = self
+                        .measurements
+                        .remove(id)
+                        .or_else(|| self.measurements.remove(&format!("t_{}", digest(id))))
+                {
+                    data["transfer"] = measurement;
+                }
+                journal::append(self.app, s, kind, source, data).await?;
+            }
             _ => journal::append(self.app, s, kind, source, data.clone()).await?,
         }
         Ok(None)
@@ -382,6 +396,9 @@ impl Driver<'_> {
                     }
                     journal::effect(self.app,s,&key,false).await?;
                     if stopping{continue}
+                    if self.measurements.len() < 1024 {
+                        self.measurements.insert(key,response.metrics);
+                    }
                     let mut result=response.result;
                     if crate::APP_ID!="haas.codex-provider" && !response.leases.is_empty(){
                         result["leasedRoots"]=json!(response.leases.iter().filter_map(|l|l["path"].as_str()).collect::<Vec<_>>());

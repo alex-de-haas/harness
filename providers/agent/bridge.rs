@@ -22,6 +22,7 @@ pub struct Bridge {
 pub struct ToolResponse {
     pub result: Value,
     pub uncertain: bool,
+    pub metrics: Value,
     pub leases: Vec<Value>,
 }
 impl Bridge {
@@ -91,10 +92,15 @@ impl Bridge {
     }
     pub(super) fn response(result: Result<Value>, workflow: bool) -> ToolResponse {
         let uncertain = matches!(&result,Err(p) if p.1=="mcp_outcome_unknown" || (workflow && p.0.is_server_error()));
-        let (success, text) = match result {
-            Ok(v) => (v["isError"] != true, v.to_string()),
-            Err(p) => (false, format!("{}: {}", p.1, p.2)),
+        let (success, text, removed) = match result {
+            Ok(mut v) => {
+                let removed = if workflow { 0 } else { deduplicate(&mut v) };
+                (v["isError"] != true, v.to_string(), removed)
+            }
+            Err(p) => (false, format!("{}: {}", p.1, p.2), 0),
         };
+        let original = text.len() + removed;
+        let truncated = text.len() > 1_000_000;
         let text = if text.len() > 1_000_000 {
             format!(
                 "{}\n[output truncated]",
@@ -104,12 +110,49 @@ impl Bridge {
             text
         };
         ToolResponse {
+            metrics: json!({"originalBytes":original,"bridgeBytes":text.len(),
+                "deduplicated":removed>0,"bridgeTruncated":truncated}),
             result: json!({"success":success,"contentItems":[{"type":"inputText","text":text}]}),
             uncertain,
             leases: vec![],
         }
     }
 }
+// Preserve standard MCP content, annotations and errors. Only elide the optional
+// structured mirror when its entire JSON value matches the sole text block.
+fn deduplicate(v: &mut Value) -> usize {
+    let Some([item]) = v["content"].as_array().map(Vec::as_slice) else {
+        return 0;
+    };
+    let Some(text) = item["text"].as_str() else {
+        return 0;
+    };
+    if item["type"] != "text"
+        || !v["structuredContent"].is_object()
+        || text.len() > 2_000_000
+        || serde_json::from_str::<Value>(text).ok().as_ref() != v.get("structuredContent")
+    {
+        return 0;
+    }
+    let removed = r#","structuredContent":"#.len() + v["structuredContent"].to_string().len();
+    if let Some(fields) = v.as_object_mut() {
+        fields.remove("structuredContent");
+    }
+    removed
+}
+
+#[test]
+fn removes_only_equivalent_mcp_mirrors() {
+    let mut v = json!({"content":[{"type":"text","text":"{ \"a\": 1 }"}],"structuredContent":{"a":1},"isError":false});
+    let size = v.to_string().len();
+    let removed = deduplicate(&mut v);
+    assert_eq!(size, removed + v.to_string().len());
+    assert!(removed > 0 && v["content"].is_array());
+    v["structuredContent"] = json!({"b":1});
+    assert_eq!(deduplicate(&mut v), 0);
+    assert_eq!(v["structuredContent"]["b"], 1);
+}
+
 async fn workspace(app: &App, admission: &str, op: &str, input: Value) -> Result<Value> {
     app.service(
         "/agent/workspace",

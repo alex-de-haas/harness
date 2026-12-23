@@ -40,6 +40,7 @@ pub(super) struct Reply {
     pub message: Value,
     pub input: Option<u64>,
     pub output: Option<u64>,
+    pub durations: Value,
 }
 
 fn candidate(name: &str, data: &Value) -> bool {
@@ -300,6 +301,7 @@ struct Accumulator {
     done: bool,
     input: Option<u64>,
     output: Option<u64>,
+    durations: Value,
 }
 
 impl Accumulator {
@@ -377,6 +379,17 @@ impl Accumulator {
             self.done = true;
             self.input = frame["prompt_eval_count"].as_u64();
             self.output = frame["eval_count"].as_u64();
+            self.durations = json!({});
+            for (field, key) in [
+                ("total_duration", "durationNs"),
+                ("load_duration", "loadNs"),
+                ("prompt_eval_duration", "promptEvalNs"),
+                ("eval_duration", "evalNs"),
+            ] {
+                if let Some(ns) = frame[field].as_u64() {
+                    self.durations[key] = json!(ns);
+                }
+            }
         }
         Ok(())
     }
@@ -396,6 +409,7 @@ impl Accumulator {
             message,
             input: self.input,
             output: self.output,
+            durations: self.durations,
         })
     }
 }

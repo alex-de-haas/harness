@@ -22,7 +22,7 @@ afterEach(() => {
 
 it('counts reported tokens once, distinguishes missing payloads and finds repeated attempts', () => {
   const [a, b] = describeTurns([turn, again])
-  expect(a).toMatchObject({ input: 5, output: 3, total: 8, estimated: true })
+  expect(a).toMatchObject({ input: 1, output: 3, total: 4, estimated: true })
   expect(b).toMatchObject({ input: 10, output: 5, total: 15, estimated: false })
   expect(b.calls[0]).toMatchObject({ repeat: 1, tokens: 4, estimated: true })
   expect(b.calls[1].repeat).toBeUndefined()
@@ -40,7 +40,7 @@ it('rounds each fallback independently and uses complete tool counts without add
     { name: 'find', state: 'completed', output: 27, outputTokens: 8, outputSource: 'estimated' },
   ] }
   const [a, b] = describeTurns([raw, { ...raw, inputTokens: 6, outputTokens: 2 }])
-  expect(a).toMatchObject({ input: 1 + 7 + 1000 + 1 + 2 + 0 + 8, output: 1, estimated: true })
+  expect(a).toMatchObject({ input: 1, output: 1, estimated: true })
   expect(a.calls[0]).toMatchObject({ tokens: 1007, estimated: false, truncated: true })
   expect(a.calls[1]).toMatchObject({ tokens: 3, estimated: true })
   expect(a.calls[2]).toMatchObject({ tokens: 0, estimated: false })
@@ -48,11 +48,11 @@ it('rounds each fallback independently and uses complete tool counts without add
   expect(b).toMatchObject({ input: 6, output: 2, total: 8, estimated: false })
 })
 
-it('uses a legacy fragment only in the turn estimate, without presenting it as the full size', async () => {
+it('keeps legacy fragments out of the model estimate and original size', async () => {
   const raw = { ...turn, calls: [{ id: 4, name: 'read', state: 'completed', output: null, outputStored: 11,
     outputTokens: null, outputTruncated: true, input: 3 }] }
   const [a] = describeTurns([raw])
-  expect(a.total).toBe(1 + 3 + 1 + 3)
+  expect(a.total).toBe(1 + 3)
   expect(a.calls[0].tokens).toBeNull()
   vi.stubGlobal('fetch', async (path: string) => Response.json(path.endsWith('/4')
     ? { output: 'hello world', arguments: '[4]' } : { title: 'Test', turns: [raw] }))
@@ -72,7 +72,7 @@ it('distinguishes a command summary from a truncated output', () => {
     output: null, outputStored: 17, outputTokens: null, outputTruncated: false,
   })) }])
   expect(a.calls[0]).toMatchObject({ tokens: null, truncated: false })
-  expect(a.total).toBe(4 + 60 * (5 + 5))
+  expect(a.total).toBe(4)
 })
 
 it('passes stable IDs for the selected period, earlier pages and a single turn', async () => {

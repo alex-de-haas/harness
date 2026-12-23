@@ -269,7 +269,7 @@ pub async fn run(
             &mut rpc,
             &thread,
             &id,
-            &turn.tools,
+            &turn,
             &config.home,
             &mut commands,
             &events,

@@ -103,12 +103,14 @@ pub(super) async fn drive(
     rpc: &mut Rpc,
     thread: &str,
     turn: &str,
-    tools: &[Value],
+    selection: &Turn,
     home: &std::path::Path,
     commands: &mut mpsc::Receiver<Command>,
     events: &mpsc::Sender<Value>,
 ) -> Result<&'static str> {
+    let tools = &selection.tools;
     let mut project = project::Projection::default();
+    let mut usage = project::Counters::new(selection.thread.is_some(), &selection.model);
     let mut steers = HashMap::<u64, Pending>::new();
     let mut requests = HashMap::<String, (Request, Value)>::new();
     let mut child_turns = HashMap::<String, String>::new();
@@ -258,6 +260,21 @@ pub(super) async fn drive(
                 Some("failed") => "failed",
                 _ => return Err(protocol()),
             };
+        }
+        if method == "thread/tokenUsage/updated" {
+            if current {
+                if let Some(event) = usage.update(&params["tokenUsage"]) {
+                    publish(events, event).await?;
+                }
+            } else {
+                usage.resume(&params["tokenUsage"]["total"]);
+            }
+        }
+        if current
+            && method == "model/rerouted"
+            && let Some(model) = params["toModel"].as_str()
+        {
+            usage.reroute(model);
         }
         if current {
             for mut event in project.observe(method, params, home) {

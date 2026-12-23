@@ -22,6 +22,7 @@ enum Group {
     Chat,
     Turn,
     Tool,
+    Model,
 }
 
 impl Group {
@@ -30,6 +31,7 @@ impl Group {
             Self::Chat => "chat",
             Self::Turn => "turn",
             Self::Tool => "tool",
+            Self::Model => "model",
         }
     }
 }
@@ -77,6 +79,7 @@ fn metrics(row: Option<&SqliteRow>) -> Result<Value> {
     let mut result = json!({
         "calls":count("calls")?, "errors":count("errors")?,
         "truncations":count("truncations")?, "repeats":count("repeats")?,
+        "argumentBytes":value("input_bytes")?, "resultBytes":value("output_bytes")?,
         "argumentTokens":value("args")?, "resultTokens":value("result")?,
         "estimatedCalls":count("estimated_calls")?, "unknownSizeCalls":count("unknown_calls")?
     });
@@ -85,19 +88,25 @@ fn metrics(row: Option<&SqliteRow>) -> Result<Value> {
         .transpose()?
         .unwrap_or("total");
     if group != "tool" {
-        let input = count("input")?;
-        let output = count("output")?;
         result["turns"] = json!(count("turns")?);
         result["partialTurns"] = json!(count("partial")?);
         result["model"] = json!({
-            "inputTokens": input, "outputTokens": output,
-            "totalTokens": input.checked_add(output).ok_or_else(bad)?,
+            "inputTokens": value("input")?, "outputTokens": value("output")?,
+            "totalTokens": value("tokens")?, "reportedTokens":value("reported_tokens")?,
+            "partialTurns":count("partial_usage")?, "tokenizedTurns":count("tokenized")?,
+            "reasoningOutputTokens":value("reasoning")?, "turnsWithReasoningData":count("reasoning_turns")?,
+            "cacheWriteInputTokens":value("written")?, "turnsWithWriteData":count("write_turns")?,
             "estimatedTurns": count("estimates")?, "estimatedTokens": count("estimated_tokens")?,
             "cachedInputTokens": value("cached")?, "turnsWithCacheData": count("cache_turns")?
         });
     }
     if let Some(row) = row {
         match group {
+            "model" => {
+                let key: Value = serde_json::from_str(row.try_get("key")?).map_err(|_| bad())?;
+                result["provider"] = json!(key[0].as_str());
+                result["modelName"] = json!(key[1].as_str());
+            }
             "chat" => result["chatId"] = json!(row.try_get::<&str, _>("key")?),
             "turn" => {
                 result["turnId"] = json!(row.try_get::<&str, _>("key")?);

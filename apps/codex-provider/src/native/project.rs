@@ -7,10 +7,13 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[path = "agents.rs"]
 mod agents;
+#[path = "counters.rs"]
+mod counters;
 #[path = "images.rs"]
 mod images;
 #[path = "tools.rs"]
 mod tools;
+pub(super) use counters::Counters;
 
 #[derive(Default)]
 pub(super) struct Projection {
@@ -94,15 +97,12 @@ fn usage(usage: &Value) -> Vec<Value> {
     };
     let max = usage["modelContextWindow"].as_u64().filter(|n| *n > 0);
     let at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
-    vec![
-        event("usage.updated", json!({"usage":last})),
-        event(
-            "context.updated",
-            json!({"usage":{
-                "usedTokens":used,"maxTokens":max,"estimated":true,"observedAt":at
-            }}),
-        ),
-    ]
+    vec![event(
+        "context.updated",
+        json!({"usage":{
+            "usedTokens":used,"maxTokens":max,"estimated":true,"observedAt":at
+        }}),
+    )]
 }
 
 impl Projection {
