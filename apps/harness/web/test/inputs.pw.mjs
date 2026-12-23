@@ -399,53 +399,46 @@ test('inline dictation stops the microphone and transcribes PCM16 only into the 
 
 async function analysisFixture(page) {
   const { data, recordings, submitted } = await fixture(page)
-  data.profiles.profiles.push({ ...target, id: 'review', name: 'Аналитик' })
   data['chats/c1/diagnostics'] = { title: 'Отчёт', turns: [{ id: 'turn', input: 5, output: 7, calls: [] }] }
   await page.goto('/?chat=c1&screen=diagnostics')
-  await button(page, 'Анализ профилем').click()
-  await page.getByRole('combobox', { name: 'Профиль' }).click()
-  await page.getByRole('option', { name: 'Аналитик' }).click()
-  const task = page.getByRole('textbox', { name: 'Задание' })
+  await button(page, 'Анализ статистики').click()
+  const task = editor(page)
+  await expect(task).toHaveValue(/get_usage_statistics/)
   return { task, recordings, submitted }
 }
 
-test('diagnostic dictation appends to the suggested task and closing stops further capture', async ({ page }) => {
+test('diagnostic dictation appends to the editable analysis draft', async ({ page }) => {
   const { task, recordings } = await analysisFixture(page)
   const initial = await task.inputValue()
   await startDictation(page)
   await button(page, 'Завершить диктовку').click()
   await expect(task).toHaveValue(initial + ' Проверить сборку')
-  await page.evaluate(() => window.fixtureAudio.audio.close())
-  await startDictation(page)
-  await page.keyboard.press('Escape')
-  await expect(task).toHaveCount(0)
-  await expect.poll(() => page.evaluate(() => window.fixtureAudio.stream.getTracks()[0].readyState)).toBe('ended')
   expect(recordings).toHaveLength(1)
   await page.evaluate(() => window.fixtureAudio.audio.close())
 })
 
-test('diagnostic dictation replaces the selection and waits for review before opening the draft', async ({ page }) => {
+test('diagnostic dictation replaces the selection and waits for review before sending', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 })
   const { task, recordings, submitted } = await analysisFixture(page)
-  const open = button(page, 'Открыть черновик')
+  const send = button(page, 'Отправить')
   await task.fill('Сначала это затем тесты')
   await task.evaluate(field => field.setSelectionRange(8, 11))
-  await expect(open).toBeEnabled()
+  await expect(send).toBeEnabled()
   await startDictation(page)
   await expect(task).not.toBeEditable()
-  await expect(open).toBeDisabled()
+  await expect(send).toBeDisabled()
   let release
   const gate = new Promise(resolve => { release = resolve })
   await page.route('**/api/inputs/transcribe?binding=*', async route => { await gate; return route.fallback() })
   await button(page, 'Завершить диктовку').click()
   await expect(page.getByLabel('Распознавание речи')).toBeVisible()
-  await expect(open).toBeDisabled()
+  await expect(send).toBeDisabled()
   release()
   await expect(task).toHaveValue('Сначала Проверить сборку затем тесты')
   await expect(task).toBeFocused()
   await task.press(',')
-  await open.click()
-  await expect(editor(page)).toHaveValue(/^Сначала Проверить сборку, затем тесты\n\nСводка по чату/)
+  await expect(task).toHaveValue('Сначала Проверить сборку, затем тесты')
+  await expect(send).toBeEnabled()
   expect(recordings).toHaveLength(1)
   expect(submitted).toHaveLength(0)
   await page.evaluate(() => window.fixtureAudio.audio.close())

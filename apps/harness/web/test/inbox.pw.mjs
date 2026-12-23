@@ -1,13 +1,14 @@
 import { expect, test } from '@playwright/test'
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true })
-async function fixture(page, nextTurn = false) {
+const modeAnswer = page => page.getByRole('textbox', { name: 'Ответ · Режим', exact: true })
+async function fixture(page, nextTurn = false, questionText = 'Режим') {
   const calls = []
   const chat = { id: 'm', status: 'running', title: 'Восстановление сессии', pendingCount: 1,
     connectionId: 'other', model: 'one', effort: null, profileId: null }
   const decision = { id: 'd', runId: 'j15', generation: '7', revision: '9007199254740993',
     kind: 'question', title: 'Проверяем оба варианта?', delivery: 'continue_run',
-    questions: [{ id: 'q', text: 'Режим', options: [{ id: 'plan', label: 'Только план' }], allowText: true }] }
+    questions: [{ id: 'q', text: questionText, options: [{ id: 'plan', label: 'Только план' }], allowText: true }] }
   const history = { chat, queue: [], pending: [decision], authors: {}, messages: [] }
   for (let turn = 1; turn <= 15; turn++) {
     const job = 'j' + turn
@@ -75,16 +76,48 @@ async function fixture(page, nextTurn = false) {
   return calls
 }
 
+test('question links and formatting work in the inbox and chat without disturbing the answer', async ({ page, context }) => {
+  const url = 'https://example.test/actions/runs/56'
+  const calls = await fixture(page, true, 'В [GitHub Actions](' + url + ') **ошибка**. Проверить `gh`?')
+  await context.route(url, route => route.fulfill({ contentType: 'text/plain', body: 'Run 56' }))
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/?screen=attention')
+  const name = 'В GitHub Actions ошибка. Проверить gh?'
+  const answer = page.getByRole('textbox', { name: 'Ответ · ' + name, exact: true })
+  async function checkQuestion(parent) {
+    const question = parent.getByRole('group', { name, exact: true })
+    await expect(question.locator('strong')).toHaveText('ошибка')
+    await expect(question.locator('code')).toHaveText('gh')
+    const link = question.getByRole('link', { name: 'GitHub Actions' })
+    await expect(link).toHaveAttribute('href', url)
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    const popup = page.waitForEvent('popup')
+    await link.click()
+    const tab = await popup
+    await expect(tab).toHaveURL(url)
+    await tab.close()
+    await expect(answer).toHaveValue('Черновик')
+    await expect(question.getByRole('radio')).not.toBeChecked()
+    expect(calls).toEqual([])
+  }
+  const inbox = page.getByRole('region', { name: 'Запросы агентов' })
+  await answer.fill('Черновик')
+  await checkQuestion(inbox)
+  await button(inbox.getByRole('article').filter({ has: answer }), 'Восстановление сессии').click()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await checkQuestion(page.locator('.chat-body'))
+})
+
 test('the inbox shares an unsent answer with the conversation, including after a refresh of its data', async ({ page }) => {
   const calls = await fixture(page)
   await page.goto('/?screen=attention')
-  await page.getByLabel('Ответ · Режим').fill('Свой вариант')
+  await modeAnswer(page).fill('Свой вариант')
   await button(page.getByRole('main'), 'Восстановление сессии').click()
-  await expect(page.getByLabel('Ответ · Режим')).toHaveValue('Свой вариант')
+  await expect(modeAnswer(page)).toHaveValue('Свой вариант')
   await page.getByLabel('Только план').check()
   await page.getByRole('navigation').getByText('Требует внимания').click()
   await expect(page.getByLabel('Только план')).toBeChecked()
-  await expect(page.getByLabel('Ответ · Режим')).toHaveValue('')
+  await expect(modeAnswer(page)).toHaveValue('')
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await expect(page.getByLabel('Только план')).toBeChecked()
   await button(page, 'Ответить').click()
@@ -99,11 +132,11 @@ test('dismissal keeps a draft after an error and removes only the question acros
   await page.route('**/api/chats/m/dismiss', route =>
     route.fulfill({ status: 503, json: { error: 'Ошибка закрытия вопроса' } }), { times: 1 })
   await page.goto('/?chat=m')
-  await page.getByLabel('Ответ · Режим').fill('Не отправлять')
+  await modeAnswer(page).fill('Не отправлять')
   await close.click()
   await expect(page.getByText('Ошибка закрытия вопроса')).toBeVisible()
   await page.getByRole('navigation').getByText('Требует внимания').click()
-  await expect(page.getByLabel('Ответ · Режим')).toHaveValue('Не отправлять')
+  await expect(modeAnswer(page)).toHaveValue('Не отправлять')
   let release
   const gate = new Promise(resolve => { release = resolve })
   await page.route('**/api/chats/m/dismiss', async route => {
@@ -138,12 +171,12 @@ test('a late answer survives an error and stays bound to its original run across
   await expect(page.getByText('Агент работает')).toBeVisible()
   await expect(page.getByText(/может продолжать работу/)).toBeVisible()
   await page.getByLabel('Только план').check()
-  await page.getByLabel('Ответ · Режим').fill('Текст ответа')
+  await modeAnswer(page).fill('Текст ответа')
   await expect(page.getByLabel('Только план')).not.toBeChecked()
   await button(page, 'Ответить').click()
   await expect(page.getByText('Ошибка отправки ответа')).toBeVisible()
   await page.getByRole('navigation').getByText('Требует внимания').click()
-  await expect(page.getByLabel('Ответ · Режим')).toHaveValue('Текст ответа')
+  await expect(modeAnswer(page)).toHaveValue('Текст ответа')
   await expect(page.getByText(/может продолжать работу/)).toBeVisible()
   let release
   const gate = new Promise(resolve => { release = resolve })
@@ -155,7 +188,7 @@ test('a late answer survives an error and stays bound to its original run across
   await button(page, 'Вернуться в чат').click()
   await expect(button(page, 'Ответить')).toBeDisabled()
   await expect(button(page, 'Закрыть вопрос без ответа')).toBeDisabled()
-  await expect(page.getByLabel('Ответ · Режим')).toBeDisabled()
+  await expect(modeAnswer(page)).toBeDisabled()
   release()
   await expect(page.getByText('Ответ на вопрос агента')).toBeVisible()
   await expect(button(page, 'Ответить')).toHaveCount(0)

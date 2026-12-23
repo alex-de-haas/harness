@@ -1,5 +1,6 @@
 import { ArrowUpRight, CircleAlert, CircleCheck, MessageCircleQuestion, ShieldCheck, X } from 'lucide-react'
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
+import { ReplyBody } from './MessageText'
 import { Dictation } from './Voice'
 import { api, requestId } from './api'
 import { requestMark, useAction, useData } from './data'
@@ -53,6 +54,8 @@ function QuestionFields({ question, draft, busy, recording, setRecording }: {
   recording: string | null; setRecording: (id: string | null) => void
 }) {
   const field = useRef<HTMLInputElement>(null)
+  const promptId = useId()
+  const answerId = useId()
   const active = recording === question.id
   const name = 'option:' + question.id
   const textName = 'text:' + question.id
@@ -65,15 +68,16 @@ function QuestionFields({ question, draft, busy, recording, setRecording }: {
       : <RadioGroupItem value={option.id} />}
     <span>{option.label}{option.description && <small className="block text-muted">{option.description}</small>}</span>
   </label>)
-  return <fieldset disabled={busy} className="space-y-2">
-    <legend className="mb-1 font-medium">{question.text}</legend>
+  return <fieldset disabled={busy} aria-labelledby={promptId} className="min-w-0 space-y-2">
+    <div id={promptId} className="mb-1 font-medium"><ReplyBody text={question.text} /></div>
     {question.multiple || !options?.length ? options :
-      <RadioGroup name={name} aria-label={question.text} value={selected} onValueChange={id => { select(id); edit('') }}>
+      <RadioGroup name={name} aria-labelledby={promptId} value={selected} onValueChange={id => { select(id); edit('') }}>
         {options}
       </RadioGroup>}
     {(question.allowText || !options?.length) &&
       <div className="relative">
-        <Input ref={field} value={text} name={textName} aria-label={'Ответ · ' + question.text} placeholder="Свой ответ"
+        <span id={answerId} hidden>Ответ ·</span>
+        <Input ref={field} value={text} name={textName} aria-labelledby={answerId + ' ' + promptId} placeholder="Свой ответ"
           className={active ? 'pr-28' : 'pr-10'}
           onChange={event => {
             edit(event.target.value)

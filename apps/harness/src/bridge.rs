@@ -234,9 +234,34 @@ async fn checked(res: reqwest::Response) -> Result<Vec<u8>> {
                 "Core отклонил доступ. Проверьте разрешения Harness и подключения.",
             ),
             StatusCode::NOT_FOUND => missing(),
-            StatusCode::CONFLICT => conflict(
-                "Состояние изменилось или ресурс занят. Обновите данные и повторите попытку.",
-            ),
+            StatusCode::CONFLICT => {
+                let body = bounded(res, 64 * 1024).await?;
+                let error: Value = serde_json::from_slice(&body).unwrap_or_default();
+                conflict(match error["code"].as_str() {
+                    Some("workspace_progress_incomplete") => {
+                        "Сначала завершите план рабочей области."
+                    }
+                    Some("workspace_pr_unverified") => {
+                        "Проверьте доступ к PR и убедитесь, что все они влиты."
+                    }
+                    Some("workspace_dirty") => {
+                        "В рабочей области остались изменения или конфликты."
+                    }
+                    Some("workspace_unmerged") => "В целевую ветку попали ещё не все коммиты.",
+                    Some("workspace_environment_stop_failed" | "workspace_environment_busy") => {
+                        "Проверьте тестовые окружения и остановите их активных потребителей."
+                    }
+                    Some("workspace_in_use") => {
+                        "Остановите активные сеансы и верните приложения и Core из рабочей области."
+                    }
+                    Some("environment_workspace_closed") => {
+                        "Сначала откройте рабочую область заново."
+                    }
+                    _ => {
+                        "Состояние изменилось или ресурс занят. Обновите данные и повторите попытку."
+                    }
+                })
+            }
             StatusCode::TOO_MANY_REQUESTS => {
                 Problem(status, "Core ограничил частоту запросов. Повторите позже.")
             }

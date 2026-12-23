@@ -170,20 +170,20 @@ it('keeps unsent analysis separate from other drafts, restores edits and replace
   const field = () => screen.getByRole('textbox', { name: 'Сообщение' }) as HTMLTextAreaElement
   const { rerender } = render(<Composer {...props} />)
   fireEvent.change(field(), { target: { value: 'Существующий черновик' } })
-  rerender(<Composer {...props} analysisProfile={profile} incoming="Проверить первый чат" />)
+  rerender(<Composer {...props} analysis incoming="Проверить первый чат" />)
   expect(field().value).toBe('Проверить первый чат')
   fireEvent.change(field(), { target: { value: 'Изменённый анализ' } })
   rerender(<Composer {...props} />)
   expect(field().value).toBe('Существующий черновик')
-  rerender(<Composer {...props} analysisProfile={profile} />)
+  rerender(<Composer {...props} analysis />)
   expect(field().value).toBe('Изменённый анализ')
   rerender(<Composer {...props} />)
-  rerender(<Composer {...props} analysisProfile={profile} incoming="Проверить второй чат" />)
+  rerender(<Composer {...props} analysis incoming="Проверить второй чат" />)
   expect(field().value).toBe('Проверить второй чат')
   expect(submit).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Отправить' }))
   await waitFor(() => expect(props.completed).toHaveBeenCalledWith('submitted'))
   expect(JSON.parse(String(submit.mock.calls[0][1].body))).toMatchObject({
-    text: 'Проверить второй чат', profileId: 'audit', model: 'two', workspaceId: 'area',
+    text: 'Проверить второй чат', profileId: null, model: 'one', workspaceId: 'area',
   })
 })
