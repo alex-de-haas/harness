@@ -456,6 +456,30 @@ test('a change of deletion scope requires a fresh confirmation', async ({ page }
   expect(calls).toHaveLength(0)
 })
 
+test('sidebar chat titles use the available width and truncate only when needed', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await mock(page)
+  const chats = ['Поддержка DTS', 'Поддержка DTS и Dolby Digital'].map((title, i) =>
+    ({ ...target, id: 'chat' + i, title, workspaceId: 'w', status: 'idle' }))
+  await page.route('**/api/chats', route => route.fulfill({ json: { workspaces: [{ id: 'w', title: 'Редактор' }], chats } }))
+  await page.goto('/?workspace=w')
+  const titles = page.locator('.nav-chat-link .truncate')
+  await expect(titles).toHaveText(chats.map(chat => chat.title))
+  await page.evaluate(() => document.fonts.ready)
+  const overflow = () => titles.evaluateAll(labels => labels.map(el => el.scrollWidth > el.clientWidth))
+  expect(await overflow()).toEqual([false, false])
+  expect(await titles.first().evaluate(el => el.clientWidth)).toBe(await titles.last().evaluate(el => el.clientWidth))
+
+  const separator = page.getByRole('separator', { name: 'Ширина панели' })
+  for (let i = 0; i < 7; i++) await separator.press('ArrowLeft')
+  await expect(separator).toHaveAttribute('aria-valuenow', '222')
+  expect(await overflow()).toEqual([false, true])
+  await titles.first().hover()
+  expect(await overflow()).toEqual([false, true])
+  await separator.press('Home')
+  expect(await overflow()).toEqual([false, false])
+})
+
 test('Pull requests fits on one line at the default and minimum sidebar widths, with and without a count', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 })
   await mock(page)
