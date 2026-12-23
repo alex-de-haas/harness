@@ -71,7 +71,7 @@ function ChatRow({ chat, selected, select, manage, controls }: {
           onKeyDown={event => confirmDelete(event, () => manage({ chat, type: 'delete' }))}
           aria-current={selected ? 'page' : undefined} onClick={select}>
           <StatusIcon chat={chat} />
-          <span className="truncate">{title}</span>
+          <span className="min-w-0 flex-1 truncate">{title}</span>
         </button>
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
