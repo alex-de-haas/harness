@@ -160,3 +160,15 @@
   .dg-calls th, .dg-calls td { padding-inline: 4px; }
   .dg-filters button { padding-inline: 2px; }
 }
+
+.dg-measures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.dg-measures dt { font-size: 12px; color: var(--color-muted); }
+.dg-measures dd { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.dg summary { overflow-wrap: anywhere; }
+.dg summary:focus-visible { outline: 2px solid var(--color-active); }

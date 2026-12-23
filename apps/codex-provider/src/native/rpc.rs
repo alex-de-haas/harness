@@ -229,6 +229,8 @@ impl Rpc {
                 let message = self.read().await?;
                 if !message["method"].is_null() {
                     if method == "turn/start"
+                        || (method == "thread/resume"
+                            && message["method"] == "thread/tokenUsage/updated")
                         || (method == "account/login/start"
                             && message["method"] == "account/login/completed")
                     {

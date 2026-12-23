@@ -123,8 +123,8 @@ async fn workspace_prefers_reported_usage_and_accepts_shorter_provider_fragments
     assert_eq!(detail["outputHeadBytes"], 12);
     let first = f.get(path, "owner", StatusCode::OK).await;
     assert_eq!(
-        first["chats"][0]["tokens"],
-        2 + input.to_string().len().div_ceil(4) + 12521
+        first["chats"][0]["tokens"], 2,
+        "tool measurements must never enter fallback model usage"
     );
     assert_eq!(first["chats"][0]["estimated"], true);
     sqlx::query("UPDATE jobs SET snapshot=? WHERE id='job'")
@@ -251,7 +251,7 @@ async fn retention_is_manual_owner_scoped_and_not_repopulated() {
     let stats = save_days(&f, 8, StatusCode::OK).await;
     assert_eq!(
         stats,
-        json!({"days":8,"calls":3,"eligibleCalls":1,"bytes":42,"eligibleBytes":14})
+        json!({"days":8,"automatic":false,"limitKiB":8,"tokenizeTools":false,"calls":3,"eligibleCalls":1,"bytes":42,"eligibleBytes":14})
     );
     assert_eq!(f.get(SETTINGS, "other", StatusCode::OK).await["days"], 30);
     f.post(CLEAR, "owner", &json!({"days":8}), StatusCode::BAD_REQUEST)
@@ -345,5 +345,137 @@ async fn upgrades_legacy_diagnostics_once_without_inventing_sizes() {
             .await
             .unwrap(),
         0
+    );
+}
+
+#[tokio::test]
+async fn opt_in_sweep_keeps_counts_and_refuses_replayed_text() {
+    let f = Fixture::new().await;
+    let req = Request::put(SETTINGS)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer owner")
+        .header("X-Harness-Request", "1")
+        .body(Body::from(
+            json!({"days":1,"automatic":true,"limitKiB":1}).to_string(),
+        ))
+        .unwrap();
+    let saved = f.send(req, StatusCode::OK).await;
+    assert_eq!(saved["automatic"], true);
+    let snap = json!({"tools":[{"id":"tool","name":"read","state":"completed","output":"🚀".repeat(2000)}]});
+    insert(&f, "old", "alice", "succeeded", &snap).await;
+    insert(&f, "other", "bob", "succeeded", &snap).await;
+    sqlx::query("UPDATE diagnostic_runs SET finished=unixepoch()-172800")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.get(SETTINGS, "owner", StatusCode::OK).await["bytes"],
+        1024
+    );
+    diagnostics::sweep(&f.app.db).await.unwrap();
+    diagnostics::observe(&mut f.app.db.acquire().await.unwrap(), "old", &snap)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM diagnostic_fragments")
+            .fetch_one(&f.app.db)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT SUM(bytes) FROM diagnostic_parts")
+            .fetch_one(&f.app.db)
+            .await
+            .unwrap(),
+        16000
+    );
+}
+
+#[tokio::test]
+async fn tokenizer_only_measures_complete_new_payloads_once() {
+    let f = Fixture::new().await;
+    let selection = json!({"model":"gpt-5"});
+    let snap = json!({"state":"succeeded","stopConfirmed":true,"result":{"text":"hello"},"tools":provider_tools()});
+    insert(&f, "job", "alice", "succeeded", &snap).await;
+    let start = std::time::Instant::now();
+    let result = diagnostics::tokenize::prepare(&f.app.db, "job", &selection, &snap)
+        .await
+        .unwrap()
+        .unwrap();
+    eprintln!("cold fallback {:?}", start.elapsed());
+    let mut db = f.app.db.acquire().await.unwrap();
+    result.save(&mut db, "job").await.unwrap();
+    let counts: (i64, i64) = sqlx::query_as("SELECT input,output FROM diagnostic_local")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(counts, (1, 1));
+    drop(db);
+    assert!(
+        diagnostics::tokenize::prepare(&f.app.db, "job", &selection, &snap)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    insert(&f, "next", "alice", "succeeded", &snap).await;
+    let mut reported = snap.clone();
+    reported["result"]["usage"] = json!({"inputTokens":3,"outputTokens":2});
+    assert!(
+        diagnostics::tokenize::prepare(&f.app.db, "next", &selection, &reported)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        diagnostics::tokenize::prepare(&f.app.db, "next", &json!({"model":"unknown"}), &snap)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn tool_tokenization_is_optional_and_has_a_per_run_budget() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new().await;
+    let selection = json!({"model":"gpt-5"});
+    let tools: Vec<_> = (0..7)
+        .map(|id| {
+            let text = format!("{id}{}", " hello".repeat(1300));
+            json!({"id":id.to_string(),"name":"read","state":"completed","output":text,
+            "outputMetrics":{"sha256":format!("{:x}",Sha256::digest(&text)),"bytes":text.len(),
+                "tokens":text.len().div_ceil(4),"tokenSource":"estimated"}})
+        })
+        .collect();
+    let snap = json!({"state":"succeeded","stopConfirmed":true,
+        "result":{"usage":{"inputTokens":7,"outputTokens":2}},"tools":tools});
+    insert(&f, "job", "alice", "succeeded", &snap).await;
+    assert!(
+        diagnostics::tokenize::prepare(&f.app.db, "job", &selection, &snap)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sqlx::query("INSERT INTO diagnostic_policy(owner,tokenize) VALUES ('alice',1)")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let counts = diagnostics::tokenize::prepare(&f.app.db, "job", &selection, &snap)
+        .await
+        .unwrap()
+        .unwrap();
+    counts
+        .save(&mut f.app.db.acquire().await.unwrap(), "job")
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM diagnostic_parts WHERE token_source='tokenizer'"
+        )
+        .fetch_one(&f.app.db)
+        .await
+        .unwrap(),
+        4
     );
 }

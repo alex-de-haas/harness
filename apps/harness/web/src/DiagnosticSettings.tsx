@@ -8,7 +8,7 @@ import { Input } from './controls'
 import { Button, IconButton, Loading, Modal, Retry } from './ui'
 import { count } from './Usage'
 
-type Stats = { days: number; bytes: number; calls: number; eligibleBytes: number; eligibleCalls: number }
+type Stats = { tokenizeTools?: boolean; automatic?: boolean; limitKiB?: number; days: number; bytes: number; calls: number; eligibleBytes: number; eligibleCalls: number }
 const path = 'settings/diagnostics'
 const age = (days: number) => count(days) + (days % 10 === 1 && days % 100 !== 11 ? ' дня' : ' дней')
 
@@ -26,14 +26,20 @@ export function DiagnosticSettings() {
   const { data, error, refresh } = useData<Stats>(path)
   const [stats, show] = useState<Stats>()
   const [edit, change] = useState<string>()
+  const [tokenize, setTokenize] = useState<boolean>()
+  const [auto, setAuto] = useState<boolean>()
+  const [limit, setLimit] = useState<string>()
   const [confirm, ask] = useState<Stats>()
   const { run, busy } = useAction()
   useEffect(() => { if (data) show(data) }, [data])
   if (error) return <Retry error={error} refresh={refresh} />
   if (!stats) return <Loading />
   const days = Number(edit ?? stats.days)
-  const dirty = days !== stats.days
-  const valid = Number.isInteger(days) && days >= 1 && days <= 3650
+  const tokenizeTools = tokenize ?? stats.tokenizeTools ?? false
+  const automatic = auto ?? stats.automatic ?? false
+  const limitKiB = Number(limit ?? stats.limitKiB ?? 8)
+  const dirty = tokenizeTools !== !!stats.tokenizeTools || days !== stats.days || automatic !== !!stats.automatic || limitKiB !== (stats.limitKiB ?? 8)
+  const valid = Number.isInteger(days) && days >= 1 && days <= 3650 && Number.isInteger(limitKiB) && limitKiB >= 1 && limitKiB <= 8
   const clear = () => run(async () => {
     if (!confirm || dirty || confirm.days !== stats.days) return
     try {
@@ -49,22 +55,40 @@ export function DiagnosticSettings() {
       event.preventDefault()
       if (!valid || !dirty) return
       void run(async () => {
-        show(await api<Stats>(path, 'PUT', { days }))
+        show(await api<Stats>(path, 'PUT', { days, ...(tokenize != null && { tokenizeTools }), ...(auto != null && { automatic }), ...(limit != null && { limitKiB }) }))
         change(undefined)
-        toast.success('Порог очистки сохранён')
+        setTokenize(undefined)
+        setAuto(undefined)
+        setLimit(undefined)
+        toast.success('Настройки диагностики сохранены')
       })
     }}>
       <div className="pref-heading">
         <h2>Диагностика</h2>
         <Button type="submit" disabled={busy || !valid || !dirty}><Check />Сохранить</Button>
       </div>
-      <p className="text-muted">Для больших аргументов и результатов Harness сохраняет первые 6 КБ и последние 2 КБ.
-        Автоматического удаления нет. Срок для ручной очистки отсчитывается с завершения запуска.</p>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={tokenizeTools} disabled={busy} onChange={event => setTokenize(event.target.checked)} />
+        Токенизировать тексты инструментов
+      </label>
+      <small>Только для новых ходов совместимых моделей. До 32 КиБ за ход вместе с сообщениями. Словарь загружается в память при первом подсчёте.</small>
+      <p className="text-muted">Срок отсчитывается с завершения запуска. {automatic
+        ? 'После сохранения Harness будет автоматически удалять старые тексты вызовов, включая уже сохранённые.'
+        : 'Автоматического удаления нет. Можно очистить данные вручную.'}</p>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={automatic} disabled={busy} onChange={event => setAuto(event.target.checked)} />
+        Автоматически удалять старые аргументы и результаты
+      </label>
+      <label>Лимит на аргументы и на результат, КиБ
+        <Input type="number" min={1} max={8} required disabled={busy}
+          value={limit ?? stats.limitKiB ?? 8} onChange={event => setLimit(event.target.value)} />
+      </label>
+      <small>Для новых данных сохраняются начало и конец текста. Провайдер может сократить его раньше.</small>
       <label>Возраст данных для очистки, дней
         <Input type="number" min={1} max={3650} step={1} required disabled={busy}
           value={edit ?? stats.days} onChange={event => change(event.target.value)} />
       </label>
-      {dirty && <small>{valid ? 'Сохраните срок, чтобы пересчитать объём данных для очистки.' : 'Укажите целое число от 1 до 3650.'}</small>}
+      {dirty && <small>{valid ? 'Сохраните срок, чтобы пересчитать объём данных для очистки.' : 'Укажите целый срок от 1 до 3650 дней и лимит от 1 до 8 КиБ.'}</small>}
     </form>
     <section className="rounded-lg border bg-panel px-4 py-1">
       <div className="flex items-center justify-between gap-2 pt-2">

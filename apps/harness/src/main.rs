@@ -279,6 +279,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             if assistant::sweep(&maintenance).await.is_err() {
                 eprintln!("Could not expire assistant handoffs");
             }
+            if diagnostics::sweep(&maintenance).await.is_err() {
+                eprintln!("Could not expire tool excerpts");
+            }
             if inputs::sweep(&maintenance).await.is_err() {
                 eprintln!("Could not expire staged uploads");
             }

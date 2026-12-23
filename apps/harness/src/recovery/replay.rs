@@ -364,6 +364,9 @@ impl Blocks {
                 "durationMs",
                 "fileChanges",
                 "toolSource",
+                "transfer",
+                "modelBytes",
+                "responseTruncated",
             ] {
                 if let Some(v) = data.get(key) {
                     item[key] = v.clone();

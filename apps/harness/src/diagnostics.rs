@@ -13,7 +13,10 @@ mod migration;
 mod part;
 mod quota;
 mod retention;
+pub(crate) use retention::sweep;
+mod model;
 mod statistics;
+pub(crate) mod tokenize;
 pub(crate) use mcp::handle as mcp;
 pub use migration::initialize;
 use part::Part;
@@ -26,6 +29,10 @@ pub fn routes() -> Router<App> {
         )
         .route("/api/settings/diagnostics/clear", post(retention::clear))
         .route("/api/chats/{id}/diagnostics", get(chat))
+        .route(
+            "/api/chats/{id}/diagnostics/requests/{job}",
+            get(model::requests),
+        )
         .route("/api/chats/{id}/diagnostics/{call}", get(detail))
         .route("/api/chats/{id}/usage", get(quota::usage))
         .route("/api/workspaces/{id}/diagnostics", get(area))
@@ -66,6 +73,13 @@ pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> 
     {
         return Ok(());
     }
+    let limit: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(p.kib,8)*1024 FROM jobs j
+        JOIN chats c ON c.id=j.chat LEFT JOIN diagnostic_policy p ON p.owner=c.owner WHERE j.id=?",
+    )
+    .bind(job)
+    .fetch_one(&mut *db)
+    .await?;
     let descriptors = snapshot["latestContext"]["usage"]["mcp"]["tools"].as_array();
     for tool in tools {
         // Retained summaries have no payload. Their detailed records were
@@ -115,10 +129,39 @@ pub async fn observe(db: &mut SqliteConnection, job: &str, snapshot: &Value) -> 
         .bind(descriptor)
         .fetch_one(&mut *db)
         .await?;
-        if let Some(part) = input {
+        let transfer = &tool["transfer"];
+        if transfer.is_object()
+            || tool["toolSource"].is_string()
+            || tool["modelBytes"].is_number()
+            || tool["responseTruncated"].is_boolean()
+        {
+            let truncated = match (
+                tool["responseTruncated"].as_bool(),
+                transfer["bridgeTruncated"].as_bool(),
+            ) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), _) => Some(false),
+                _ => None,
+            };
+            sqlx::query("INSERT INTO diagnostic_transfer AS t
+                (call,source,original,bridge,model,deduplicated,response_clipped) VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(call) DO UPDATE SET source=COALESCE(excluded.source,t.source),
+                original=COALESCE(excluded.original,t.original),bridge=COALESCE(excluded.bridge,t.bridge),
+                model=COALESCE(excluded.model,t.model),deduplicated=COALESCE(excluded.deduplicated,t.deduplicated),
+                response_clipped=COALESCE(excluded.response_clipped,t.response_clipped)")
+                .bind(seq).bind(tool["toolSource"].as_str().filter(|v|v.len()<=128))
+                .bind(transfer["originalBytes"].as_i64().filter(|v| *v>=0))
+                .bind(transfer["bridgeBytes"].as_i64().filter(|v| *v>=0))
+                .bind(tool["modelBytes"].as_i64().filter(|v| *v>=0))
+                .bind(transfer["deduplicated"].as_bool()).bind(truncated)
+                .execute(&mut *db).await?;
+        }
+        if let Some(mut part) = input {
+            part.limit(limit as usize);
             part.save(db, seq, "input", true).await?;
         }
-        if let Some(part) = Part::output(tool) {
+        if let Some(mut part) = Part::output(tool) {
+            part.limit(limit as usize);
             part.save(db, seq, "output", terminal(state)).await?;
         }
     }
@@ -154,7 +197,10 @@ async fn chat(
         None => i64::MAX,
     };
     let rows = sqlx::query(
-        "SELECT id,seq,state,prompt_bytes,reply_bytes,input_tokens,output_tokens,estimated_usage,
+        "SELECT id,seq,state,prompt_bytes,reply_bytes,input_tokens,output_tokens,total_tokens,estimated_usage,
+        local_input,local_output,provider,model,counters,partial_usage,
+        json_array_length(snapshot,'$.modelRequests') AS request_count,
+        snapshot->>'requestsTruncated' IS 1 AS requests_truncated,
         CAST(json_extract(snapshot,'$.observedAt') AS TEXT) AS observed,
         json_extract(snapshot,'$.latestContext.usage.usedTokens') AS used,
         json_extract(snapshot,'$.latestContext.usage.maxTokens') AS maximum,
@@ -175,6 +221,7 @@ async fn chat(
         .map_or(0, |row| row.get::<i64, _>("seq"));
     let calls = sqlx::query(
         "SELECT d.seq,d.job,name,agent,d.state,duration,signature,r.cleared,exit_code,descriptor_tokens,
+        x.source,x.original,x.bridge,x.model AS model_bytes,x.deduplicated,x.response_clipped,
         i.bytes AS input_size,o.bytes AS output_size,i.stored AS input_stored,o.stored AS output_stored,
         i.tokens AS input_tokens,o.tokens AS output_tokens,i.token_source AS input_source,o.token_source AS output_source,
         COALESCE(i.clipped,0) AS input_clipped,COALESCE(o.clipped,0) AS output_clipped,
@@ -182,6 +229,7 @@ async fn chat(
         JOIN diagnostic_runs r ON r.job=j.id
         LEFT JOIN diagnostic_parts i ON i.call=d.seq AND i.side='input'
         LEFT JOIN diagnostic_parts o ON o.call=d.seq AND o.side='output'
+        LEFT JOIN diagnostic_transfer x ON x.call=d.seq
         WHERE j.chat=? AND j.seq>=? AND j.seq<? AND j.state<>'queued' ORDER BY j.seq,d.seq",
     )
     .bind(&id)
@@ -189,11 +237,16 @@ async fn chat(
     .bind(before)
     .fetch_all(&mut *tx)
     .await?;
+    let models = model::groups(&mut tx, &actor.user, Some(&id), None).await?;
     tx.commit().await?;
     let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
     for row in calls {
         grouped.entry(row.get("job")).or_default().push(json!({
             "id":row.get::<i64,_>("seq"), "name":row.get::<&str,_>("name"),
+            "agent":row.get::<&str,_>("agent"),"source":row.get::<Option<&str>,_>("source"),
+            "originalBytes":row.get::<Option<i64>,_>("original"),"bridgeBytes":row.get::<Option<i64>,_>("bridge"),
+            "modelBytes":row.get::<Option<i64>,_>("model_bytes"),"deduplicated":row.get::<Option<bool>,_>("deduplicated"),
+            "responseTruncated":row.get::<Option<bool>,_>("response_clipped"),
             "child":row.get::<&str,_>("agent")!="root", "state":row.get::<&str,_>("state"),
             "duration":row.get::<Option<i64>,_>("duration"), "signature":row.get::<Option<&str>,_>("signature"),
             "input":row.get::<Option<i64>,_>("input_size"),"output":row.get::<Option<i64>,_>("output_size"),
@@ -231,13 +284,18 @@ async fn chat(
             "input":row.get::<i64,_>("prompt_bytes"), "output":row.get::<i64,_>("reply_bytes"),
             "inputTokens":tokens("input_tokens"), "outputTokens":tokens("output_tokens"),
             "estimated":row.get::<bool,_>("estimated_usage"),
+            "totalTokens":tokens("total_tokens"),"localInput":tokens("local_input"),"localOutput":tokens("local_output"),
+            "provider":row.try_get::<&str,_>("provider").ok(),"model":row.try_get::<&str,_>("model").ok(),
+            "usage":model::fields(row.try_get::<&str,_>("counters").ok()),
+            "partialUsage":row.get::<bool,_>("partial_usage"),
+            "requests":tokens("request_count"),"requestsTruncated":row.get::<bool,_>("requests_truncated"),
             "context":{"used":tokens("used"),"max":tokens("maximum").filter(|n|*n>0),
                 "estimated":row.get::<bool,_>("estimated")},
             "partial":row.get::<bool,_>("partial"), "calls":tools}),
         );
     }
     Ok(Json(
-        json!({"title":title,"turns":turns,"more":rows.len()>100}),
+        json!({"title":title,"turns":turns,"more":rows.len()>100,"models":models}),
     ))
 }
 
@@ -288,7 +346,10 @@ async fn area(
     let rows = sqlx::query(concat!(
         include_str!("diagnostics/usage.sql"),
         "SELECT m.id,m.title,COUNT(u.id) AS turns,
-            COALESCE(SUM(u.input+u.output),0) AS tokens,
+            SUM(u.total) AS tokens,
+            SUM(u.total) FILTER(WHERE NOT u.estimated) AS reported,
+            SUM(u.total) FILTER(WHERE u.estimated) AS estimated_tokens,
+            SUM(u.partial_usage) AS partial,
             COALESCE(MAX(u.estimated),0) AS estimated,
             COALESCE(SUM(u.calls),0) AS calls,COALESCE(SUM(u.errors),0) AS errors
         FROM members m LEFT JOIN usage u ON u.chat=m.id GROUP BY m.id ORDER BY m.updated DESC",
@@ -300,11 +361,15 @@ async fn area(
     .bind(i64::MAX)
     .fetch_all(&mut *tx)
     .await?;
+    let models = model::groups(&mut tx, &actor.user, None, Some(&id)).await?;
     tx.commit().await?;
     let chats:Vec<_>=rows.iter().map(|row|json!({
         "id":row.get::<&str,_>("id"), "title":row.get::<&str,_>("title"),"turns":row.get::<i64,_>("turns"),
         "calls":row.get::<i64,_>("calls"),"errors":row.get::<i64,_>("errors"),
-        "tokens":row.get::<i64,_>("tokens"),"estimated":row.get::<bool,_>("estimated")
+        "reportedTokens":row.get::<Option<i64>,_>("reported"),
+        "estimatedTokens":row.get::<Option<i64>,_>("estimated_tokens"),
+        "partialTurns":row.get::<Option<i64>,_>("partial"),
+        "tokens":row.get::<Option<i64>,_>("tokens"),"estimated":row.get::<bool,_>("estimated")
     })).collect();
-    Ok(Json(json!({"title":title,"chats":chats})))
+    Ok(Json(json!({"title":title,"chats":chats,"models":models})))
 }

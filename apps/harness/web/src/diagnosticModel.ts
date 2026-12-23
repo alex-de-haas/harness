@@ -2,7 +2,39 @@ import { count, type Metrics } from './Usage'
 
 type Source = 'reported' | 'tokenizer' | 'estimated'
 
+export type Usage = {
+  extra?: Record<string, { value: number; unit: string; source: Source }>
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+  cachedInputTokens?: number
+  cacheWriteInputTokens?: number
+  reasoningOutputTokens?: number
+  durationMs?: number
+  durationNs?: number
+  evalNs?: number
+  loadNs?: number
+  promptEvalNs?: number
+  timeToFirstTokenMs?: number
+  costUsd?: number
+  webSearchRequests?: number
+  contextWindow?: number
+  maxOutputTokens?: number
+  index?: number
+  model?: string
+  models?: Usage[]
+  partial?: boolean
+  source?: Source
+}
+
 type Call = {
+  agent?: string
+  source?: string
+  originalBytes?: number | null
+  bridgeBytes?: number | null
+  modelBytes?: number | null
+  deduplicated?: boolean
+  responseTruncated?: boolean | null
   id?: number
   legacy?: boolean
   child?: boolean
@@ -28,6 +60,15 @@ type Call = {
 }
 
 export type RawTurn = {
+  provider?: string | null
+  model?: string | null
+  totalTokens?: number | null
+  usage?: Usage | null
+  localInput?: number | null
+  localOutput?: number | null
+  partialUsage?: boolean
+  requests?: number | null
+  requestsTruncated?: boolean
   id: string
   observed?: string
   input: number
@@ -52,14 +93,11 @@ export function bytes(size?: number | null) {
 }
 
 function part(size?: number | null, stored?: number | null, tokens?: number | null, source?: Source | null, truncated?: boolean) {
-  // An old excerpt can contribute to the coarse turn estimate but it cannot
-  // tell us how large the original argument or result was.
   const known = tokens ?? (size == null ? null : estimate(size))
   const clipped = !!truncated
   return {
     size, stored, clipped, tokens: known,
     source: known == null ? null : tokens == null || !source ? 'estimated' as const : source,
-    estimate: known ?? estimate(stored ?? 0),
   }
 }
 export type Part = ReturnType<typeof part>
@@ -69,14 +107,12 @@ export function describeTurns(raw: RawTurn[]) {
   let sequence = 0
   return raw.map((turn, index) => {
     const number = index + 1
-    let toolTokens = 0
     const calls = turn.calls.map(call => {
       const repeat = call.signature ? prior.get(call.signature) : undefined
       sequence++
       if (call.signature) prior.set(call.signature, sequence)
       const args = part(call.input, call.inputStored, call.inputTokens, call.inputSource, call.inputTruncated)
       const result = part(call.output, call.outputStored, call.outputTokens, call.outputSource, call.outputTruncated)
-      toolTokens += args.estimate + result.estimate
       const unknown = (args.tokens == null && result.tokens == null) ||
         [args, result].some(part => part.tokens == null && (part.clipped || part.stored != null))
       const tokens = unknown ? null : (args.tokens ?? 0) + (result.tokens ?? 0)
@@ -84,11 +120,13 @@ export function describeTurns(raw: RawTurn[]) {
       return { ...call, turn: number, sequence, repeat, args, result, tokens, estimated,
         truncated: !!call.truncated || args.clipped || result.clipped }
     })
-    const reported = turn.inputTokens != null && turn.outputTokens != null
-    const input = reported ? turn.inputTokens! : estimate(turn.input) + toolTokens
-    const output = reported ? turn.outputTokens! : estimate(turn.output)
-    return { ...turn, number, calls, input, output, total: input + output,
-      estimated: !!turn.estimated || !reported, reported }
+    const fallback = turn.inputTokens == null && turn.outputTokens == null && turn.totalTokens == null
+    const input = fallback ? turn.localInput ?? estimate(turn.input) : turn.inputTokens
+    const output = fallback ? turn.localOutput ?? estimate(turn.output) : turn.outputTokens
+    const total = turn.totalTokens ?? (input != null && output != null ? input + output : null)
+    const estimated = !!turn.estimated || fallback
+    const tokenized = turn.localInput != null || turn.localOutput != null || turn.usage?.source === 'tokenizer'
+    return { ...turn, number, calls, input, output, total, estimated, tokenized, reported: !estimated }
   })
 }
 

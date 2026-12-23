@@ -2,8 +2,9 @@ import { Fragment, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, ChevronRight,
   FileText, Folder, FolderGit2, MessageSquare, RefreshCw, Repeat2, ScanSearch, Sparkles, Terminal, X } from 'lucide-react'
 import { Tooltip } from 'radix-ui'
+import { ModelUsage, Measurements } from './ModelUsage'
 import { useData } from './data'
-import { compareRows, describeTurns, filters, type Order, type RawTurn, type Turn } from './diagnosticModel'
+import { type Usage, compareRows, describeTurns, filters, type Order, type RawTurn, type Turn } from './diagnosticModel'
 import { Amount, CallState, CallTokens, Details } from './DiagnosticCall'
 import { Select } from './controls'
 import { Button, IconButton, Loading, Retry, cn } from './ui'
@@ -11,8 +12,9 @@ import { contextValue, count } from './Usage'
 import './diagnostics.css'
 
 export type { Metrics } from './Usage'
-type Workspace = { title: string; chats: { id: string; title: string; calls: number; turns: number; errors: number; tokens: number; estimated: boolean }[] }
-type Report = { title: string; turns: RawTurn[]; more: boolean }
+type ModelGroup = { provider?: string; model?: string; turns: number; reported: number; estimates: number; partial: number; usage: Usage; coverage: Record<string,number> }
+type Workspace = { title: string; models?: ModelGroup[]; chats: { id: string; title: string; calls: number; turns: number; errors: number; tokens: number | null; estimated: boolean; reportedTokens?: number; estimatedTokens?: number; partialTurns?: number }[] }
+type Report = { title: string; models?: ModelGroup[]; turns: RawTurn[]; more: boolean }
 function observed(timestamp?: string) {
   if (!timestamp || Number.isNaN(Date.parse(timestamp))) return ''
   return new Date(timestamp).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' })
@@ -31,16 +33,37 @@ type Scope = { workspaceId: string } | { chatId: string; turnId?: string; fromTu
 function AnalysisButton({ scope, onAnalyze }: { scope: Scope; onAnalyze?: Options['onAnalyze'] }) {
   if (!onAnalyze) return null
   const subject = 'workspaceId' in scope ? 'рабочей области' : 'чата'
-  const draft = `Проанализируй расход токенов и вызовы инструментов ${subject} через get_usage_statistics(${JSON.stringify(scope)}). Предложи, как снизить расход. Ничего не меняй.`
+  const draft = `Проанализируй расход токенов и вызовы инструментов ${subject} через get_usage_statistics(${JSON.stringify(scope)}). Отдели счётчики провайдера от оценок. Найди объёмные ответы, повторы и ошибки. Предложи, как снизить расход. Ничего не меняй.`
   return <Button className="dg-analyze ml-auto" onClick={() => onAnalyze(draft)}><Sparkles />Анализ статистики</Button>
+}
+
+function Groups({ models }: { models?: ModelGroup[] }) {
+  if (!models?.length) return null
+  return <section className="mb-6">
+    <h2 className="dg-title">Провайдеры и выбранные модели</h2>
+    <div className="dg-data divide-y px-4 text-[13px]">
+      {models.map((m,i) => <details key={i}>
+        <summary className="cursor-pointer py-3"><strong>{m.model || 'Модель неизвестна'}</strong>
+          {m.provider && ' · ' + m.provider} · ходов {m.turns}
+          {m.usage.totalTokens != null && ' · от провайдера ' + count(m.usage.totalTokens)}
+          {m.estimates > 0 && ' · оценка ≈ ' + count(m.estimates)}
+          {m.partial > 0 && <span className="text-caution"> · неполных {m.partial}</span>}
+        </summary>
+        <div className="pb-4">
+          <div className="text-muted">Ходов со счётчиками провайдера · {m.reported} из {m.turns}</div>
+          <Measurements rows={[m.usage]} coverage={m.coverage} turns={m.turns} />
+        </div>
+      </details>)}
+    </div>
+  </section>
 }
 
 function WorkspaceReport({ id, select, onAnalyze }: Options & { id: string; select: (chat: string) => void }) {
   const { data, error, refresh } = useData<Workspace>('workspaces/' + encodeURIComponent(id) + '/diagnostics')
   if (error) return <Retry error={error} refresh={refresh} />
   if (!data) return <Loading />
-  const chats = [...data.chats].sort((a, b) => b.tokens - a.tokens)
-  const total = (key: 'tokens' | keyof typeof summaryColumns) => chats.reduce((n, item) => n + item[key], 0)
+  const chats = [...data.chats].sort((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1))
+  const total = (key: 'tokens' | keyof typeof summaryColumns) => chats.reduce((n, item) => n + (item[key] ?? 0), 0)
   const estimated = chats.some(chat => chat.estimated)
   return <>
     <div className="dg-controls flex flex-wrap items-center gap-2 text-muted">
@@ -50,11 +73,13 @@ function WorkspaceReport({ id, select, onAnalyze }: Options & { id: string; sele
     </div>
     {!chats.length ? <p className="text-muted">В этой области пока нет чатов.</p> : <>
       <section className="dg-chart dg-summary" aria-label="Итого по рабочей области">
-        <div className="dg-amount"><strong>{estimated && '≈ '}{count(total('tokens'))}</strong> токенов</div>
+        <div className="dg-amount"><strong>{chats.some(c => c.tokens != null) ? (estimated ? '≈ ' : '') + count(total('tokens')) : 'Нет итога'}</strong> {chats.some(c => c.tokens != null) && 'токенов'}</div>
         <dl>{stats.map(key => <div key={key}>
           <dt>{summaryColumns[key]}</dt><dd className={cn(key === 'errors' && total(key) && 'text-danger')}>{count(total(key))}</dd>
         </div>)}</dl>
       </section>
+      <Groups models={data.models} />
+      {chats.some(c => c.partialTurns) && <p className="mb-3 text-xs text-caution">Есть неполные данные. Сумма включает только известные итоги ходов.</p>}
       <h2 className="dg-title">Чаты <span className="ml-1 text-[13px] font-normal text-muted">{chats.length}</span></h2>
       <div className="dg-data dg-list">
         <div className="dg-columns" aria-hidden><span>Чат</span><span>Токены</span>
@@ -64,8 +89,8 @@ function WorkspaceReport({ id, select, onAnalyze }: Options & { id: string; sele
           <span className="dg-name"><MessageSquare /><b className="truncate">{chat.title}</b></span>
           {chat.turns ? <>
             <span className="dg-total">
-              <span className="dg-meter" aria-hidden><i style={{ width: chat.tokens / Math.max(1, chats[0].tokens) * 100 + '%' }} /></span>
-              <strong><span>Токены </span>{chat.estimated && '≈ '}{count(chat.tokens)}</strong>
+              <span className="dg-meter" aria-hidden><i style={{ width: (chat.tokens ?? 0) / Math.max(1, chats[0].tokens ?? 0) * 100 + '%' }} /></span>
+              <strong><span>Токены </span>{chat.tokens == null ? '—' : (chat.estimated ? '≈ ' : '') + count(chat.tokens)}</strong>
             </span>
             {stats.map(key => <span key={key} className={cn('dg-value', key === 'errors' && chat.errors && 'text-danger')}>
               <span>{summaryColumns[key]} </span>{count(chat[key])}
@@ -80,24 +105,26 @@ function WorkspaceReport({ id, select, onAnalyze }: Options & { id: string; sele
 }
 
 function Chart({ turns, focus, pick }: { turns: Turn[]; focus: number; pick: (n: number) => void }) {
-  const step = Math.max(1, Math.ceil(Math.max(...turns.map(t => t.total)) / 4))
+  const step = Math.max(1, Math.ceil(Math.max(...turns.map(t => t.total ?? 0)) / 4))
   const selected = turns.find(t => t.number === focus)
   const metrics = (selected ?? turns.at(-1))?.context
   const context = contextValue(metrics)
-  const input = turns.reduce((n, t) => n + t.input, 0)
-  const output = turns.reduce((n, t) => n + t.output, 0)
+  const input = turns.reduce((n, t) => n + (t.input ?? 0), 0)
+  const output = turns.reduce((n, t) => n + (t.output ?? 0), 0)
+  const total = turns.reduce((n, t) => n + (t.total ?? 0), 0)
+  const known = turns.some(t => t.total != null)
   const mark = turns.some(t => t.estimated) ? '≈ ' : ''
   const dates = [...new Set([observed(turns[0].observed), observed(turns.at(-1)?.observed)])].filter(Boolean)
   const hasCalls = turns.some(t => t.calls.length)
   return <section className="dg-chart" aria-label="Токены по ходам">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <div className="dg-amount"><strong>{mark}{count(input + output)}</strong> токенов</div>
+        <div className="dg-amount"><strong>{known ? mark + count(total) : 'Нет итога'}</strong>{known && ' токенов'}</div>
         <div className="dg-note">{[mark ? 'С учётом оценок' : 'По данным провайдера', dates.join(' – ')].filter(Boolean).join(' · ')}</div>
       </div>
       <div className="dg-legend">
-        <span><i />Вход <b>{mark}{count(input)}</b></span>
-        <span><i />Выход <b>{mark}{count(output)}</b></span>
+        {turns.some(t => t.input != null) && <span><i />Вход <b>{mark}{count(input)}</b></span>}
+        {turns.some(t => t.output != null) && <span><i />Выход <b>{mark}{count(output)}</b></span>}
       </div>
     </div>
     <div className="dg-plot">
@@ -111,11 +138,11 @@ function Chart({ turns, focus, pick }: { turns: Turn[]; focus: number; pick: (n:
                 turn.state === 'failed' ? 'Ошибка запуска' : ''].filter(Boolean).join(' · ')
               return <Tooltip.Root key={turn.id}>
                 <Tooltip.Trigger asChild>
-                  <button className="dg-bar" aria-pressed={turn.number === focus} aria-disabled={!hasCalls}
-                    aria-label={'Ход ' + turn.number + ' · ' + count(turn.total) + ' токенов · ' + note}
-                    onClick={() => hasCalls && pick(turn.number === focus ? 0 : turn.number)}>
-                    <span className="dg-stack" style={{ height: turn.total / step * 25 + '%' }}>
-                      <span style={{ height: turn.output / Math.max(1, turn.total) * 100 + '%' }} />
+                  <button className="dg-bar" aria-pressed={turn.number === focus}
+                    aria-label={'Ход ' + turn.number + ' · ' + (turn.total == null ? 'Неполные данные' : count(turn.total) + ' токенов') + ' · ' + note}
+                    onClick={() => pick(turn.number === focus ? 0 : turn.number)}>
+                    <span className="dg-stack" style={{ height: (turn.total ?? 0) / step * 25 + '%' }}>
+                      <span style={{ height: (turn.output ?? 0) / Math.max(1, turn.total ?? 0) * 100 + '%' }} />
                     </span>
                     <span className={cn('dg-tick', turn.state === 'failed' && 'text-danger')}>{turn.number}</span>
                   </button>
@@ -123,9 +150,9 @@ function Chart({ turns, focus, pick }: { turns: Turn[]; focus: number; pick: (n:
                 <Tooltip.Portal>
                   <Tooltip.Content sideOffset={4} collisionPadding={8} className="z-40 min-w-36 rounded-lg border bg-paper px-3 py-2 text-[13px] shadow-lg">
                     <b>Ход {turn.number}</b><p className="text-muted">{note}</p>
-                    <p>Вход <b className="float-right">{count(turn.input)}</b></p>
-                    <p>Выход <b className="float-right">{count(turn.output)}</b></p>
-                    <p>Всего <b className="float-right">{count(turn.total)}</b></p>
+                    {turn.input != null && <p>Вход <b className="float-right">{count(turn.input)}</b></p>}
+                    {turn.output != null && <p>Выход <b className="float-right">{count(turn.output)}</b></p>}
+                    {turn.total != null && <p>Всего <b className="float-right">{count(turn.total)}</b></p>}
                   </Tooltip.Content>
                 </Tooltip.Portal>
               </Tooltip.Root>
@@ -144,17 +171,18 @@ function Chart({ turns, focus, pick }: { turns: Turn[]; focus: number; pick: (n:
       </span>}
     </div>
     {turns.some(t => !t.reported) && <p className="mt-2 text-xs text-muted">
-      Без статистики хода учитываем сообщения и вызовы инструментов. Если число токенов неизвестно, оцениваем его по 4 байта на токен.
-      История и скрытый контекст в оценку не входят.
+      Без счётчиков оцениваем видимые сообщения токенизатором или по 4 байта на токен. История, инструменты и скрытый контекст в оценку не входят.
     </p>}
+    {turns.some(t => t.partialUsage || t.total == null) && <p className="mt-2 text-xs text-caution">
+      Неполные данные провайдера. В сумме учтены только доступные итоги ходов.</p>}
     {turns.some(t => t.calls.some(c => [c.args, c.result].some(part => part.clipped && part.size == null))) &&
-      <p className="mt-2 text-xs text-caution">Для части вызовов исходный размер неизвестен. В оценке хода учтены только доступные данные.</p>}
+      <p className="mt-2 text-xs text-caution">Для части вызовов исходный размер неизвестен.</p>}
     {turns.some(t => t.partial || t.calls.some(c => c.legacy)) &&
       <p className="mt-2 text-xs text-caution">Для части ходов сохранены неполные данные. Некоторые вызовы или их результаты могут отсутствовать.</p>}
   </section>
 }
 
-function Calls({ path, turns, focus, pick, jump }: {
+function Calls({ path, turns, focus, pick, jump, onAnalyze }: Options & {
   path: string; turns: Turn[]; focus: number; pick: (n: number) => void; jump: (n: number) => void
 }) {
   const [filter, setFilter] = useState<keyof typeof filters>('Все')
@@ -205,7 +233,7 @@ function Calls({ path, turns, focus, pick, jump }: {
                 <td className="dg-tokens font-semibold"><CallTokens call={call} /></td>
               </tr>
               {open && <tr><td className="dg-detail" colSpan={7}>
-                <Details key={[call.id,call.state,call.input,call.output,call.cleared].join(':')} path={path} call={call} jump={n => {
+                <Details key={[call.id,call.state,call.input,call.output,call.cleared].join(':')} path={path} call={call} onAnalyze={onAnalyze} jump={n => {
                   setFilter('Все'); sort({key:'turn', dir:1}); setLimit(Math.max(n,100)); expand(n); jump(n)
                 }} />
               </td></tr>}
@@ -262,8 +290,12 @@ function SessionReport({ chatId, onChat, onAnalyze }: Options & { chatId: string
         Позже<ArrowRight /></Button>
     </div>}
     {turns.length ? <>
+      {!period && !focus && <Groups models={data.models} />}
+      <h2 className="dg-title">Обзор · токены модели{(cursor || data.more) && " на странице"}</h2>
       <Chart turns={shown} focus={focus} pick={pick} />
-      <Calls key={cursor ?? 'latest'} path={path} turns={shown} focus={focus} pick={pick} jump={n => {
+      <ModelUsage className="mb-6" turns={selected ? [selected] : shown} path={path} />
+      <p className="mb-2 text-xs text-muted">Объём аргументов и результатов измеряется отдельно от расхода модели. Ножницы обозначают сокращённую копию в диагностике.</p>
+      <Calls onAnalyze={onAnalyze} key={cursor ?? 'latest'} path={path} turns={shown} focus={focus} pick={pick} jump={n => {
         pick(0); choose(0)
         requestAnimationFrame(() => document.getElementById('diag-call-' + n)?.scrollIntoView({block:'center'}))
       }} />
