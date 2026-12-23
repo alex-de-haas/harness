@@ -158,7 +158,9 @@ async fn usage_mcp_scopes_and_pages_full_diagnostics_without_payloads() {
     assert_eq!(
         totals["model"],
         json!({"inputTokens":322,"outputTokens":5,"totalTokens":327,"estimatedTurns":101,
-            "estimatedTokens":202,"cachedInputTokens":80,"turnsWithCacheData":1})
+            "reportedTokens":125,"partialTurns":0,"tokenizedTurns":0,
+            "reasoningOutputTokens":null,"turnsWithReasoningData":0,
+            "cacheWriteInputTokens":null,"turnsWithWriteData":0,"estimatedTokens":202,"cachedInputTokens":80,"turnsWithCacheData":1})
     );
     assert_eq!(totals["turns"], 102);
     assert_eq!(totals["partialTurns"], 101);
@@ -212,4 +214,66 @@ async fn usage_mcp_scopes_and_pages_full_diagnostics_without_payloads() {
             .await;
         assert_eq!(reply["result"]["isError"], true, "expected failure {reply}");
     }
+}
+
+#[tokio::test]
+async fn model_report_keeps_partial_receipts_requests_and_owner_boundaries() {
+    let f = fixture().await;
+    let path = f.new_chat("hello").await;
+    let chat = path.split('/').next_back().unwrap();
+    let snap = json!({"ref":{"provider":{"appId":"test.provider"}},
+        "result":{"usage":{"inputTokens":50,"cachedInputTokens":30,"cacheWriteInputTokens":1,
+        "outputTokens":4,"totalTokens":54,"reasoningOutputTokens":2,"costUsd":0.012,"arbitrary":"sensitive"}},
+        "modelRequests":[{"index":1,"model":"m","inputTokens":50,"outputTokens":4,"arbitrary":"sensitive",
+            "extra":{"counter":{"unit":"count","value":42,"source":"reported","text":"sensitive"},
+                     "invalid":{"unit":"text","value":"sensitive","source":"reported"}}}]});
+    let id: String = sqlx::query_scalar(
+        "UPDATE jobs SET state='succeeded',selection=?,snapshot=? WHERE chat=? RETURNING id",
+    )
+    .bind(json!({"model":"m"}).to_string())
+    .bind(snap.to_string())
+    .bind(chat)
+    .fetch_one(&f.app.db)
+    .await
+    .unwrap();
+    let route = format!("{path}/diagnostics/requests/{id}");
+    let rows = f.get(&route, "owner", StatusCode::OK).await;
+    assert_eq!(rows["requests"][0]["inputTokens"], 50);
+    assert_eq!(rows["requests"][0]["extra"]["counter"]["value"], 42);
+    assert!(rows["requests"][0]["extra"]["invalid"].is_null());
+    assert!(!rows.to_string().contains("sensitive"));
+    f.get(&route, "other", StatusCode::NOT_FOUND).await;
+    f.get(
+        &format!("{path}/diagnostics/requests/unknown"),
+        "owner",
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO jobs(id,chat,selection,text,context,state,reason,snapshot)
+        VALUES('part',?,?,'hello','none','failed','',?)",
+    )
+    .bind(chat)
+    .bind(json!({"model":"m"}).to_string())
+    .bind(
+        json!({"ref":snap["ref"],"result":{"usage":{"inputTokens":0,"partial":true}}}).to_string(),
+    )
+    .execute(&f.app.db)
+    .await
+    .unwrap();
+    let ui = f
+        .get(&format!("{path}/diagnostics"), "owner", StatusCode::OK)
+        .await;
+    assert!(!ui.to_string().contains("sensitive"));
+    assert_eq!(ui["models"][0]["usage"]["totalTokens"], 54);
+    assert_eq!(ui["models"][0]["coverage"]["inputTokens"], 2);
+    assert_eq!(ui["models"][0]["coverage"]["cachedInputTokens"], 1);
+    let response = report(&f, json!({"chatId":chat,"groupBy":"model"})).await;
+    assert_eq!(response["items"][0]["modelName"], "m");
+    assert_eq!(response["items"][0]["provider"], "test.provider");
+    let usage = &response["totals"]["model"];
+    assert_eq!(usage["reportedTokens"], 54);
+    assert_eq!(usage["partialTurns"], 1);
+    assert_eq!(usage["estimatedTurns"], 0);
+    assert_eq!(usage["reasoningOutputTokens"], 2);
 }

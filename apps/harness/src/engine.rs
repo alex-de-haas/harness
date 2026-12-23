@@ -715,6 +715,7 @@ async fn save(
     selection: &Value,
     snapshot: &Value,
 ) -> Result<Option<recovery::Checkpoint>> {
+    let measured = diagnostics::tokenize::prepare(&app.db, job, selection, snapshot).await?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let current = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
         .bind(job)
@@ -784,6 +785,9 @@ async fn save(
             steering::reconsider(&mut tx, job, snapshot).await?;
         }
         diagnostics::observe(&mut tx, job, snapshot).await?;
+        if let Some(counts) = measured {
+            counts.save(&mut tx, job).await?;
+        }
         refresh_sources = areas::discovery::observe(&mut tx, job, snapshot, state).await?;
         let problem = (state == "failed").then(|| api::retry::problem(snapshot));
         sqlx::query("UPDATE chats SET updated=?,session_id=?,binding=?,selection=?,problem=?,paused=CASE WHEN ? THEN 1 ELSE paused END WHERE id=?")

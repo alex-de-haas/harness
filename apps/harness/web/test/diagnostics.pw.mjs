@@ -16,7 +16,10 @@ async function fixture(page) {
     'chats/chat/usage': { rows:[{label:'Daily',remaining:47,unit:'%'}] },
     connections: { connections:[{id:'conn',provider:'Agent',name:'Local',ready:true,models:[{id:'one',name:'Model',efforts:[]}]}] },
     profiles: { profiles:[] },
-    'chats/chat/diagnostics': {title:'Проверка', turns:[turn,{...turn,id:'second',calls:[{
+    'chats/chat/diagnostics/requests/second': {requests:[{index:1, inputTokens:50,outputTokens:4,cachedInputTokens:30}]},
+    'chats/chat/diagnostics': {title:'Проверка', turns:[turn,{...turn,id:'second',
+      provider:'test.provider',model:'test-model',inputTokens:50,outputTokens:4,requests:1,
+      usage:{inputTokens:50,outputTokens:4,cachedInputTokens:30,reasoningOutputTokens:2},calls:[{
       ...base, id:32, state:'failed', truncated:true, outputTruncated:true,
       output:1048576, outputStored:720, outputTokens:207986, outputSource:'tokenizer', inputTokens:5, inputSource:'reported',
     }]}]},
@@ -40,6 +43,11 @@ for (const width of [320,390,1280]) {
     await page.goto('/?chat=chat')
     await expect(page.getByText('Осталось 47%')).toBeVisible()
     await btn(page,'Диагностика').click()
+    await page.getByText(/test-model/).click()
+    await expect(page.getByText('Запрос №1')).toBeVisible()
+    await expect(page.getByText('Доля кеша').first()).toBeVisible()
+    expect(await page.locator('.dg').evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1)
+    await page.getByText(/test-model/).click()
     await btn(page,'Ошибки 1').click()
     await expect(page.getByLabel('Ошибка', {exact:true})).toBeVisible()
     await expect(page.getByLabel('Усечён результат')).toBeVisible()
@@ -59,7 +67,7 @@ for (const width of [320,390,1280]) {
     expect(output.right).toBeLessThanOrEqual(width)
     await expect(page.getByText('Фрагмент · 720 Б')).toBeVisible()
     await expect(page.getByText(/Пропущено/)).toBeVisible()
-    expect(await page.locator('.dg-data').evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1)
+    expect(await page.locator('.dg-data').evaluateAll(rows => Math.max(...rows.map(e => e.scrollWidth - e.clientWidth)))).toBeLessThanOrEqual(1)
     expect(calls).toEqual(['chats/chat/diagnostics/32'])
     await btn(page,'Повтор вызова №1').click()
     await expect(btn(page,'read_file · вызов №1')).toHaveAttribute('aria-expanded','true')
@@ -86,7 +94,7 @@ test('diagnostic retention changes only the threshold and clears only after expl
   await page.goto('/?screen=profiles')
   await btn(page,'Диагностика').click()
   await expect(page.getByText(/Автоматического удаления нет/)).toBeVisible()
-  const days = page.getByRole('spinbutton')
+  const days = page.getByRole('spinbutton', { name: /Возраст/ })
   await expect(days).toHaveValue('30')
   await expect(page.getByText('4 КБ', { exact: true })).toBeVisible()
   await days.fill('0')
@@ -132,6 +140,22 @@ test('one click drafts only the selected turn reference and leaves profile choic
   await btn(page,'Применить').click()
   await expect(btn(page,'Аналитик')).toBeVisible()
   expect(calls).toEqual(['chats/chat/diagnostics/32'])
+})
+
+test('explicit analysis includes excerpts of the opened tool only', async ({page}) => {
+  const calls = await fixture(page)
+  const sent = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.postData()?.includes('cache.rs')) sent.push(request.url())
+  })
+  await page.goto('/?chat=chat&screen=diagnostics')
+  await btn(page,'read_file · вызов №2').click()
+  await btn(page,'Подготовить анализ вызова').click()
+  const draft = page.getByRole('textbox', { name:'Сообщение' })
+  await expect(draft).toHaveValue(/cache\.rs/)
+  expect(await draft.inputValue()).toContain('fn main')
+  expect(calls).toEqual(['chats/chat/diagnostics/32'])
+  expect(sent).toEqual([])
 })
 
 for (const width of [360,1280]) {

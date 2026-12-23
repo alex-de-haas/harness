@@ -14,7 +14,7 @@ const TOOL: &str = "get_usage_statistics";
 fn definition() -> Value {
     json!({
         "name": TOOL,
-        "description": "Analyze your Harness token usage and tool activity. Supply either workspaceId (Harness or Core) or chatId (Harness conversation). Defaults to chats for a workspace, tools for a chat. Drill down by turn, then pass turnId or an inclusive fromTurnId/toTurnId pair within that chat. Model totals include estimatedTokens and cached inputs. Argument and result tokens measure tool data separately. Never add them to model usage. Null means unavailable. No message or tool payloads.",
+        "description": "Analyze your Harness token usage and tool activity. Supply either workspaceId (Harness or Core) or chatId (Harness conversation). Defaults to chats for a workspace, tools for a chat. Drill down by turn, then pass turnId or an inclusive fromTurnId/toTurnId pair within that chat. Group by model for each provider and selected model. Model totals include estimatedTokens and cached inputs. reportedTokens excludes estimates. Partial turns may lack totals. Truncations count diagnostic excerpts. Argument and result tokens measure tool data separately. Never add them to model usage. Null means unavailable. No message or tool payloads.",
         "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true},
         "inputSchema": {
             "type":"object", "additionalProperties":false,
@@ -24,7 +24,7 @@ fn definition() -> Value {
                 "turnId":{"type":"string","description":"One turn in chatId"},
                 "fromTurnId":{"type":"string","description":"First turn in chatId, inclusive"},
                 "toTurnId":{"type":"string","description":"Last turn in chatId, inclusive"},
-                "groupBy":{"type":"string","enum":["chat","turn","tool"]},
+                "groupBy":{"type":"string","enum":["chat","turn","tool","model"]},
                 "limit":{"type":"integer","minimum":1,"maximum":50,"default":10},
                 "offset":{"type":"integer","minimum":0,"default":0}
             }

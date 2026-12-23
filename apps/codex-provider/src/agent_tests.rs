@@ -163,6 +163,9 @@ case "$thread" in
 esac
 echo '{"method":"item/agentMessage/delta","params":{"threadId":"private-thread","turnId":"active","itemId":"out","delta":"Hi"}}'
 echo '{"method":"item/completed","params":{"threadId":"private-thread","turnId":"active","item":{"id":"out","type":"agentMessage","text":"Hi!"}}}'
+for n in 1 1 2; do
+  echo '{"method":"thread/tokenUsage/updated","params":{"turnId":"active","threadId":"private-thread","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2,"totalTokens":12},"total":{"inputTokens":'$(($n*10))',"outputTokens":'$(($n*2))',"totalTokens":'$(($n*12))'}}}}'
+done
 echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"id":"active","status":"completed"}}}'
 "#).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -229,6 +232,8 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         let final_run = wait(&agent, &run, |s| s["phase"] == "terminal").await;
         assert_eq!(final_run["state"], "succeeded");
         assert_eq!(final_run["result"]["text"], "Hi!");
+        assert_eq!(final_run["result"]["usage"]["totalTokens"],24);
+        assert_eq!(array(&final_run["modelRequests"]).len(),2);
         assert_eq!(final_run["pending"], json!([]));
         assert_eq!(agent.control(&run, &steer).await.unwrap(), receipt);
         assert_eq!(

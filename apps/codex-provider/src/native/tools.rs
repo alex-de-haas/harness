@@ -70,7 +70,7 @@ fn output(item: &Value) -> String {
     }
     let value = match item["type"].as_str() {
         Some("commandExecution") => &item["aggregatedOutput"],
-        Some("fileChange") => &item["changes"],
+        Some("fileChange") if item["error"].is_null() => &Value::Null,
         Some("webSearch") => &item["results"],
         Some("dynamicToolCall") => &item["contentItems"],
         Some("collabAgentToolCall") => &item["agentsStates"],
@@ -124,6 +124,13 @@ pub(super) fn end(item: &Value, id: &str) -> Value {
         || item["aggregatedOutputTruncated"] == true;
     let mut data = json!({"toolCallId":id,"name":name(item),"state":state,
         "output":text,"outputMetrics":metrics,"truncated":clipped});
+    if item["aggregatedOutputTruncated"] == true || item["truncated"] == true {
+        data["responseTruncated"] = json!(true);
+    }
+    if item["type"] == "fileChange" && item["error"].is_null() {
+        // The diff is the input. The completion only reports its outcome.
+        data = json!({"toolCallId":id,"name":"FileChange","state":state});
+    }
     if let Some(summary) = changes {
         data["fileChanges"] = json!(summary);
     }
@@ -150,7 +157,13 @@ fn completed_file_counts_survive_clipping_and_rejected_patches_do_not_count() {
     ]});
     let event = end(&item, "change");
     let data = &event["data"];
-    assert_eq!(data["truncated"], true);
+    assert!(data.get("output").is_none());
+    assert!(
+        start(&item, "change")["data"]["inputMetrics"]["bytes"]
+            .as_u64()
+            .unwrap()
+            > 8192
+    );
     assert_eq!(
         data["fileChanges"]["lines"],
         json!({"additions":3001,"deletions":1})

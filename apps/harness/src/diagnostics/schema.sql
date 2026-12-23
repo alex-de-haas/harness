@@ -48,16 +48,61 @@ FROM diagnostic_runs r JOIN jobs j ON j.id=r.job JOIN chats c ON c.id=j.chat
 JOIN diagnostic_calls d ON d.job=r.job JOIN diagnostic_parts p ON p.call=d.seq
 WHERE NOT r.cleared GROUP BY d.seq;
 
+CREATE TRIGGER IF NOT EXISTS clear_diagnostic_text AFTER UPDATE OF cleared ON diagnostic_runs
+WHEN NEW.cleared=1 AND OLD.cleared=0
+BEGIN
+    DELETE FROM diagnostic_fragments WHERE call IN (SELECT seq FROM diagnostic_calls WHERE job=NEW.job);
+END;
+CREATE TABLE IF NOT EXISTS diagnostic_policy (
+    owner TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, tokenize INTEGER NOT NULL DEFAULT 0,
+    kib INTEGER NOT NULL DEFAULT 8 CHECK(kib BETWEEN 1 AND 8)
+);
+CREATE INDEX IF NOT EXISTS diagnostic_due ON diagnostic_runs(finished) WHERE cleared=0;
+CREATE TABLE IF NOT EXISTS diagnostic_transfer (
+    call INTEGER PRIMARY KEY REFERENCES diagnostic_calls(seq) ON DELETE CASCADE,
+    source TEXT, original INTEGER, bridge INTEGER, model INTEGER,
+    deduplicated INTEGER, response_clipped INTEGER
+);
+CREATE TABLE IF NOT EXISTS diagnostic_local (
+    job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    input INTEGER, output INTEGER
+);
+
 -- Include pre-upgrade messages without rewriting the old database. Never
 -- count a final answer twice (result.text normally repeats messages).
-CREATE VIEW IF NOT EXISTS diagnostic_turns AS
+DROP VIEW IF EXISTS diagnostic_turns;
+CREATE VIEW diagnostic_turns AS
+WITH base AS (
 SELECT j.id, j.seq, j.chat, j.snapshot, j.state,
-    json_extract(j.snapshot, '$.result.usage.inputTokens') AS input_tokens,
-    json_extract(j.snapshot, '$.result.usage.outputTokens') AS output_tokens,
-    json_extract(j.snapshot, '$.result.usage.estimated') IS 1 AS estimated_usage,
+    COALESCE(j.binding->>'$.provider.appId',j.snapshot->>'$.ref.provider.appId') AS provider,
+    j.selection->>'$.model' AS model,
+    CASE WHEN json_type(j.snapshot,'$.result.usage')='object' THEN j.snapshot->'$.result.usage'
+         WHEN json_type(j.snapshot,'$.modelUsage')='object' THEN j.snapshot->'$.modelUsage' END AS counters,
+    l.input AS local_input, l.output AS local_output,
     length(CAST(j.text AS BLOB)) AS prompt_bytes,
     COALESCE(length(CAST(NULLIF(json_extract(j.snapshot, '$.result.text'),'') AS BLOB)),
         (SELECT SUM(length(CAST(json_extract(m.value,'$.text') AS BLOB)))
          FROM json_each(j.snapshot, '$.messages') m
          WHERE m.type='object' AND json_extract(m.value,'$.role')='assistant'), 0) AS reply_bytes
-FROM jobs j WHERE j.state <> 'queued' AND j.snapshot IS NOT NULL;
+FROM jobs j LEFT JOIN diagnostic_local l ON l.job=j.id
+WHERE j.state <> 'queued' AND j.snapshot IS NOT NULL
+), measured AS (
+SELECT *,
+    CASE WHEN json_type(counters,'$.inputTokens')='integer'
+        AND counters->>'inputTokens' BETWEEN 0 AND 9007199254740991 THEN counters->>'inputTokens' END AS input_tokens,
+    CASE WHEN json_type(counters,'$.outputTokens')='integer'
+        AND counters->>'outputTokens' BETWEEN 0 AND 9007199254740991 THEN counters->>'outputTokens' END AS output_tokens,
+    CASE WHEN json_type(counters,'$.totalTokens')='integer'
+        AND counters->>'totalTokens' BETWEEN 0 AND 9007199254740991 THEN counters->>'totalTokens' END AS total_tokens
+FROM base
+)
+SELECT *,
+    CASE WHEN input_tokens IS NULL AND output_tokens IS NULL AND total_tokens IS NULL
+        THEN COALESCE(local_input,(prompt_bytes+3)/4) ELSE input_tokens END AS model_input,
+    CASE WHEN input_tokens IS NULL AND output_tokens IS NULL AND total_tokens IS NULL
+        THEN COALESCE(local_output,(reply_bytes+3)/4) ELSE output_tokens END AS model_output,
+    counters->>'estimated' IS 1 OR COALESCE(counters->>'source' IN ('estimated','tokenizer'),0)
+    OR (input_tokens IS NULL AND output_tokens IS NULL AND total_tokens IS NULL) AS estimated_usage,
+    counters->>'partial' IS 1 OR state NOT IN ('succeeded','failed','cancelled')
+    OR (total_tokens IS NULL AND (input_tokens IS NULL) <> (output_tokens IS NULL)) AS partial_usage
+FROM measured;

@@ -321,17 +321,18 @@ impl Catalog {
             )
         };
         let state = if success { "completed" } else { "failed" };
+        let content = json!({"status":state,"output":clipped(&output,32_000),
+            "truncated":output.len()>32_000})
+        .to_string();
         send(
             &channel.events,
             "tool.completed",
             json!({"toolCallId":key,"name":name,
             "state":state,"durationMs":began.elapsed().as_millis(),"output":clipped(&output,8192),
+            "modelBytes":content.len(),"responseTruncated":output.len()>32_000,
             "truncated":output.len()>8192,"outputMetrics":metrics(&output)}),
         )
         .await?;
-        let content = json!({"status":state,"output":clipped(&output,32_000),
-            "truncated":output.len()>32_000})
-        .to_string();
         Ok(receipt(call, content))
     }
 }

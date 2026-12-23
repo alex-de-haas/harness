@@ -1,5 +1,7 @@
 //! The event and the projection it advances are committed together.
 use super::*;
+#[path = "usage.rs"]
+mod usage;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use std::convert::Infallible;
 pub fn number(v: &Value) -> i64 {
@@ -49,6 +51,7 @@ fn project(s: &mut Value, kind: &str, source: &Value, data: &Value) -> Result<()
         "agent.updated" => {
             *block(&mut s["agents"], "agentId", &data["agent"]["agentId"])? = data["agent"].clone()
         }
+        "usage.updated" if source["agentId"] == "root" => usage::observe(s, data),
         "context.updated" => {
             s["latestContext"] = json!({"sequence":s["lastSequence"],"usage":data["usage"]})
         }
@@ -82,6 +85,14 @@ fn bounded(s: &Value) -> Result<String> {
         }
         copy["coverage"] = json!({"tools":"truncated","messages":"complete"});
         text = copy.to_string();
+        if text.len() > 1_000_000 && copy.get("modelRequests").is_some() {
+            copy["modelRequests"] = json!([]);
+            copy["requestsTruncated"] = json!(true);
+            text = copy.to_string();
+            if text.len() <= 1_000_000 {
+                return Ok(text);
+            }
+        }
         for name in ["tools", "agents", "messages"] {
             while text.len() > 1_000_000 && array(&copy[name]).len() > 1 {
                 let v = copy[name].as_array_mut().ok_or(INVALID)?;
@@ -229,17 +240,36 @@ pub async fn finish(app: &App, s: &mut Value, state: &str) -> Result<()> {
             .rev()
             .find(|m| m["source"]["agentId"] == "root" && m["state"] == "complete");
         if let Some(m) = answer {
-            let result = json!({"status":state,"messageId":m["id"],"text":m["text"]});
-            s["result"] = result.clone();
-            record(
-                &mut tx,
-                s,
-                "result.available",
-                &root(),
-                json!({"result":result}),
-            )
-            .await?;
+            s["result"] = json!({"status":state,"messageId":m["id"],"text":m["text"]});
         }
+    }
+    if let Some(mut usage) = s
+        .as_object_mut()
+        .and_then(|fields| fields.remove("modelUsage"))
+    {
+        if state != "succeeded"
+            || (usage["scope"] == "thread"
+                && array(&s["agents"])
+                    .iter()
+                    .any(|a| a["parentAgentId"] == "root"))
+        {
+            usage["partial"] = json!(true);
+        }
+        if !s["result"].is_object() {
+            s["result"] = json!({"status":state});
+        }
+        s["result"]["usage"] = usage;
+    }
+    if state == "succeeded" && s["result"].is_object() {
+        let result = s["result"].clone();
+        record(
+            &mut tx,
+            s,
+            "result.available",
+            &root(),
+            json!({"result":result}),
+        )
+        .await?;
     }
     let status = json!({"state":s["state"],"phase":s["phase"],"stopConfirmed":s["stopConfirmed"]});
     record(&mut tx, s, "run.updated", &root(), status).await?;

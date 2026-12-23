@@ -14,6 +14,9 @@ pub(super) struct Projection {
     tools: HashMap<String, Value>,
     agents: HashMap<String, Value>,
     context: Option<u64>,
+    request: Option<(String, Value, Value)>,
+    seen: HashSet<String>,
+    streamed_usage: Value,
 }
 
 fn key(prefix: &str, id: &str) -> String {
@@ -56,13 +59,112 @@ fn update(agent: &Value) -> Value {
 }
 
 fn token_usage(u: &Value) -> Value {
-    let number = |field: &str| u[field].as_u64().unwrap_or_default();
-    let cached = number("cache_read_input_tokens");
-    let prompt = number("input_tokens")
-        .saturating_add(number("cache_creation_input_tokens"))
-        .saturating_add(cached);
-    let output = number("output_tokens");
-    json!({"inputTokens":prompt,"cachedInputTokens":cached,"outputTokens":output,"totalTokens":prompt.saturating_add(output)})
+    let mut usage = json!({});
+    let read = u["cache_read_input_tokens"].as_u64();
+    let write = u["cache_creation_input_tokens"].as_u64();
+    let input = u["input_tokens"]
+        .as_u64()
+        .and_then(|n| n.checked_add(read.unwrap_or_default()))
+        .and_then(|n| n.checked_add(write.unwrap_or_default()));
+    let output = u["output_tokens"].as_u64();
+    for (field, value) in [
+        ("inputTokens", input),
+        ("outputTokens", output),
+        ("cachedInputTokens", read),
+        ("cacheWriteInputTokens", write),
+        (
+            "totalTokens",
+            input.zip(output).and_then(|(i, o)| i.checked_add(o)),
+        ),
+    ] {
+        if let Some(n) = value {
+            usage[field] = json!(n);
+        }
+    }
+    for (name, value, unit) in [
+        (
+            "cache5m",
+            &u["cache_creation"]["ephemeral_5m_input_tokens"],
+            "tokens",
+        ),
+        (
+            "cache1h",
+            &u["cache_creation"]["ephemeral_1h_input_tokens"],
+            "tokens",
+        ),
+        (
+            "webSearch",
+            &u["server_tool_use"]["web_search_requests"],
+            "count",
+        ),
+        (
+            "webFetch",
+            &u["server_tool_use"]["web_fetch_requests"],
+            "count",
+        ),
+    ] {
+        if let Some(n) = value.as_u64() {
+            usage["extra"][name] = json!({"value":n,"unit":unit,"source":"reported"});
+        }
+    }
+    if input.is_none() || output.is_none() {
+        usage["partial"] = json!(true);
+    }
+    usage
+}
+
+fn result_usage(msg: &Value) -> Value {
+    let mut usage = token_usage(&msg["usage"]);
+    if let Some(cost) = msg["total_cost_usd"].as_f64().filter(|n| *n >= 0.0) {
+        usage["costUsd"] = json!(cost);
+    }
+    if let Some(ms) = msg["duration_api_ms"].as_u64() {
+        usage["durationMs"] = json!(ms);
+    }
+    let models: Vec<_> = msg["modelUsage"].as_object().into_iter().flatten()
+        .filter(|(name,_)| name.len() <= 160).take(32).map(|(model,row)| {
+            let mut item = token_usage(&json!({"input_tokens":row["inputTokens"],
+                "output_tokens":row["outputTokens"],"cache_read_input_tokens":row["cacheReadInputTokens"],
+                "cache_creation_input_tokens":row["cacheCreationInputTokens"]}));
+            item["model"] = json!(model);
+            for (k,key) in [("costUSD","costUsd"),("contextWindow","contextWindow"),
+                ("webSearchRequests","webSearchRequests"),("maxOutputTokens","maxOutputTokens")] {
+                if row[k].as_f64().is_some_and(|v| v >= 0.0) { item[key] = row[k].clone(); }
+            }
+            item
+        }).collect();
+    if !models.is_empty() {
+        for key in [
+            "inputTokens",
+            "cachedInputTokens",
+            "cacheWriteInputTokens",
+            "outputTokens",
+            "totalTokens",
+        ] {
+            if usage[key].is_null()
+                && let Some(n) = models
+                    .iter()
+                    .try_fold(0_u64, |sum, m| sum.checked_add(m[key].as_u64()?))
+            {
+                usage[key] = json!(n);
+            }
+        }
+        usage["models"] = json!(models);
+    }
+    usage
+}
+
+#[test]
+fn model_splits_and_cache_are_not_added_twice() {
+    let u = result_usage(
+        &json!({"usage":{"input_tokens":5,"cache_creation_input_tokens":4,
+        "cache_read_input_tokens":10,"output_tokens":1},"total_cost_usd":0.1,
+        "modelUsage":{"m":{"inputTokens":5,"cacheReadInputTokens":10,"cacheCreationInputTokens":4,"outputTokens":1}}}),
+    );
+    assert_eq!(u["totalTokens"], 20);
+    assert_eq!(u["models"][0]["inputTokens"], 19);
+    assert_eq!(u["costUsd"], 0.1);
+    assert!(token_usage(&json!({}))["cachedInputTokens"].is_null());
 }
 
 impl Projection {
@@ -145,6 +247,13 @@ impl Projection {
             Some("message_start") => {
                 self.finish(out, None);
                 self.message = e["message"]["id"].as_str().unwrap_or_default().into();
+                self.request = (!self.message.is_empty()).then(|| {
+                    (
+                        self.message.clone(),
+                        e["message"]["model"].clone(),
+                        e["message"]["usage"].clone(),
+                    )
+                });
                 self.context = token_usage(&e["message"]["usage"])["totalTokens"].as_u64();
             }
             Some("content_block_start") => {
@@ -162,7 +271,52 @@ impl Projection {
                     out.push(event("message.delta", json!({"messageId":id,"text":t})));
                 }
             }
-            Some("message_stop") => self.finish(out, None),
+            Some("message_delta") => {
+                if let Some((_, _, usage)) = &mut self.request
+                    && (usage.is_object() || usage.is_null())
+                    && let Some(fields) = e["usage"].as_object()
+                {
+                    for (k, v) in fields {
+                        if v.is_u64() {
+                            usage[k] = v.clone();
+                        }
+                    }
+                }
+            }
+            Some("message_stop") => {
+                self.finish(out, None);
+                if let Some((id, model, raw)) = self.request.take()
+                    && raw.is_object()
+                    && self.seen.insert(id)
+                {
+                    let mut request = token_usage(&raw);
+                    request["model"] = model;
+                    request["index"] = json!(self.seen.len());
+                    if self.streamed_usage.is_null() {
+                        self.streamed_usage = json!({"partial":true});
+                    }
+                    for key in [
+                        "inputTokens",
+                        "outputTokens",
+                        "totalTokens",
+                        "cachedInputTokens",
+                        "cacheWriteInputTokens",
+                    ] {
+                        if let Some(n) = request[key].as_u64()
+                            && let Some(sum) = self.streamed_usage[key]
+                                .as_u64()
+                                .unwrap_or_default()
+                                .checked_add(n)
+                        {
+                            self.streamed_usage[key] = json!(sum);
+                        }
+                    }
+                    out.push(event(
+                        "usage.updated",
+                        json!({"usage":self.streamed_usage,"request":request}),
+                    ));
+                }
+            }
             _ => {}
         }
     }
@@ -238,11 +392,22 @@ impl Projection {
                     self.start(&mut out);
                     self.finish(&mut out, Some(answer));
                 }
-                if msg["usage"].is_object() {
-                    out.push(event(
-                        "usage.updated",
-                        json!({"usage":token_usage(&msg["usage"])}),
-                    ));
+                if msg["usage"].is_object()
+                    || msg["modelUsage"].is_object()
+                    || msg["total_cost_usd"].is_number()
+                {
+                    let mut usage = result_usage(msg);
+                    // A terminal cost receipt may omit all token counters on interruption.
+                    if usage["inputTokens"].is_null()
+                        && usage["outputTokens"].is_null()
+                        && let Some(partial) = self.streamed_usage.as_object()
+                        && let Some(fields) = usage.as_object_mut()
+                    {
+                        for (key, value) in partial {
+                            fields.entry(key).or_insert_with(|| value.clone());
+                        }
+                    }
+                    out.push(event("usage.updated", json!({"usage":usage})));
                 }
                 if let Some(used) = self.context.filter(|&n| n > 0) {
                     let max = msg["modelUsage"].as_object().and_then(|entries| {
@@ -259,4 +424,43 @@ impl Projection {
         }
         out
     }
+}
+
+#[test]
+fn streamed_request_is_replaced_by_the_receipt() {
+    let mut p = Projection::default();
+    let mut out = vec![];
+    for _ in 0..2 {
+        p.stream(&json!({"type":"message_start","message":{"id":"a","model":"small","usage":{"input_tokens":8,"output_tokens":1}}}),&mut out);
+        p.stream(
+            &json!({"type":"message_delta","usage":{"output_tokens":3}}),
+            &mut out,
+        );
+        p.stream(&json!({"type":"message_stop"}), &mut out);
+    }
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["data"]["usage"]["totalTokens"], 11);
+    assert_eq!(out[0]["data"]["request"]["model"], "small");
+    let result = p.observe(&json!({"type":"result","usage":{"input_tokens":10,"output_tokens":4}}));
+    assert_eq!(result[0]["data"]["usage"]["totalTokens"], 14);
+}
+
+#[test]
+fn receipt_with_only_cost_keeps_partial_request_counts() {
+    let mut p = Projection::default();
+    let mut out = vec![];
+    p.stream(
+        &json!({"type":"message_start","message":{"id":"a","usage":{"input_tokens":8}}}),
+        &mut out,
+    );
+    p.stream(
+        &json!({"type":"message_delta","usage":{"output_tokens":3}}),
+        &mut out,
+    );
+    p.stream(&json!({"type":"message_stop"}), &mut out);
+    let result = p.observe(&json!({"type":"result","total_cost_usd":0.012}));
+    let usage = &result[0]["data"]["usage"];
+    assert_eq!(usage["totalTokens"], 11);
+    assert_eq!(usage["partial"], true);
+    assert_eq!(usage["costUsd"], 0.012);
 }

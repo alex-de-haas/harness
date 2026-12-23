@@ -145,7 +145,8 @@ async fn execute(config: &Config, turn: &Turn, channel: &mut Channel) -> Result<
     history.save().await?;
 
     let mut remaining = 64;
-    for _ in 0..32 {
+    let mut usage = json!({});
+    for index in 1..=32 {
         let definitions = tools.definitions();
         let instructions = tools.instructions(&turn.instructions);
         let messages = channel
@@ -162,6 +163,24 @@ async fn execute(config: &Config, turn: &Turn, channel: &mut Channel) -> Result<
                 Some((&events, &message)),
             ))
             .await?;
+        let mut request = reply.durations;
+        request["model"] = json!(model.name);
+        request["index"] = json!(index);
+        request["inputTokens"] = json!(reply.input);
+        request["outputTokens"] = json!(reply.output);
+        request["totalTokens"] = json!(
+            reply
+                .input
+                .zip(reply.output)
+                .and_then(|(i, o)| i.checked_add(o))
+        );
+        accumulate(&mut usage, &request, index);
+        send(
+            &events,
+            "usage.updated",
+            json!({"usage":usage,"request":request}),
+        )
+        .await?;
         let calls = reply.message["tool_calls"]
             .as_array()
             .cloned()
@@ -179,13 +198,6 @@ async fn execute(config: &Config, turn: &Turn, channel: &mut Channel) -> Result<
                 json!({"messageId":message,"role":"assistant","text":content}),
             )
             .await?;
-        }
-        if reply.input.is_some() || reply.output.is_some() {
-            let total = reply
-                .input
-                .unwrap_or_default()
-                .saturating_add(reply.output.unwrap_or_default());
-            send(&events,"usage.updated",json!({"usage":{"inputTokens":reply.input,"outputTokens":reply.output,"totalTokens":total}})).await?;
         }
         if let Some(used) = reply.input {
             send(
@@ -223,4 +235,36 @@ pub async fn run(
         Err(e) => return Err(e),
     };
     send(&channel.events, "turn.completed", json!({"status":status})).await
+}
+
+fn accumulate(usage: &mut Value, request: &Value, index: usize) {
+    for k in [
+        "inputTokens",
+        "outputTokens",
+        "totalTokens",
+        "durationNs",
+        "loadNs",
+        "promptEvalNs",
+        "evalNs",
+    ] {
+        if let Some(n) = request[k].as_u64() {
+            if let Some(sum) = usage[k].as_u64().unwrap_or_default().checked_add(n) {
+                usage[k] = json!(sum);
+            }
+        } else if matches!(k, "inputTokens" | "outputTokens") {
+            usage["partial"] = json!(true);
+        }
+    }
+    usage["requestCount"] = json!(index);
+}
+
+#[test]
+fn missing_ollama_output_stays_unknown() {
+    let mut u = json!({});
+    accumulate(&mut u, &json!({"inputTokens":7,"evalNs":300}), 1);
+    assert!(u["outputTokens"].is_null() && u["totalTokens"].is_null());
+    accumulate(&mut u, &json!({"inputTokens":3,"evalNs":500}), 2);
+    assert_eq!(u["inputTokens"], 10);
+    assert_eq!(u["evalNs"], 800);
+    assert_eq!(u["partial"], true);
 }
