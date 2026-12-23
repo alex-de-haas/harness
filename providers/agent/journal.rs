@@ -360,6 +360,11 @@ pub async fn reap(app: &App) -> Result<()> {
         // The local worker has now demonstrably exited. Keep the delivery
         // outcome explicitly unknown even when releasing its execution slot.
         s["deliveryOutcome"] = json!("unknown");
+        // Recovery already finalized the partial counters. Feed them back to
+        // finish before either interruption error replaces the previous result.
+        if s["modelUsage"].is_null() && s["result"]["usage"].is_object() {
+            s["modelUsage"] = s["result"]["usage"].take();
+        }
         s["result"] = json!({"status":"failed","error":{"code":"provider_interrupted","retryable":false,"message":"Провайдер завершился без подтверждения результата. Проверьте изменения перед повторной отправкой."}});
         finish(app, &mut s, "failed").await?;
     }

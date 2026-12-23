@@ -396,8 +396,12 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         let late = agent.start_run(&sid, &cancelled, &resume).await.unwrap();
         assert_eq!(late["state"], "cancelled");
         assert_eq!(late["stopConfirmed"], true);
-        sqlx::query("UPDATE runs SET terminal=0,process_id=? WHERE id=?")
+        let usage = json!({"inputTokens":120,"cachedInputTokens":83,"outputTokens":6,"totalTokens":126});
+        sqlx::query(
+            "UPDATE runs SET terminal=0,process_id=?,snapshot=json_set(snapshot,'$.modelUsage',json(?)) WHERE id=?",
+        )
             .bind(std::process::id())
+            .bind(usage.to_string())
             .bind(&cancelled)
             .execute(&app.db)
             .await
@@ -406,6 +410,8 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         let interrupted = agent.run(&cancelled).await.unwrap();
         assert_eq!(interrupted["stopConfirmed"], false);
         assert_eq!(interrupted["state"], "unknown");
+        assert_eq!(interrupted["result"]["usage"]["totalTokens"], 126);
+        assert_eq!(interrupted["result"]["usage"]["partial"], true);
         sqlx::query("UPDATE runs SET process_id=NULL WHERE id=?")
             .bind(&cancelled)
             .execute(&app.db)
@@ -416,6 +422,8 @@ echo '{"method":"turn/completed","params":{"threadId":"private-thread","turn":{"
         assert_eq!(failed["stopConfirmed"], true);
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["effects"]["certainty"], "unknown");
+        assert_eq!(failed["result"]["error"]["code"], "provider_interrupted");
+        assert_eq!(failed["result"]["usage"], interrupted["result"]["usage"]);
         let session = agent.session(&sid).await.unwrap();
         resume["expectedSessionRevision"] = session["revision"].clone();
         resume["input"]["text"] = json!("lost-ack");
