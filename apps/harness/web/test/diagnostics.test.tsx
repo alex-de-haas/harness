@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Diagnostics } from '../src/Diagnostics'
 import { UsageIndicator } from '../src/Usage'
-import { describeTurns, compareRows, excerpt, toolDigest, type RawTurn } from '../src/diagnosticModel'
+import { describeTurns, compareRows, excerpt, type RawTurn } from '../src/diagnosticModel'
+import { chooseOption } from './controls'
 
 const context = { used: 125, max: 500, estimated: true }
 const turn: RawTurn = {
@@ -45,9 +46,6 @@ it('rounds each fallback independently and uses complete tool counts without add
   expect(a.calls[2]).toMatchObject({ tokens: 0, estimated: false })
   expect(a.calls[3]).toMatchObject({ tokens: 8, estimated: true })
   expect(b).toMatchObject({ input: 6, output: 2, total: 8, estimated: false })
-  const summary = toolDigest(a.calls).join('\n')
-  expect(summary).toContain('"search" — 1 / 1 / 0 / 0 / ≈ 3')
-  expect(summary).toContain('"find" — 1 / 0 / 0 / 0 / ≈ 8')
 })
 
 it('uses a legacy fragment only in the turn estimate, without presenting it as the full size', async () => {
@@ -68,16 +66,36 @@ it('uses a legacy fragment only in the turn estimate, without presenting it as t
   expect(view.container.querySelector('.dg-row .dg-output')?.textContent).toBe('—')
 })
 
-it('distinguishes a command summary from a truncated output and bounds analysis by tool count', () => {
+it('distinguishes a command summary from a truncated output', () => {
   const [a] = describeTurns([{ ...turn, calls: Array.from({ length: 60 }, (_, i) => ({
     id: i + 1, name: 'tool' + i, state: 'completed', input: 20, summary: true,
     output: null, outputStored: 17, outputTokens: null, outputTruncated: false,
   })) }])
   expect(a.calls[0]).toMatchObject({ tokens: null, truncated: false })
   expect(a.total).toBe(4 + 60 * (5 + 5))
-  const digest = toolDigest(a.calls)
-  expect(digest.filter(line => line.includes('"tool'))).toHaveLength(40)
-  expect(digest[1]).toContain('60 / 0 / 0 / 0 / н/д')
+})
+
+it('passes stable IDs for the selected period, earlier pages and a single turn', async () => {
+  const turns = Array.from({ length: 7 }, (_, i) => ({ ...turn, id: 't' + i }))
+  vi.stubGlobal('fetch', async (path: string) => Response.json(path.includes('?before=t0')
+    ? { title: 'Test', turns: [turn, again], more: false }
+    : { title: 'Test', turns, more: true }))
+  const open = vi.fn()
+  render(<Diagnostics chatId="chat" onAnalyze={open} />)
+  const analyze = () => fireEvent.click(screen.getByRole('button', { name: 'Анализ статистики' }))
+  await screen.findByRole('button', { name: 'Ранее' })
+  analyze()
+  expect(open).toHaveBeenLastCalledWith(expect.stringContaining('{"chatId":"chat"}'))
+  await chooseOption('Период', 'Последние 3 хода')
+  analyze()
+  expect(open).toHaveBeenLastCalledWith(expect.stringContaining('{"chatId":"chat","fromTurnId":"t4","toTurnId":"t6"}'))
+  fireEvent.click(screen.getByRole('button', { name: /^Ход 6 ·/ }))
+  analyze()
+  expect(open).toHaveBeenLastCalledWith(expect.stringContaining('{"chatId":"chat","turnId":"t5"}'))
+  fireEvent.click(screen.getByRole('button', { name: 'Ранее' }))
+  await screen.findByText(/Ходы на странице · 2/)
+  analyze()
+  expect(open).toHaveBeenLastCalledWith(expect.stringContaining('{"chatId":"chat","fromTurnId":"one","toTurnId":"two"}'))
 })
 
 it('splits UTF-8 bytes at code point boundaries and keeps two clipped pieces visibly separate', async () => {

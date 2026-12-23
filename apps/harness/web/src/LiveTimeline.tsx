@@ -105,6 +105,7 @@ export function useLiveHistory(history?: History, observer?: Observer) {
     fresh.delete(item.id)
     // A replayed placeholder must never replace a saved image.
     if (item.role === 'output') return item
+    if (item.role === 'tool') return { ...item, ...next }
     return { ...next, pinned: item.pinned }
   })
   return { ...history, messages: messages.concat([...fresh.values()]) }

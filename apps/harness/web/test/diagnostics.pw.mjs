@@ -111,7 +111,7 @@ test('diagnostic retention changes only the threshold and clears only after expl
   ])
 })
 
-test('analysis drafts include only the selected turn’s aggregate tool metrics, even after viewing raw data', async ({page}) => {
+test('one click drafts only the selected turn reference and leaves profile choice to the composer', async ({page}) => {
   const calls = await fixture(page)
   await page.route('**/api/profiles', route => route.fulfill({ json:{ profiles:[
     { id:'review', name:'Аналитик', model:'one', connectionId:'conn', effort:null, instructions:'', mcpLaunch:false },
@@ -120,12 +120,42 @@ test('analysis drafts include only the selected turn’s aggregate tool metrics,
   await page.getByRole('button', { name:/^Ход 2 ·/ }).click()
   await btn(page,'read_file · вызов №2').click()
   await expect(page.getByText(/cache\.rs/)).toBeVisible()
-  await btn(page,'Анализ профилем').click()
-  await page.getByRole('dialog').getByRole('combobox').click()
-  await page.getByRole('option', { name: 'Аналитик', exact: true }).click()
-  await btn(page,'Открыть черновик').click()
+  await btn(page,'Анализ статистики').click()
   const draft = page.getByRole('textbox', { name:'Сообщение' })
-  await expect(draft).toHaveValue(/"read_file" — 1 \/ 1 \/ 1 \/ 1 \/ 207\s991/)
-  expect(await draft.inputValue()).not.toMatch(/cache\.rs|fn main/)
+  await expect(draft).toHaveValue(/get_usage_statistics\(\{"chatId":"chat","turnId":"second"\}\)/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await draft.inputValue()).not.toMatch(/cache\.rs|fn main|read_file|207|Сводка/)
+  await expect(page).toHaveURL(/workspace=w/)
+  await btn(page,'Без профиля').click()
+  await page.getByRole('dialog').getByRole('combobox', { name: 'Профиль' }).click()
+  await page.getByRole('option', { name: 'Аналитик', exact: true }).click()
+  await btn(page,'Применить').click()
+  await expect(btn(page,'Аналитик')).toBeVisible()
   expect(calls).toEqual(['chats/chat/diagnostics/32'])
 })
+
+for (const width of [360,1280]) {
+  test('workspace analysis stays editable until manual submit at ' + width, async ({page}) => {
+    await page.setViewportSize({width,height:800})
+    await fixture(page)
+    const submissions = []
+    await page.route('**/api/chats', route => {
+      if (route.request().method() === 'GET') return route.fallback()
+      submissions.push(route.request().postDataJSON())
+      return route.fulfill({ json:{id:'new'} })
+    })
+    await page.goto('/?chat=chat&screen=diagnostics')
+    await btn(page, 'Сводка по области').click()
+    await btn(page, 'Анализ статистики').click()
+    const draft = page.getByRole('textbox', { name:'Сообщение' })
+    await expect(draft).toHaveValue(/get_usage_statistics\(\{"workspaceId":"w"\}\)/)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page).toHaveURL(/workspace=w/)
+    await draft.fill('')
+    await expect(btn(page,'Отправить')).toBeDisabled()
+    await draft.fill('Мой запрос')
+    expect(submissions).toEqual([])
+    await btn(page,'Отправить').click()
+    await expect.poll(() => submissions).toEqual([expect.objectContaining({workspaceId:'w',text:'Мой запрос',profileId:null})])
+  })
+}

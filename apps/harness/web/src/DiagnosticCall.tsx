@@ -5,13 +5,15 @@ import { bytes, excerpt, type Part, type Row } from './diagnosticModel'
 import { Loading, Retry, cn } from './ui'
 import { count } from './Usage'
 
-type Payload = {
+export type Payload = {
   arguments: string | null
   output: string | null
   exitCode: number | null
   descriptorTokens: number | null
   inputHeadBytes?: number | null
   outputHeadBytes?: number | null
+  inputTruncated?: boolean
+  outputTruncated?: boolean
   cleared?: boolean
 }
 

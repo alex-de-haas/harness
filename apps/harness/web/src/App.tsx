@@ -71,7 +71,7 @@ function useNarrow(max: number) {
 const pages = { pulls: 'Pull requests', profiles: 'Настройки', attention: 'Требует внимания', diagnostics: 'Диагностика' }
 type Page = keyof typeof pages | ''
 type Panel = 'area' | 'pins' | ''
-type SelectOptions = { area?: string; panel?: Panel; draft?: string; message?: string }
+type SelectOptions = { area?: string; panel?: Panel; draft?: string; message?: string; analysis?: boolean }
 
 function initialView() {
   const url = new URL(location.href)
@@ -82,7 +82,7 @@ function initialView() {
   const screen: Page = !current.draft && Object.hasOwn(pages, page) &&
     (page !== 'diagnostics' || current.chat || workspace) ? page as Page : ''
   return {
-    ...current, screen, analysisProfile: undefined as Profile | undefined,
+    ...current, screen, analysis: false,
     section: screen === 'profiles' ? url.searchParams.get('section') ?? '' : '',
     area: !current.chat && /^[\w-]+$/.test(workspace) ? workspace : '',
     panel: (panel === 'pins' && current.chat || panel === 'area' ? panel : undefined) as Panel | undefined,
@@ -123,10 +123,10 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const current = useRef(view)
   current.current = view
 
-  function select(chat: string, { area = '', panel, draft = '', message = '' }: SelectOptions = {}) {
+  function select(chat: string, { area = '', panel, draft = '', message = '', analysis = false }: SelectOptions = {}) {
     showDrawer(false)
     jump(message)
-    setView(previous => ({ ...previous, chat, area, panel, screen: '', section: '', draft, analysisProfile: undefined }))
+    setView(previous => ({ ...previous, chat, area, panel, screen: '', section: '', draft, analysis }))
   }
   function visit(screen: Page, section = '') {
     showDrawer(false)
@@ -241,12 +241,8 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
         <Attention chats={list} areas={areas} select={followLink} refresh={() => { chats.refresh(); history.refresh() }} /> :
       screen === 'diagnostics' ? <Suspense fallback={<Loading />}>
         <Diagnostics key={view.chat || areaId} chatId={view.chat || undefined} workspaceId={areaId || undefined}
-          onChat={followLink} catalog={catalog} onAnalyze={(profileId, draft) => {
-            const profile = catalog.profiles.find(p => p.id === profileId)
-            if (!profile) return
-            select('', { area: area?.completed || area?.deleteRequestId ? '' : areaId, draft })
-            setView(previous => ({ ...previous, analysisProfile: profile }))
-          }} />
+          onChat={followLink} onAnalyze={view.chat && !active && !history.data ? undefined : draft =>
+            select('', { area: area?.completed || area?.deleteRequestId ? '' : areaId, draft, analysis: true })} />
       </Suspense> : screen === 'pulls' ? <Suspense fallback={<Loading />}>
         <PullRequests areas={areas} open={controls.open} onCount={setOpenCount} />
       </Suspense> :
@@ -268,7 +264,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
                     </Button>
                   </div> :
                   <Composer key={'composer-' + view.chat} user={user} workspaceId={areaId || undefined}
-                    catalog={catalog} incoming={view.draft} analysisProfile={view.analysisProfile} inspect={inspect}
+                    catalog={catalog} incoming={view.draft} analysis={view.analysis} inspect={inspect}
                     consume={() => setView(current => ({ ...current, draft: '' }))}
                     refreshCatalog={() => { profiles.refresh(); connections.refresh() }}
                     history={history.data} openSettings={openSettings} completed={refresh} />}

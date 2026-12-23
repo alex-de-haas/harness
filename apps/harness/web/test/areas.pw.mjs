@@ -416,6 +416,32 @@ test('switches all reviewed participants, accepts compatibility, controls test e
   expect(calls[6].body).toMatchObject({ confirmed: true, returnTargets: ['key'] })
 })
 
+for (const width of [390, 1440]) {
+  test(`failed cleanup keeps the workspace and retries the same selection at ${width}px`, async ({ page }) => {
+    await mock(page, { missingInCore: true })
+    await page.route('**/api/workspaces/w/delete/details', route =>
+      route.fulfill({ json: { returnTargets: [{ key: 'runtime', name: 'Demo', replacement: 'Release' }] } }))
+    const attempts = []
+    await page.route('**/api/workspaces/w/delete', route => {
+      attempts.push(route.request().postDataJSON())
+      return route.fulfill({ json: attempts.length === 1
+        ? { ok: false, state: 'pending', error: 'Закройте программы, которые используют файлы.' }
+        : { ok: true } })
+    })
+    await page.goto('/')
+    await btn(page.getByRole('navigation'), 'Редактор').press('Delete')
+    await page.setViewportSize({ width, height: 800 })
+    const dialog = page.getByRole('dialog', { name: 'Удалить рабочую область?' })
+    await btn(dialog, 'Удалить').click()
+    await expect(dialog.getByRole('alert')).toContainText('Закройте программы')
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await btn(dialog, 'Повторить удаление').click()
+    await expect(dialog).toHaveCount(0)
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual(attempts[0])
+  })
+}
+
 test('a workspace deleted elsewhere can be removed from this Harness after explicit confirmation', async ({ page }) => {
   const calls = await mock(page, { missingInCore: true })
   await page.goto('/')

@@ -1,6 +1,8 @@
 mod accounts;
 #[path = "../../../providers/agent/mod.rs"]
 mod agent;
+#[path = "../../../providers/file_changes.rs"]
+mod file_changes;
 #[path = "../../../providers/agent/scope.rs"]
 mod scope;
 const PROVIDER: &str = "Codex Provider";

@@ -1,6 +1,9 @@
 **
 !Cargo.toml
 !Cargo.lock
+!providers
+providers/**
+!providers/file_changes.rs
 !apps
 !apps/*-provider
 apps/*-provider/**

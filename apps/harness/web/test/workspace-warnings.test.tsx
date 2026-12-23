@@ -32,7 +32,7 @@ async function select(item: string, response: unknown, workspace = area) {
   return { update, fetch, done }
 }
 
-it('asks before closing an unfinished workspace and leaves the checklist intact', async () => {
+it('blocks completion with open steps without issuing a mutation', async () => {
   const steps = ['completed', 'skipped', 'in_progress', 'blocked', 'waiting_for_input'].map(status => ({ status }))
   const { update, fetch, done } = await select('Завершить', { progress: { steps } })
   const notice = await screen.findByRole('alert')
@@ -41,18 +41,14 @@ it('asks before closing an unfinished workspace and leaves the checklist intact'
   expect(update).not.toHaveBeenCalled()
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(fetch).toHaveBeenCalledWith('/api/workspaces/w/progress', expect.objectContaining({ method: 'GET' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Завершить область' }))
-  await waitFor(() => expect(done).toHaveBeenCalledOnce())
-  expect(fetch).toHaveBeenCalledTimes(2)
-  expect(fetch).toHaveBeenLastCalledWith('/api/workspaces/w', expect.objectContaining({
-    method: 'PATCH', body: JSON.stringify({ completed: true }),
-  }))
+  expect(screen.queryByRole('button', { name: 'Завершить область' })).toBeNull()
+  expect(done).not.toHaveBeenCalled()
 })
 
 it('allows cancelling when all steps are accounted for but the plan is still open', async () => {
   const { update, fetch } = await select('Завершить', { progress: { steps: [{ status: 'completed' }] } })
   expect((await screen.findByRole('alert')).textContent).toContain('План ещё не закрыт')
-  fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Понятно' }))
   expect(update).not.toHaveBeenCalled()
   expect(fetch).toHaveBeenCalledTimes(1)
 })
@@ -77,11 +73,25 @@ it('does not request progress when reopening a workspace', async () => {
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it('keeps completion available if progress could not be verified', async () => {
+it('blocks completion if progress could not be verified', async () => {
   const { done } = await select('Завершить', null)
   expect((await screen.findByRole('alert')).textContent).toContain('Не удалось проверить план')
-  fireEvent.click(screen.getByRole('button', { name: 'Завершить область' }))
+  expect(screen.queryByRole('button', { name: 'Завершить область' })).toBeNull()
+  expect(done).not.toHaveBeenCalled()
+})
+
+it('reports failed cleanup immediately and retries with the original request', async () => {
+  const { fetch, done } = await select('Удалить', { requestId: 'original' })
+  const remove = await screen.findByRole('button', { name: 'Удалить' })
+  fetch.mockResolvedValueOnce(Response.json({ ok: false, state: 'pending', error: 'Файл занят' }))
+  fireEvent.click(remove)
+  expect((await screen.findByRole('alert')).textContent).toContain('Файл занят')
+  expect(done).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить удаление' }))
   await waitFor(() => expect(done).toHaveBeenCalledOnce())
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(fetch.mock.calls[2][1].body).toBe(fetch.mock.calls[1][1].body)
+  expect(JSON.parse(fetch.mock.calls[2][1].body).requestId).toBe('original')
 })
 
 it('displays the structured deletion warning once, retaining other warnings and blockers', async () => {

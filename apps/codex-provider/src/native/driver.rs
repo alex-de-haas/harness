@@ -260,7 +260,19 @@ pub(super) async fn drive(
             };
         }
         if current {
-            for event in project.observe(method, params, home) {
+            for mut event in project.observe(method, params, home) {
+                // Hosty dynamic tool aliases carry a digest, not a readable server name.
+                if event["type"] == "tool.started"
+                    && let Some(alias) = event["data"]["name"]
+                        .as_str()
+                        .filter(|s| s.starts_with("mcp_"))
+                    && let Some(definition) = tools.iter().find(|t| t["name"] == alias)
+                    && let Some((source, _)) = definition["description"]
+                        .as_str()
+                        .and_then(|s| s.split_once(" · "))
+                {
+                    event["data"]["toolSource"] = json!(source);
+                }
                 publish(events, event).await?;
             }
         }

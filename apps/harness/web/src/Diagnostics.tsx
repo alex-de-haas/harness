@@ -1,15 +1,13 @@
-import { Fragment, useCallback, useId, useRef, useState } from 'react'
+import { Fragment, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, CalendarDays, ChevronRight,
   FileText, Folder, FolderGit2, MessageSquare, RefreshCw, Repeat2, ScanSearch, Sparkles, Terminal, X } from 'lucide-react'
 import { Tooltip } from 'radix-ui'
 import { useData } from './data'
-import { compareRows, describeTurns, filters, toolDigest, type Order, type RawTurn, type Turn } from './diagnosticModel'
+import { compareRows, describeTurns, filters, type Order, type RawTurn, type Turn } from './diagnosticModel'
 import { Amount, CallState, CallTokens, Details } from './DiagnosticCall'
-import { asSelection, settingsOf, type Catalog } from './model'
-import { Select, Textarea } from './controls'
-import { Button, IconButton, Loading, Modal, Retry, cn } from './ui'
+import { Select } from './controls'
+import { Button, IconButton, Loading, Retry, cn } from './ui'
 import { contextValue, count } from './Usage'
-import { Dictation } from './Voice'
 import './diagnostics.css'
 
 export type { Metrics } from './Usage'
@@ -23,7 +21,21 @@ function observed(timestamp?: string) {
 const summaryColumns = { turns: 'Ходы', calls: 'Вызовы', errors: 'Ошибки' }
 const stats = Object.keys(summaryColumns) as (keyof typeof summaryColumns)[]
 
-function WorkspaceReport({ id, select }: { id: string; select: (chat: string) => void }) {
+type Options = {
+  onAnalyze?: (draft: string) => void
+  onChat?: (chat: string) => void
+}
+
+type Scope = { workspaceId: string } | { chatId: string; turnId?: string; fromTurnId?: string; toTurnId?: string }
+
+function AnalysisButton({ scope, onAnalyze }: { scope: Scope; onAnalyze?: Options['onAnalyze'] }) {
+  if (!onAnalyze) return null
+  const subject = 'workspaceId' in scope ? 'рабочей области' : 'чата'
+  const draft = `Проанализируй расход токенов и вызовы инструментов ${subject} через get_usage_statistics(${JSON.stringify(scope)}). Предложи, как снизить расход. Ничего не меняй.`
+  return <Button className="dg-analyze ml-auto" onClick={() => onAnalyze(draft)}><Sparkles />Анализ статистики</Button>
+}
+
+function WorkspaceReport({ id, select, onAnalyze }: Options & { id: string; select: (chat: string) => void }) {
   const { data, error, refresh } = useData<Workspace>('workspaces/' + encodeURIComponent(id) + '/diagnostics')
   if (error) return <Retry error={error} refresh={refresh} />
   if (!data) return <Loading />
@@ -31,9 +43,10 @@ function WorkspaceReport({ id, select }: { id: string; select: (chat: string) =>
   const total = (key: 'tokens' | keyof typeof summaryColumns) => chats.reduce((n, item) => n + item[key], 0)
   const estimated = chats.some(chat => chat.estimated)
   return <>
-    <div className="flex items-center gap-2 text-muted">
-      <FolderGit2 /><h2 className="mr-auto truncate">{data.title}</h2>
+    <div className="dg-controls flex flex-wrap items-center gap-2 text-muted">
+      <FolderGit2 /><h2 className="min-w-0 flex-1 truncate">{data.title}</h2>
       <IconButton title="Обновить сводку" onClick={refresh}><RefreshCw /></IconButton>
+      {chats.some(chat => chat.turns > 0) && <AnalysisButton scope={{ workspaceId: id }} onAnalyze={onAnalyze} />}
     </div>
     {!chats.length ? <p className="text-muted">В этой области пока нет чатов.</p> : <>
       <section className="dg-chart dg-summary" aria-label="Итого по рабочей области">
@@ -205,78 +218,8 @@ function Calls({ path, turns, focus, pick, jump }: {
   </>
 }
 
-type Options = {
-  catalog: Catalog
-  onAnalyze: (profileId: string, draft: string) => void
-  onChat?: (chat: string) => void
-}
-
-function Analysis({ catalog, onAnalyze, title, turns, close }: Options & {
-  title: string; turns: Turn[]; close: () => void
-}) {
-  const [id, choose] = useState('')
-  const [task, edit] = useState('Найди повторные вызовы и случаи усечения. Предложи, как снизить расход токенов. Пока ничего не меняй.')
-  const taskId = useId()
-  const taskField = useRef<HTMLTextAreaElement>(null)
-  // Dictating before the first edit should append to the suggested task.
-  const attachTask = useCallback((field: HTMLTextAreaElement | null) => {
-    taskField.current = field
-    if (field) field.setSelectionRange(field.value.length, field.value.length)
-  }, [])
-  const [dictating, setDictating] = useState(false)
-  const choices = catalog.profiles.map(profile => ({ profile, valid: settingsOf(catalog, asSelection(profile)).valid }))
-  const calls = turns.flatMap(turn => turn.calls)
-  function prepare() {
-    // Keep payloads, descriptions and chat content out of the new prompt.
-    const summary = [
-      task.trim(), '',
-      'Сводка по чату «' + title + '». Ходов · ' + turns.length + '. Токенов · ' +
-        (turns.some(t => t.estimated) ? '≈ ' : '') + count(turns.reduce((sum, t) => sum + t.total, 0)) + '.',
-      ...toolDigest(calls),
-    ]
-    if (turns.some(t => t.partial || t.calls.some(c => c.legacy))) summary.push('Часть данных недоступна.')
-    onAnalyze(id, summary.join('\n'))
-  }
-  return <Modal title="Анализ инструментов" close={close}>
-    <div className="fields">
-      <label>Профиль
-        <Select value={id} onValueChange={choose} placeholder="Выберите профиль"
-          options={choices.map(({ profile, valid }) => ({
-            value: profile.id, label: profile.name + (valid ? '' : ' · Недоступен'), disabled: !valid,
-          }))} />
-      </label>
-      {!choices.some(choice => choice.valid) && <p className="text-muted">Создайте профиль с доступным подключением в настройках.</p>}
-      <div className="rounded-lg border bg-panel p-3 wrap-anywhere">
-        <strong>{title}</strong>
-        <p className="text-[13px] text-muted">Вызовов в сводке · {calls.length}. Аргументы и результаты команд не передаются.</p>
-      </div>
-      <div className="space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <label htmlFor={taskId}>Задание</label>
-          <Dictation target={taskField} active={setDictating} insert={(text, start, end) => {
-            const field = taskField.current
-            if (!field) return
-            field.setRangeText(text, start, end, 'end')
-            edit(field.value)
-            field.focus()
-          }} />
-        </div>
-        <Textarea id={taskId} ref={attachTask} rows={3} value={task} readOnly={dictating}
-          onChange={event => edit(event.target.value)} />
-      </div>
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" onClick={close}>Отмена</Button>
-        <Button disabled={dictating || !task.trim() || !choices.some(c => c.profile.id === id && c.valid)} onClick={prepare}>
-          <MessageSquare />Открыть черновик
-        </Button>
-      </div>
-    </div>
-  </Modal>
-}
-
-function SessionReport({ chatId, onChat, catalog, onAnalyze }: Partial<Options> & { chatId: string }) {
+function SessionReport({ chatId, onChat, onAnalyze }: Options & { chatId: string }) {
   const [pages, setPages] = useState<string[]>([])
-  const [analyzing, analyze] = useState(false)
   const [focus, pick] = useState(0)
   const [period, choose] = useState(0)
   const path = 'chats/' + encodeURIComponent(chatId) + '/diagnostics'
@@ -286,6 +229,9 @@ function SessionReport({ chatId, onChat, catalog, onAnalyze }: Partial<Options> 
   if (!data) return <Loading />
   const turns = describeTurns(data.turns)
   const shown = turns.slice(-period)
+  const selected = shown.find(turn => turn.number === focus)
+  const scope = selected ? { chatId, turnId: selected.id } :
+    period || cursor ? { chatId, fromTurnId: shown[0]?.id, toTurnId: shown.at(-1)?.id } : { chatId }
   const periodTitle = cursor || data.more ? 'Все ходы на странице' : 'Вся сессия'
   function navigate(next: string[]) {
     setPages(next)
@@ -306,10 +252,8 @@ function SessionReport({ chatId, onChat, catalog, onAnalyze }: Partial<Options> 
         <MessageSquare /><span className="truncate">{data.title}</span><ArrowUpRight />
       </Button>
       <IconButton title="Обновить диагностику" onClick={() => { pick(0); refresh() }}><RefreshCw /></IconButton>
-      {!!turns.length && onAnalyze && catalog && <Button className="dg-analyze ml-auto" onClick={() => analyze(true)}><Sparkles />Анализ профилем</Button>}
+      {!!turns.length && <AnalysisButton scope={scope} onAnalyze={onAnalyze} />}
     </div>
-    {analyzing && onAnalyze && catalog && <Analysis title={data.title} turns={focus ? shown.filter(t => t.number === focus) : shown}
-      catalog={catalog} onAnalyze={onAnalyze} close={() => analyze(false)} />}
     {(data.more || cursor) && <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
       <Button variant="outline" size="sm" disabled={!data.more} onClick={() => navigate([...pages, turns[0].id])}>
         <ArrowLeft />Ранее</Button>
@@ -327,7 +271,7 @@ function SessionReport({ chatId, onChat, catalog, onAnalyze }: Partial<Options> 
   </>
 }
 
-export function Diagnostics({ chatId, workspaceId, ...options }: Partial<Options> & { chatId?: string; workspaceId?: string }) {
+export function Diagnostics({ chatId, workspaceId, ...options }: Options & { chatId?: string; workspaceId?: string }) {
   const [active, select] = useState(chatId)
   return <section className="min-h-0 flex-1 overflow-y-auto bg-panel px-3 py-4 sm:px-6 sm:py-7">
     <div className="dg mx-auto max-w-[1100px]">
@@ -335,7 +279,7 @@ export function Diagnostics({ chatId, workspaceId, ...options }: Partial<Options
         {workspaceId && <button className="mb-3.5 inline-flex items-center gap-2 text-sm text-muted hover:text-ink"
           onClick={() => select(undefined)}><ArrowLeft />Сводка по области</button>}
         <SessionReport key={active} chatId={active} {...options} />
-      </> : workspaceId && <WorkspaceReport id={workspaceId} select={select} />}
+      </> : workspaceId && <WorkspaceReport id={workspaceId} select={select} onAnalyze={options.onAnalyze} />}
     </div>
   </section>
 }

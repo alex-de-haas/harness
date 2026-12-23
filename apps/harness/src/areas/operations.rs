@@ -539,8 +539,9 @@ pub(super) async fn remove(
                 return Err(problem);
             }
             Ok(r) if r["state"] != "removed" => {
+                let reason = workflow::deletion_reason(&r);
                 return Ok(Json(
-                    json!({"ok":false,"state":r["state"],"requestId":request}),
+                    json!({"ok":false,"state":r["state"],"requestId":request,"error":reason}),
                 ));
             }
             _ => {}

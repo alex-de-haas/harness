@@ -18,12 +18,12 @@ When embedded, Harness follows the Shell theme as it changes. In a separate wind
 - Use the pencil beside a waiting message to take it out of the queue and edit it. The composer must be empty. It restores the text, files, app references, agent selection and context settings. Send it again when ready. Cancelling with **×** discards the queued prompt. Structured answers, external launches, delegated assignments and fixed retries have separate delivery rules and cannot be edited this way.
 - Request a stop and wait for confirmation. A per-user limit and a separate provider capacity check govern admission.
 - Review chat history, tool summaries and in-run approval or question requests. The compact panel at `/assistant#draft=...` opens a draft for manual submission.
-- Open the attention inbox to answer active requests across chats. Draft answers follow the exact request and revision between the inbox and the chat until you reload or sign out.
+- Open the attention inbox to answer active requests across chats. Agent questions support Markdown in both the inbox and the chat. Links open in a new tab. Draft answers follow the exact request and revision between the inbox and the chat until you reload or sign out.
 - Answer asynchronous questions in the chat or the attention inbox, including after the agent finishes. The reply waits in the chat queue until the agent stops. Cancelling a queued reply reopens the question. Harness resumes the original native session with the provider's reserved run and a reference to the structured answer. A change of agent or session invalidates that continuation.
 - Use the close button on an asynchronous question to dismiss the whole card in Harness without sending a reply. This also clears its attention badge across tabs and restarts. A revised question can appear again. Approvals and questions awaiting a response in the current run stay visible.
 - Use Ctrl+K or Cmd+K to search chat and workspace titles and visible prompts and replies. Message search returns one match per chat, up to 50 chats. Opening an older result or pin reveals the earlier turns.
 - Drag either sidebar, use its keyboard arrows or double-click the divider to reset it. Workspace details and pinned messages share one inspector. Small windows use drawers.
-- Start an analysis from session diagnostics to prepare a separate, editable draft with the selected profile. The summary includes aggregate usage and tool counts. Arguments and results stay in diagnostics.
+- Choose **Анализ статистики** in chat or workspace diagnostics to open a separate draft in the same active workspace. Edit the short request and choose a profile in the composer. Only Send creates the chat and starts work.
 - View native agent outputs in the chat. Both Codex providers can return generated images when supported by the connection and model. Image delivery requires Core 0.195.0 or later. For the original `hosty.codex-provider`, use version 0.16.0 or later.
 
 - Use the plus menu to attach files, include installed app metadata (`@`) and insert saved prompts (`!`). Paste screenshots directly into the composer. The app keeps files in its own SQLite database. Each file can be up to 25 MiB. A message accepts up to 20 files, subject to provider limits. Unsent uploads expire after 24 hours and have a combined 128 MiB limit per user. Deleting the chat removes its local attachments. Provider-owned history follows the provider's retention policy.
@@ -34,10 +34,23 @@ When embedded, Harness follows the Shell theme as it changes. In a separate wind
 - Configure **Инструменты MCP** for this Harness installation across all chats, profiles and agent providers. Core confirms and stores each tool's mode.
 - General instructions ask agents to create or reuse the task’s leased Core workspace before editing code. Users can edit or clear this default in Settings. Upgrade seeds only previously empty instructions once. This guidance does not enforce filesystem isolation.
 - Harness loads the built-in `hosty-platform` skill and its introduction from Core for every new native session, including chats without a profile. Existing sessions receive missing guidance in their turn context. If Core cannot supply the required skill, Harness does not send an ungrounded turn. Profiles select additional skills. Changing the selection starts a fresh native session on the next turn with the last exchange. A package update takes effect in a new native session.
-- Group chats in a workspace, attach source repositories, review local changes and PRs, and manage test environments. The activation dialog lets you choose which components to switch and refreshes the plan before confirmation. Pinning and marking a workspace complete are local organizational changes. Cleanup requires separate confirmation. Harness waits for Core to confirm removal of workspace resources before deleting the chats. If another client already deleted the workspace, choose **Удалить** and confirm local cleanup. Harness checks again that the workspace is absent, then removes the workspace entry, chats and attachments from this installation only. Hosted pull requests and remote branches remain on GitHub.
+- Group chats in a workspace, attach source repositories, review local changes and PRs, and manage test environments. The activation dialog lets you choose which components to switch and refreshes the plan before confirmation. Pinning and completion of local-only workspaces stay in Harness. For a linked workspace, Harness requests Complete or Resume from Core and updates the local state after confirmation. Cleanup requires separate confirmation. A failed cleanup keeps the workspace visible. Retry uses the same Core request. Harness waits for Core to confirm removal of workspace resources before deleting the chats. If another client already deleted the workspace, choose **Удалить** and confirm local cleanup. Harness checks again that the workspace is absent, then removes the workspace entry, chats and attachments from this installation only. Hosted pull requests and remote branches remain on GitHub.
 - The pull request list reads current open PRs from Core in pages of 100. The history view adds PRs linked to retained workspaces. While visible, the page listens for Core changes and falls back to timed refreshes. The Core GitHub scheduler determines how fresh the observations are.
 
 ### Reading a turn
+
+Open **Вызовы инструментов** to see commands, file edits and other calls in execution order.
+The header adds up known durations and the lines changed by successful edits in this group.
+Editing the same file twice counts both operations. Missing line counts appear as **Нет данных**,
+and **частично** marks a subtotal. Open a row to inspect the retained details. Clearing diagnostic
+texts removes those excerpts. The compact history keeps the file summaries for new edits.
+The row shows recognized command names and common options. Open it for the original command
+when available. Full arguments and output stay out of the chat feed and exported history.
+
+Codex Provider 0.4.0 counts lines before shortening diagnostic text. A multi-file call shows up
+to 24 paths and includes every known file in its total. Older conversations use complete,
+retained diagnostic fragments when available. Clearing those fragments also removes any
+counts derived solely from them.
 
 Harness follows a running provider from its saved event cursor even when the chat is closed. Harness keeps a healthy stream open across snapshot checks while the grant, provider and run generation stay the same. Tabs with the same user grant and checkpoint share that stream. When the stream already covers the saved interval, Harness reuses its events to restore message and tool order. Text and tool events reach the open chat immediately. Harness checks the provider snapshot within 8 seconds of progress or after 30 seconds of silence. Decisions, run state changes, new outputs, stop and manual checks wake the worker early. Only a confirmed snapshot can release the execution slot.
 
@@ -95,7 +108,7 @@ Workspace details open automatically alongside the workspace or its chat when th
 
 With Core 0.197.0 or later, the inspector shows the workspace’s optional plan and refreshes it every six seconds in a visible tab. Each unfinished phase opens once work starts, including when several phases run in parallel. Completed and untouched phases stay collapsed by default. Step details start collapsed, even when a step is blocked or needs an answer. Select a step to see its result and next action. An active step shows its last reporter. A link opens the chat only when the session and provider identify a single chat in this workspace belonging to the current user. A saved assignment can outlive a session.
 
-The panel is read-only. Agents can use Core’s five `workspace_progress_*` tools according to their existing permissions. Review new tools in **Настройки → Инструменты MCP** before enabling them. Closing a plan leaves the workspace open. Harness warns about unfinished plans before marking a workspace complete or deleting it. Only deletion removes the stored checklist.
+The panel is read-only. Agents can use Core’s five `workspace_progress_*` tools according to their existing permissions. Review new tools in **Настройки → Инструменты MCP** before enabling them. Closing a plan leaves the workspace open. Close an existing plan before completing the workspace. An unfinished plan is a warning during deletion. With Core 0.209.0, Complete checks the current code, linked PRs and active consumers, then stops the workspace’s test environments. Reopen the workspace to start them manually with their saved data. Only deletion removes the stored checklist.
 
 ### Native Codex commands
 
@@ -105,7 +118,7 @@ Attach repositories to the workspace before sending a prompt to give Codex a sta
 
 ### External clients through Core
 
-Harness 0.12.0 publishes the `agent-sessions` and `conversation-history` interfaces to Core. Use Core's MCP tools with the `haas.harness` installation and the `default` provider key. Harness validates each mediated request with Core and limits results to the authenticated administrator's own chats. It has no separate public MCP server.
+Harness 0.12.0 publishes the `agent-sessions` and `conversation-history` interfaces to Core. Use Core's MCP tools with the `haas.harness` installation and the `default` provider key. Harness validates each mediated request with Core and limits results to the authenticated administrator's own chats. Since 0.25.0, Harness also provides a read-only MCP tool for diagnostics.
 
 - List sessions, inspect a run or request cancellation. An accepted stop remains pending until the provider confirms it.
 - To start a new chat, either enable MCP launch on a profile or, in Harness 0.15.0 with Core 0.199.0 or later, approve an individual connection under **Настройки → Запуски → Запуск через MCP без профиля**. Direct access is off by default for each user. Revoking a connection invalidates its pending launches even if you grant access again.
@@ -130,7 +143,13 @@ During dictation startup, the spinner stays visible until Harness has the select
 
 To investigate a slow start, enable debug messages in the browser console and filter for `[Harness] Dictation startup`. Times are milliseconds since the click. Compare `stream` (microphone access), `connected` (audio graph), `firstBlock`, `firstSignal`, `binding` (connection lookup) and `ready` or `failed`. A quiet start logs again when the signal arrives. These local messages contain timing only.
 
-Open the chart icon in a chat for a breakdown by turn, or switch to its workspace for a session summary. The table shows execution status, repeats and the size of each argument list and result. Scissors indicate that the diagnostic copy is incomplete. They do not tell you how much the agent saw. Expand a call to load its arguments and result. The analysis draft uses aggregate metrics and keeps these texts private.
+Open the chart icon in a chat for a breakdown by turn, or switch to its workspace for a session summary. The table shows execution status, repeats and the size of each argument list and result. Scissors indicate that the diagnostic copy is incomplete. They do not tell you how much the agent saw. Expand a call to load its arguments and result. The analysis draft includes only a request and identifiers. Selecting a turn, a recent period or an earlier page narrows the request. The default on the latest page covers the whole chat.
+
+Review **Harness → get_usage_statistics** in **Настройки → Инструменты MCP → Новые** and enable it before asking an agent to analyze usage. The MCP endpoint at `/api/diagnostics/mcp` checks the bearer with Core on every request and requires `mcp:read` and the administrator role. Results cover only the caller's own chats. Browser sessions alone cannot invoke it.
+
+- Pass either `workspaceId` (Harness ID or linked Core workspace ID) or `chatId` (Harness conversation ID). With a chat, optionally specify one `turnId` or both `fromTurnId` and `toTurnId` inclusive.
+- `groupBy` accepts `chat`, `turn` or `tool`. Workspace queries default to chats and chat queries to tools. The response includes full totals, the highest-usage items first and a nullable `nextOffset`. Pass it as `offset` for the next page. The default limit is 10, with a maximum of 50.
+- Model totals include estimates. `estimatedTokens` is the portion of the total from estimated turns. `cachedInputTokens` is part of the input count and covers only `turnsWithCacheData`. Tool argument and result counts describe known sizes, with estimated and unknown calls counted separately. Null means no measurement is available. Never add tool counts to model usage. Repeats are counted within each chat in the selected range. Messages, tool arguments and results are excluded.
 
 Harness stores tool text in separate SQLite tables. For each new input and output it retains up to 8 KiB. Larger values keep the first 6 KiB and last 2 KiB, shortened at UTF-8 character boundaries. Compatible providers measure the original bytes, SHA-256 digest and tokens before clipping. Older excerpts are preserved on upgrade and missing original measurements stay unknown. Backups can contain sensitive data.
 
