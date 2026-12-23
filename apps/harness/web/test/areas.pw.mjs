@@ -493,17 +493,26 @@ test('sidebar chat titles use the available width and truncate only when needed'
   await expect(titles).toHaveText(chats.map(chat => chat.title))
   await page.evaluate(() => document.fonts.ready)
   const overflow = () => titles.evaluateAll(labels => labels.map(el => el.scrollWidth > el.clientWidth))
-  expect(await overflow()).toEqual([false, false])
-  expect(await titles.first().evaluate(el => el.clientWidth)).toBe(await titles.last().evaluate(el => el.clientWidth))
+  const unusedWidth = () => titles.first().evaluate(label => {
+    const row = label.parentElement
+    return row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight) - label.getBoundingClientRect().right
+  })
+  await expect.poll(overflow).toEqual([false, false])
+  expect(await unusedWidth()).toBeCloseTo(0, 0)
 
   const separator = page.getByRole('separator', { name: 'Ширина панели' })
   for (let i = 0; i < 7; i++) await separator.press('ArrowLeft')
   await expect(separator).toHaveAttribute('aria-valuenow', '222')
-  expect(await overflow()).toEqual([false, true])
+  await expect.poll(overflow).toEqual([false, true])
   await titles.first().hover()
+  const action = page.getByTitle('Действия · Поддержка DTS', { exact: true })
+  await expect(action).toHaveCSS('opacity', '1')
+  const titleBox = await titles.first().boundingBox()
+  expect(titleBox.x + titleBox.width).toBeLessThanOrEqual((await action.boundingBox()).x)
+  expect(await unusedWidth()).toBeCloseTo(0, 0)
   expect(await overflow()).toEqual([false, true])
   await separator.press('Home')
-  expect(await overflow()).toEqual([false, false])
+  await expect.poll(overflow).toEqual([false, false])
 })
 
 test('Pull requests fits on one line at the default and minimum sidebar widths, with and without a count', async ({ page }) => {
