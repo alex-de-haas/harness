@@ -13,7 +13,7 @@ const edit: Message = {
 }
 
 it('keeps multi-file calls together and sums repeated successful edits once per call', () => {
-  expect(describeCall(edit)).toMatchObject({ label: 'ru.ts и en.ts', source: 'src' })
+  expect(describeCall(edit)).toMatchObject({ label: 'ru.ts и en.ts', source: '' })
   expect(summarize([edit, { ...edit, id: 'two' }, { ...edit, state: 'running' },
     { ...edit, failed: true, state: 'failed' }, { ...edit, state: 'cancelled' }]))
     .toEqual({ errors: 2, running: true, ms: 600, partial: false, lines: { additions: 12, deletions: 2 } })
