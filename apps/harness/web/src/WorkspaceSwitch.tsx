@@ -3,12 +3,15 @@ import { AppWindow, ArrowRightLeft, Cpu, LoaderCircle, RotateCcw } from 'lucide-
 import { api, HttpError, requestId } from './api'
 import { useAction } from './data'
 import { coreComponentId } from './WorkspaceSources'
-import { Checkbox } from './controls'
+import { Checkbox, Select } from './controls'
 import { Button, Directory, Logo, Modal, ProviderIcon, cn, iconSource } from './ui'
 import { workspacePath, type Activation, type Inspection } from './workspaces'
 
-type Selection = { coreSelected: boolean; apps?: { appId: string; selected: boolean }[] }
-type Participant = { id: string; name: string; kind: string; selected: boolean; worktreeId?: string; unavailable?: string }
+type Selection = { coreSelected: boolean; apps?: { appId: string; selected: boolean; runtime?: string }[] }
+type Participant = {
+  id: string; name: string; kind: string; selected: boolean; worktreeId?: string; unavailable?: string
+  targetRuntime?: string; availableRuntimes?: string[]
+}
 type Review = {
   plan: { participants: Participant[] }
   planDigest: string
@@ -45,14 +48,21 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
   }))
 
   const plan = (selection: Selection) => api<Review>(path + 'plan', 'POST', { selection })
-  const reviewSwitch = async (before: Review, chosen: Set<string>, id: string) => {
+  const reviewSwitch = async (before: Review, chosen: Set<string>, id: string, change?: { appId: string; runtime: string }) => {
     // Core defaults to all eligible apps and requires explicit exclusions for
     // unavailable apps. Keep the payload stable for a retained preparation.
-    const excluded = before.plan.participants
-      .filter(p => p.kind === 'app' && !chosen.has(p.id))
-      .map(p => p.id).sort().map(appId => ({ appId, selected: false }))
+    const choices: NonNullable<Selection['apps']> = []
+    for (const p of before.plan.participants) {
+      if (p.kind !== 'app') continue
+      const selected = chosen.has(p.id)
+      const runtime = p.id === change?.appId ? change.runtime
+        : (p.availableRuntimes?.length ?? 0) > 1 ? p.targetRuntime : undefined
+      if (!selected) choices.push({ appId: p.id, selected: false })
+      else if (runtime) choices.push({ appId: p.id, selected: true, runtime })
+    }
+    choices.sort((a, b) => a.appId < b.appId ? -1 : a.appId > b.appId ? 1 : 0)
     const coreSelected = chosen.has(coreComponentId)
-    const selection: Selection = { coreSelected, ...(excluded.length ? { apps: excluded } : {}) }
+    const selection: Selection = { coreSelected, ...(choices.length ? { apps: choices } : {}) }
     try {
       const review = await plan(selection)
       // The digest covers the resolved checkout. Preserve the selection shape
@@ -75,13 +85,14 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
       setOperation({ kind: 'apply', selection: fallback, requestId: id, review, coreDenied: true })
     }
   }
-  const toggle = (id: string) => run(async () => {
-    if (operation?.kind !== 'apply' || waiting) return
-    const chosen = new Set(operation.review.plan.participants.filter(p => p.selected).map(p => p.id))
-    if (chosen.has(id)) chosen.delete(id)
+  const toggle = (id: string, runtime?: string) => run(async () => {
+    if (operation?.kind !== 'apply' || (waiting && !(runtime && waiting.apps.includes(id)))) return
+    const chosen = new Set(waiting?.apps ?? operation.review.plan.participants.filter(p => p.selected).map(p => p.id))
+    if (waiting?.coreWorktreeId) chosen.add(coreComponentId)
+    if (!runtime && chosen.has(id)) chosen.delete(id)
     else chosen.add(id)
     preview(chosen)
-    try { await reviewSwitch(operation.review, chosen, requestId()) }
+    try { await reviewSwitch(operation.review, chosen, waiting?.id ?? requestId(), runtime ? { appId: id, runtime } : undefined) }
     finally { preview(undefined) }
   })
   const prepare = () => run(async () => {
@@ -176,7 +187,14 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
                     onCheckedChange={() => toggle(p.id)} />
                   {name}
                 </label>
-                {p.unavailable && <p className="mt-1 text-xs text-caution">{p.unavailable}</p>}
+                {!core && p.availableRuntimes && p.availableRuntimes.length > 1 &&
+                  <Select aria-label={`Профиль запуска ${name}`} className="mt-2"
+                    placeholder="Выберите профиль запуска" value={p.targetRuntime ?? ''}
+                    options={p.availableRuntimes.map(value => ({ value, label: value }))}
+                    disabled={busy || (!!waiting && !waiting.apps.includes(p.id))}
+                    onValueChange={runtime => toggle(p.id, runtime)} />}
+                {p.unavailable && (p.targetRuntime || (p.availableRuntimes?.length ?? 0) <= 1) &&
+                  <p className="mt-1 text-xs text-caution">{p.unavailable}</p>}
                 {core && p.worktreeId && !boundCore(p.worktreeId) &&
                   <p className="mt-1 text-xs text-muted">Ядро найдено в репозитории приложения.</p>}
               </li>
@@ -202,7 +220,9 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
         <div className="flex justify-end gap-2">
           <Button variant="outline" disabled={busy} onClick={() => setOperation(undefined)}>Отмена</Button>
           <Button disabled={busy || (operation.kind === 'apply'
-            ? !operation.review.plan.participants.some(p => p.selected) : !accept)}
+            ? !operation.review.plan.participants.some(p => p.selected)
+              || waiting?.apps.some(id => !operation.review.plan.participants.some(p => p.id === id && p.selected))
+            : !accept)}
             onClick={submit}>{operation.kind === 'apply' ? 'Переключить' : 'Вернуть'}</Button>
         </div>
       </div>

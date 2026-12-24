@@ -1,0 +1,7 @@
+FROM node:24-bookworm-slim AS node
+FROM rust:1-slim-bookworm
+COPY --from=node /usr/local/ /usr/local/
+COPY --chmod=755 apps/harness/entrypoint.sh /usr/local/bin/harness-start
+RUN ln -s /workspace/target/debug/haas-harness /usr/local/bin/haas-harness
+ENV HARNESS_WEB_DIR=/workspace/apps/harness/web/dist
+WORKDIR /workspace

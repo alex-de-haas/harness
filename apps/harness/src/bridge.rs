@@ -238,6 +238,31 @@ async fn checked(res: reqwest::Response) -> Result<Vec<u8>> {
                 let body = bounded(res, 64 * 1024).await?;
                 let error: Value = serde_json::from_slice(&body).unwrap_or_default();
                 conflict(match error["code"].as_str() {
+                    Some(
+                        "activation_review_changed"
+                        | "activation_source_changed"
+                        | "dev_review_stale",
+                    ) => {
+                        "После проверки изменились исходники или настройки. Закройте окно и заново выберите компоненты."
+                    }
+                    Some("activation_core_source_busy") => {
+                        "Ядро занято. Дождитесь завершения работы агентов и операций Git или снимите галочку Hosty Core."
+                    }
+                    Some("dev_review_required") => {
+                        "Для запуска нужны дополнительные разрешения. Выберите рабочую область на карточке приложения в Hosty и проверьте запрос доступа."
+                    }
+                    Some("dev_backup_external_link") => {
+                        "В данных приложения есть ссылка на другой каталог или файл. Проверьте состав резервной копии в Hosty."
+                    }
+                    Some("activation_recovery_required") => {
+                        "Core не смог завершить переключение. Проверьте состояние операции в Hosty и доступ к файлам приложения. Код activation_recovery_required."
+                    }
+                    Some("local_command_setup_failed") => {
+                        "Не удалось подготовить локальный запуск. Проверьте инструменты сборки на хосте и журнал приложения."
+                    }
+                    Some("activation_setup_failed" | "docker_dev_build_failed") => {
+                        "Не удалось собрать или подготовить контейнер. Проверьте журнал сборки в Hosty."
+                    }
                     Some("workspace_progress_incomplete") => {
                         "Сначала завершите план рабочей области."
                     }

@@ -12,12 +12,9 @@ export function describeCall(item: Message) {
   const name = item.text || 'Инструмент'
   if (isEdit(item)) {
     const { files = [], fileCount = 0 } = item.fileChanges ?? {}
-    const parts = files.map(file => file.path.split('/'))
-    const paths = parts.map(segments => segments.slice(0, -1).join('/'))
-    const source = paths.every(path => path === paths[0]) ? paths[0] : ''
-    const label = parts.slice(0, 2).map(p => p.at(-1) || 'Файл').join(' и ')
-    return { kind: 'file', title: 'Изменение файла', source,
-      label: fileCount > 2 ? (parts[0]?.at(-1) || 'Файл') + ' и ещё ' + (fileCount - 1) : label || name } as const
+    const names = files.slice(0, 2).map(file => file.path.split(/[\\/]/).at(-1) || 'Файл')
+    return { kind: 'file', title: 'Изменение файла', source: '',
+      label: fileCount > 2 ? (names[0] || 'Файл') + ' и ещё ' + (fileCount - 1) : names.join(' и ') || name } as const
   }
   if (name === 'Command' || name === 'Bash') {
     return { kind: 'command', title: 'Командная строка', label: item.commandLabel || name, source: '' } as const

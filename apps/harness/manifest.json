@@ -3,7 +3,7 @@
   "id": "haas.harness",
   "name": "Harness",
   "description": "Chat with installed agent providers using an administrator account.",
-  "version": "0.27.1",
+  "version": "0.27.2",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/harness.git",
@@ -13,7 +13,8 @@
   },
   "runtimeProfiles": [
     { "key": "docker", "type": "docker", "default": true },
-    { "key": "dev", "type": "localCommand", "development": true }
+    { "key": "dev", "type": "localCommand", "development": true },
+    { "key": "docker-dev", "type": "docker", "development": true, "readinessTimeoutSeconds": 300 }
   ],
   "defaultRuntime": "docker",
   "services": [
@@ -23,7 +24,7 @@
       "runtimes": {
         "docker": {
           "type": "docker",
-          "image": "ghcr.io/alex-de-haas/harness:0.27.1",
+          "image": "ghcr.io/alex-de-haas/harness:0.27.2",
           "environment": { "PORT": "8080", "HOSTY_RUNTIME_TYPE": "docker" },
           "ports": [
             { "key": "http", "containerPort": 8080, "protocol": "http", "public": true }
@@ -35,6 +36,30 @@
             "timeoutSeconds": 5,
             "retries": 3,
             "gracePeriodSeconds": 10
+          }
+        },
+        "docker-dev": {
+          "type": "docker",
+          "build": { "context": ".", "dockerfile": "apps/harness/Dockerfile.dev", "revision": "1" },
+          "sourceMount": {
+            "path": ".",
+            "target": "/workspace",
+            "mode": "ro",
+            "caches": ["target", "apps/harness/web/node_modules", "apps/harness/web/dist"]
+          },
+          "setup": "sh apps/harness/dev-setup.sh",
+          "command": "exec /usr/local/bin/harness-start",
+          "environment": { "PORT": "8080", "HOSTY_RUNTIME_TYPE": "docker" },
+          "ports": [
+            { "key": "http", "containerPort": 8080, "protocol": "http", "public": true }
+          ],
+          "healthcheck": {
+            "type": "exec",
+            "command": "/usr/local/bin/haas-harness healthcheck",
+            "intervalSeconds": 10,
+            "timeoutSeconds": 5,
+            "retries": 3,
+            "gracePeriodSeconds": 300
           }
         },
         "dev": {
@@ -54,6 +79,7 @@
     "enabled": true,
     "targets": [
       { "service": "harness", "runtime": "docker", "containerPath": "/data", "environment": "HOSTY_APP_DATA_DIR" },
+      { "service": "harness", "runtime": "docker-dev", "containerPath": "/data", "environment": "HOSTY_APP_DATA_DIR" },
       { "service": "harness", "runtime": "dev", "environment": "HOSTY_APP_DATA_DIR" }
     ]
   },

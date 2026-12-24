@@ -58,7 +58,7 @@ for (const width of [320, 1366]) {
   test('compact call history with partial totals at ' + width + 'px', async ({ page }) => {
     await mock(page)
     const lines = { additions: 14, deletions: 6 }
-    const path = 'src/chat/Timeline.tsx'
+    const path = 'C:/Users/test/.hosty/core/development/trees/' + 'a'.repeat(64) + '/src/chat/Timeline.tsx'
     const edit = { text: 'FileChange', durationMs: 74, diagnosticId: 7, fileChanges: {
       fileCount: 1, partial: false, lines, files: [{ path, kind: 'update', lines }],
     } }
@@ -95,6 +95,8 @@ for (const width of [320, 1366]) {
     await expect(rows).toHaveCount(33)
     await expect(heading).toBeInViewport()
     await expect(rows.first()).toContainText('get_workspace')
+    await expect(rows.nth(2).locator('code')).toHaveText('Timeline.tsx')
+    await expect(rows.nth(2)).not.toContainText('C:/Users/')
     await expect(rows.nth(2)).toContainText('+14')
     await expect(rows.nth(2)).not.toContainText('74 мс')
     await expect(rows.nth(3)).not.toHaveText(/Ошибка/)
@@ -102,6 +104,7 @@ for (const width of [320, 1366]) {
     await expect(rows.nth(4)).toContainText('Нет данных')
     expect(reads).toBe(0)
     await rows.nth(2).press('Enter')
+    await expect(page.getByText(path, { exact: true })).toBeVisible()
     await expect(page.getByText('Фрагмент правки')).toBeVisible()
     await expect(page.getByText('74 мс')).toBeVisible()
     expect(reads).toBe(1)

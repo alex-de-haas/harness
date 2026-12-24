@@ -183,6 +183,70 @@ it('replans each change and applies exactly the last reviewed selection and dige
     body: { selection: calls[3].body.selection, planDigest: 'digest-4', requestId: expect.any(String) } })
 })
 
+function reviewWithProfiles(pending?: Activation) {
+  const calls: { path: string; body: Record<string, unknown> }[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    calls.push({ path, body })
+    if (!path.endsWith('/plan')) return Response.json({ ok: true })
+    const choices = body.selection.apps ?? []
+    const runtime = choices.find((c: { appId: string }) => c.appId === 'editor')?.runtime
+    return Response.json({
+      plan: { participants: [
+        { id: 'editor', name: 'Редактор', kind: 'app', availableRuntimes: ['dev', 'docker-dev'],
+          targetRuntime: runtime, selected: !!runtime, unavailable: runtime ? null : 'Choose a development profile.' },
+        { id: 'stats', name: 'Статистика', kind: 'app',
+          selected: !choices.some((c: { appId: string }) => c.appId === 'stats') },
+      ] },
+      planDigest: 'digest-' + calls.length, consequences: ['План ' + calls.length],
+    })
+  }))
+  const data: Inspection = {
+    workspace: { id: 'w', title: 'Сборка', pinned: false, completed: false, updatedAt: '' },
+    applications: {}, environments: [], activations: pending ? [pending] : [],
+    detail: { worktrees: [{ id: 't', repository: 'acme/repo', branch: 'feat',
+      apps: apps.map(({ id, name }) => ({ appId: id, name, installed: true })), pullRequests: [] }] },
+  }
+  render(<WorkspaceSwitch data={data} refresh={vi.fn()} />)
+  fireEvent.click(button(pending ? 'Продолжить переключение' : 'Переключить компоненты'))
+  return calls
+}
+
+async function chooseDockerProfile(initialPlan: number) {
+  await screen.findByText('План ' + initialPlan)
+  expect(disabled(checkbox('Редактор'))).toBe(true)
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Профиль запуска Редактор' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('option', { name: 'docker-dev' }))
+  await screen.findByText('План ' + (initialPlan + 1))
+  expect(checkbox('Редактор').getAttribute('aria-checked')).toBe('true')
+}
+
+it('reviews the chosen development profile and keeps it when toggling another app', async () => {
+  const calls = reviewWithProfiles()
+  await chooseDockerProfile(2)
+  fireEvent.click(checkbox('Статистика'))
+  await screen.findByText('План 4')
+  const selection = { coreSelected: false, apps: [
+    { appId: 'editor', selected: true, runtime: 'docker-dev' }, { appId: 'stats', selected: false },
+  ] }
+  expect(calls[3].body.selection).toEqual(selection)
+  fireEvent.click(button('Переключить'))
+  await waitFor(() => expect(calls[4]?.body).toMatchObject({ selection, planDigest: 'digest-4' }))
+})
+
+it('waits for the original profile before resuming the same request', async () => {
+  const calls = reviewWithProfiles({ phase: 'preparing', id: 'saved', apps: ['editor', 'stats'] })
+  await screen.findByText('План 1')
+  expect(disabled(button('Переключить'))).toBe(true)
+  await chooseDockerProfile(1)
+  expect(disabled(checkbox('Статистика'))).toBe(true)
+  fireEvent.click(button('Переключить'))
+  await waitFor(() => expect(calls[2]?.body).toEqual({
+    requestId: 'saved', planDigest: 'digest-2',
+    selection: { coreSelected: false, apps: [{ appId: 'editor', selected: true, runtime: 'docker-dev' }] },
+  }))
+})
+
 it('uses the available application plan if Core activation is denied', async () => {
   const calls = review({ denied: true })
   await screen.findByText('План 3')

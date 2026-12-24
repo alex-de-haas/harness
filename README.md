@@ -226,6 +226,10 @@ One Rust process serves the built React app, the HTTP API and the queue. Port 80
 
 The optional local development runtime needs Node 24, npm, stable Rust and the native build toolchain. Core assigns the port and data directory. No separate Node service is required at runtime.
 
+When switching workspace components, choose `dev` for that local toolchain or `docker-dev` to build both the web client and server in Docker. Choosing a profile selects the app and refreshes the plan. To resume an interrupted preparation, choose the same profile. Allow a few minutes for the first Docker build. The checkout is mounted read-only. Docker volumes hold dependencies and build outputs. Both Docker profiles use the same entrypoint and data directory.
+
+On an older Harness without a profile picker, configure the workspace runtime with `configure_workspace_runtime` and select the named workspace on the Harness card in Hosty Dashboard. Review any request to read the workspace source there. Switching Harness interrupts the interface, so wait for active runs to finish.
+
 ## Checks
 
 ```sh
