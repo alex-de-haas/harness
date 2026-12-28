@@ -55,6 +55,50 @@ function ManageChat({ action, close, done }: {
   </Modal>
 }
 
+function useMobileViewport(mobile: boolean) {
+  const frame = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const node = frame.current
+    const viewport = window.visualViewport
+    if (!mobile || !node || !viewport) return
+
+    // Safari can pan the document to reveal the input and keep that scroll
+    // after dismissal. Only the inner panes should scroll at normal zoom.
+    const sync = () => {
+      if (viewport.scale !== 1 || !viewport.height) {
+        node.style.height = node.style.top = ''
+        return
+      }
+      node.style.height = viewport.height + 'px'
+      node.style.top = Math.max(0, viewport.offsetTop) + 'px'
+      if (window.scrollY && viewport.height >= document.documentElement.clientHeight - 1) {
+        window.scrollTo(0, 0)
+      }
+    }
+    let pending = 0
+    const schedule = () => {
+      cancelAnimationFrame(pending)
+      pending = requestAnimationFrame(sync)
+    }
+    sync()
+    viewport.addEventListener('resize', schedule)
+    viewport.addEventListener('scroll', schedule)
+    window.addEventListener('scroll', schedule)
+    window.addEventListener('resize', schedule)
+    document.addEventListener('focusout', schedule)
+    return () => {
+      cancelAnimationFrame(pending)
+      viewport.removeEventListener('resize', schedule)
+      viewport.removeEventListener('scroll', schedule)
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      document.removeEventListener('focusout', schedule)
+      node.style.height = node.style.top = ''
+    }
+  }, [mobile])
+  return frame
+}
+
 function useNarrow(max: number) {
   const query = '(max-width: ' + max + 'px)'
   const [mobile, setMobile] = useState(() => matchMedia(query).matches)
@@ -92,6 +136,7 @@ function initialView() {
 function Harness({ user, logout }: { user: string; logout: () => void }) {
   const [view, setView] = useState(initialView)
   const mobile = useNarrow(900) || view.compact
+  const frame = useMobileViewport(mobile)
   const overlay = useNarrow(1190) || view.compact
   const [collapsed, collapse] = useState(false)
   const [drawer, showDrawer] = useState(false)
@@ -199,7 +244,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
 
   return <Directory value={appearance.data}><DraftAnswers value={answers}>
     <McpCatalog user={user} open={() => openSettings('mcp-new')}>
-    <div className="flex h-dvh overflow-hidden">
+    <div ref={frame} className={`flex h-dvh overflow-hidden ${mobile ? 'fixed inset-x-0 top-0' : ''}`}>
     <Sidebar chats={list} error={chats.error} refresh={chats.refresh} current={view.chat} manage={manage}
       areas={areas} controls={controls} currentArea={areaId} pulls={screen === 'pulls'} openCount={openCount}
       showPulls={() => visit('pulls')} attention={screen === 'attention'} showAttention={() => visit('attention')}
