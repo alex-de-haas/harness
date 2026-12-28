@@ -385,6 +385,25 @@ test('sidebar supports existing workspace links, decisions, pinning and completi
   await expect(page.getByRole('textbox', { name: 'Сообщение' })).toBeVisible()
 })
 
+test('completion shows progress until the linked workspace is confirmed', async ({ page }) => {
+  const calls = await mock(page)
+  const pending = Promise.withResolvers()
+  await page.route('**/api/workspaces/w', async route => {
+    if (route.request().method() === 'PATCH') await pending.promise
+    await route.fallback()
+  })
+  await page.goto('/')
+  const folder = btn(page.getByRole('navigation'), 'Редактор')
+  await folder.click({ button: 'right' })
+  await item(page, 'Завершить').click()
+  await expect(page.getByText('Завершаем рабочую область…')).toBeVisible()
+  await expect(folder).not.toHaveAccessibleDescription('Завершена')
+  pending.resolve()
+  await expect(page.getByText('Рабочая область завершена')).toBeVisible()
+  await expect(folder).toHaveAccessibleDescription('Завершена')
+  expect(calls.map(call => call.body)).toEqual([{ completed: true }])
+})
+
 test('switches all reviewed participants, accepts compatibility, controls test environments and confirms cleanup with stable id', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/?chat=chat&panel=area')

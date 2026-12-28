@@ -687,6 +687,70 @@ async fn set_completion(f: &Fixture, path: &str, completed: bool, expected: Stat
 }
 
 #[tokio::test]
+async fn completing_an_already_finished_workspace_only_reads_core() {
+    let routes = sources().route(
+        "/workspace-inspection/{id}/workflow",
+        get(async || Json(json!({"state":"completed","revision":1}))),
+    );
+    let (f, path, chat) = linked_area(routes).await;
+    sqlx::query("DELETE FROM jobs WHERE chat=?")
+        .bind(chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    set_completion(&f, &path, true, StatusCode::OK).await;
+    let list = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(list["workspaces"][0]["completed"], true);
+}
+
+#[tokio::test]
+async fn external_completion_waits_for_the_queue_and_a_confirmed_revision() {
+    let routes = sources().route(
+        "/workspace-inspection",
+        get(async || {
+            Json(json!({"workspaces":[
+                {"id":core_id(),"workflow":{"state":"completed","revision":4}}
+            ]}))
+        }),
+    );
+    let (f, path, chat) = linked_area(routes).await;
+    let actor = auth::Actor {
+        user: "alice".into(),
+        token: "owner".into(),
+    };
+    let area = path.trim_start_matches("/api/workspaces/");
+    let status = async || {
+        sqlx::query_as::<_, (bool, Option<String>)>(
+            "SELECT completed,request FROM areas LEFT JOIN area_workflows ON area=id WHERE id=?",
+        )
+        .bind(area)
+        .fetch_one(&f.app.db)
+        .await
+        .unwrap()
+    };
+    areas::reconcile(&f.app, &actor).await.unwrap();
+    assert_eq!(status().await, (false, None));
+    sqlx::query("DELETE FROM jobs WHERE chat=?")
+        .bind(chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO area_workflows VALUES(?,'original',4,'complete')")
+        .bind(area)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    areas::reconcile(&f.app, &actor).await.unwrap();
+    assert_eq!(status().await, (false, Some("original".into())));
+    sqlx::query("UPDATE area_workflows SET revision=3")
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    areas::reconcile(&f.app, &actor).await.unwrap();
+    assert_eq!(status().await, (true, None));
+}
+
+#[tokio::test]
 async fn completion_checks_jobs_and_only_updates_local_state_after_core_confirms() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { ArrowLeft, ChartNoAxesColumn, ChevronRight, FolderGit2, Maximize2, Menu, MessageSquare, PanelLeft, PanelRight, Pin, Trash2 } from 'lucide-react'
 import { Attention, DraftAnswers, useAnswers } from './Decisions'
 import { Pins } from './Links'
@@ -217,7 +218,17 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
     start: id => select('', { area: id }),
     manage: manageArea,
     update: (area, patch) => mutation.run(async () => {
-      await api(workspacePath(area.id), 'PATCH', patch)
+      const notice = area.coreId && patch.completed !== undefined
+        ? toast.loading(patch.completed ? 'Завершаем рабочую область…' : 'Открываем рабочую область…', { description: area.title })
+        : undefined
+      try {
+        await api(workspacePath(area.id), 'PATCH', patch)
+      } catch (error) {
+        if (notice !== undefined) toast.dismiss(notice)
+        throw error
+      }
+      if (notice !== undefined) toast.success(patch.completed ? 'Рабочая область завершена' : 'Рабочая область открыта',
+        { id: notice, description: area.title })
       chats.refresh()
     }),
   }

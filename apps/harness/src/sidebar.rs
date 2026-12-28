@@ -11,7 +11,13 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, convert::Infallible, sync::Weak};
 use tokio::sync::{broadcast, watch};
 
-type Feed = watch::Receiver<Arc<Value>>;
+#[derive(Clone, Default)]
+struct Projection {
+    data: Arc<Value>,
+    workflows_checked: bool,
+}
+
+type Feed = watch::Receiver<Projection>;
 
 pub struct Hub {
     changes: broadcast::Sender<String>,
@@ -69,7 +75,7 @@ impl Hub {
         if let Some(feed) = feeds.get(&key).and_then(Weak::upgrade) {
             return feed;
         }
-        let (tx, rx) = watch::channel(Arc::new(Value::Null));
+        let (tx, rx) = watch::channel(Projection::default());
         let feed = Arc::new(rx);
         feeds.insert(key, Arc::downgrade(&feed));
         let changes = self.changes.subscribe();
@@ -181,7 +187,12 @@ fn scope(local: &Value) -> Vec<String> {
     ids
 }
 
-fn publish(tx: &watch::Sender<Arc<Value>>, local: &Value, summaries: &Summaries) {
+fn publish(
+    tx: &watch::Sender<Projection>,
+    local: &Value,
+    summaries: &Summaries,
+    workflows_checked: bool,
+) {
     let mut value = local.clone();
     if let Some(rows) = value["workspaces"].as_array_mut() {
         for row in rows {
@@ -193,10 +204,11 @@ fn publish(tx: &watch::Sender<Arc<Value>>, local: &Value, summaries: &Summaries)
         }
     }
     tx.send_if_modified(|current| {
-        if **current == value {
+        if *current.data == value && current.workflows_checked == workflows_checked {
             return false;
         }
-        *current = Arc::new(value);
+        current.data = Arc::new(value);
+        current.workflows_checked = workflows_checked;
         true
     });
 }
@@ -205,7 +217,7 @@ async fn project(
     app: &App,
     actor: &Actor,
     mut changes: broadcast::Receiver<String>,
-    tx: &watch::Sender<Arc<Value>>,
+    tx: &watch::Sender<Projection>,
 ) -> Result<()> {
     let mut local = api::sidebar_snapshot(&app.db, &actor.user).await?;
     let mut check = tokio::time::interval(Duration::from_secs(20));
@@ -214,8 +226,18 @@ async fn project(
         let ids = scope(&local);
         let (updates, mut summaries) = watch::channel(HashMap::new());
         let source = follow(app, actor, &ids, updates);
-        tokio::pin!(source);
-        publish(tx, &local, &summaries.borrow());
+        // Core's summary stream carries progress and Git badges only. Keep the
+        // workflow check independent so a slow Core never delays local events.
+        let refresh = async |delay: bool| {
+            if delay {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            areas::reconcile(app, actor).await
+        };
+        let mut checked = ids.is_empty();
+        let workflows = refresh(false);
+        tokio::pin!(source, workflows);
+        publish(tx, &local, &summaries.borrow(), checked);
         loop {
             tokio::select! {
                 _ = check.tick() => {
@@ -224,6 +246,14 @@ async fn project(
                     continue;
                 }
                 _ = &mut source => return Ok(()),
+                result = &mut workflows, if !ids.is_empty() => {
+                    workflows.set(refresh(true));
+                    checked = true;
+                    if matches!(result, Ok(true)) {
+                        local = api::sidebar_snapshot(&app.db, &actor.user).await?;
+                        if ids != scope(&local) { break; }
+                    }
+                }
                 updated = summaries.changed() => {
                     if updated.is_err() { return Ok(()); }
                 }
@@ -239,7 +269,7 @@ async fn project(
                     if ids != scope(&local) { break; }
                 }
             }
-            publish(tx, &local, &summaries.borrow_and_update());
+            publish(tx, &local, &summaries.borrow_and_update(), checked);
         }
     }
 }
@@ -248,22 +278,24 @@ pub async fn snapshot(State(app): State<App>, Extension(actor): Extension<Actor>
     let feed = app.sidebar.subscribe(&app, actor).await;
     let mut rx = (*feed).clone();
     let unavailable = || Problem(StatusCode::SERVICE_UNAVAILABLE, "Меню временно недоступно");
-    rx.wait_for(|data| !data.is_null())
+    rx.wait_for(|view| !view.data.is_null())
         .await
         .map_err(|_| unavailable())?;
-    // A disconnected browser can still obtain indicators with a single GET.
+    // A fallback GET may be the only subscriber. Give both Core reads time
+    // to finish before dropping the feed, even when badges arrive first.
     // The primary SSE path delivers local rows immediately, independently of Core.
     let _ = tokio::time::timeout(
         Duration::from_secs(2),
-        rx.wait_for(|data| {
-            data["workspaces"].as_array().is_none_or(|rows| {
-                rows.iter()
-                    .all(|row| row.get("coreId").is_none() || row.get("summary").is_some())
-            })
+        rx.wait_for(|view| {
+            view.workflows_checked
+                && view.data["workspaces"].as_array().is_none_or(|rows| {
+                    rows.iter()
+                        .all(|row| row.get("coreId").is_none() || row.get("summary").is_some())
+                })
         }),
     )
     .await;
-    Ok(Json((**rx.borrow()).clone()))
+    Ok(Json((*rx.borrow().data).clone()))
 }
 
 fn delta(previous: &Value, next: &Value) -> Value {
@@ -297,7 +329,7 @@ pub async fn events(State(app): State<App>, Extension(actor): Extension<Actor>) 
         |(feed, mut rx, previous, revision)| async move {
             loop {
                 rx.changed().await.ok()?;
-                let next = rx.borrow_and_update().clone();
+                let next = rx.borrow_and_update().data.clone();
                 if next.is_null() || next == previous {
                     continue;
                 }
