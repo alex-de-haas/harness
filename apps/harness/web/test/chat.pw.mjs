@@ -10,6 +10,40 @@ const catalog = [
   { id: 'conn', provider: 'Agent', name: 'Основной', ready: true, models },
 ]
 
+test('mobile chat recovers from keyboard pan after dismissal', async ({ page }) => {
+  await mock(page)
+  await page.setViewportSize({ width: 430, height: 820 })
+  await page.goto('/?chat=c1')
+  const input = page.locator('.composer textarea')
+  await input.focus()
+  const main = page.locator('main')
+  const bounds = () => main.evaluate(node => {
+    const { top, bottom } = node.getBoundingClientRect()
+    return [top, bottom]
+  })
+  await expect.poll(bounds).toEqual([0, 820])
+  await page.evaluate(() => {
+    Object.defineProperties(visualViewport, {
+      height: { configurable: true, value: 370 },
+      offsetTop: { configurable: true, value: 120 },
+    })
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await expect.poll(bounds).toEqual([120, 490])
+  await input.blur()
+  await page.evaluate(() => {
+    // Keep a scrollable document to emulate Safari's leftover page offset.
+    document.body.style.height = '1300px'
+    window.scrollTo(0, 450)
+    delete visualViewport.height
+    delete visualViewport.offsetTop
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await expect.poll(bounds).toEqual([0, 820])
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+  await expect(input).toBeInViewport()
+})
+
 async function mock(page) {
   const calls = []
   const chat = { ...target, id: 'c1', title: 'Проверка кэша', status: 'running', pendingCount: 1 }
