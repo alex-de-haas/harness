@@ -13,6 +13,7 @@ pub mod discovery;
 mod operations;
 mod repositories;
 mod workflow;
+pub(crate) use workflow::reconcile;
 
 // Use the platform resource ID only as a key for the component picker.
 // Core source is never represented by an installed application binding.

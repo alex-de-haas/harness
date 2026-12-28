@@ -102,6 +102,8 @@ The new profile belongs to the signed-in user and starts with `mcpLaunch: false`
 
 The sidebar uses one authenticated event stream for the chat and folder list. Harness sends the initial list immediately, then replaces or removes individual rows after database changes commit. Tabs using the same session share one subscription to Core. If streaming fails, the browser clears stale indicators, reads a snapshot and retries with backoff.
 
+When the sidebar connects or its linked workspaces change, Harness checks the Core inventory for workspaces completed or reopened from another client. It repeats this check once a minute while the sidebar is connected. A workspace with running or queued work stays open until those jobs clear. Completing all plan steps alone leaves the workspace open.
+
 With Core 0.205.0 or later, open workspaces show settled steps over total steps and a single Git icon when available. Hover for completed and skipped counts and the PR breakdown. Marking a workspace complete hides these indicators until you reopen it. Local edits take priority over unpublished commits and PR states. A gray draft has its own icon. A purple merge requires evidence for the current code across repositories. Missing or stale evidence can show a question mark. The sidebar reads retained observations only. Workspace completion and deletion still run their own checks.
 
 Workspace details open automatically alongside the workspace or its chat when there’s room for both. In narrow windows and compact mode, use the workspace button to open the panel.

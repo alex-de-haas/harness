@@ -1,5 +1,86 @@
 use super::*;
 
+// Other clients can complete or resume a workspace without a Harness PATCH.
+// Read the local versions first, then one fresh inventory for this grant. A
+// cached inventory could predate a newer local Complete or Resume.
+pub(crate) async fn reconcile(app: &App, actor: &Actor) -> Result<bool> {
+    let linked = sqlx::query_as::<_, (String, String, bool, String)>(
+        "SELECT id,core_id,completed,updated FROM areas WHERE owner=? AND core_id IS NOT NULL
+         AND preparing IS NULL AND deletion IS NULL",
+    )
+    .bind(&actor.user)
+    .fetch_all(&app.db)
+    .await?;
+    if linked.is_empty() {
+        return Ok(false);
+    }
+    let view = app
+        .bridge
+        .call(&actor.token, Method::GET, "/workspace-inspection", None)
+        .await?;
+    let states: HashMap<_, _> = view["workspaces"]
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .filter_map(|ws| {
+            let id = ws["id"].as_str()?;
+            let workflow = &ws["workflow"];
+            let revision = workflow["revision"].as_i64()?;
+            let done = match workflow["state"].as_str()? {
+                "completed" => true,
+                "in-progress" if workflow["closure"].is_null() => false,
+                _ => return None,
+            };
+            Some((id, (done, revision)))
+        })
+        .collect();
+    let mut modified = false;
+    for (area, core, completed, updated) in linked {
+        let Some(&(done, revision)) = states.get(core.as_str()) else {
+            continue;
+        };
+        if completed == done {
+            continue;
+        }
+        let _guard = app.views.writer(&area).await;
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        if done && let Err(error) = operations::ensure_quiet(&mut tx, &area, true).await {
+            if error.0 == StatusCode::CONFLICT {
+                continue;
+            }
+            return Err(error);
+        }
+        // Never overwrite an intervening local edit or release a pending
+        // request until Core confirms its target at a newer revision.
+        let changed = sqlx::query(
+            "UPDATE areas SET completed=?,updated=? WHERE id=? AND owner=? AND core_id=?
+             AND updated=? AND completed=? AND preparing IS NULL AND deletion IS NULL
+             AND NOT EXISTS(SELECT 1 FROM area_workflows WHERE area=areas.id
+                            AND (action<>? OR revision>=?))",
+        )
+        .bind(done)
+        .bind(now())
+        .bind(&area)
+        .bind(&actor.user)
+        .bind(core)
+        .bind(updated)
+        .bind(completed)
+        .bind(if done { "complete" } else { "resume" })
+        .bind(revision)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() == 1 {
+            modified = true;
+            sqlx::query("DELETE FROM area_workflows WHERE area=?")
+                .bind(&area)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(modified)
+}
+
 // Hold the per-area writer across the call, never a SQLite transaction. The saved
 // revision fences new submissions and lets retries recover a lost Core response.
 pub(super) async fn change(
