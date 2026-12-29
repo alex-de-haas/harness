@@ -1,11 +1,20 @@
 use super::*;
 
+fn completed(workflow: &Value) -> Option<bool> {
+    match workflow["state"].as_str()? {
+        "completed" => Some(true),
+        "in-progress" if workflow["closure"].is_null() => Some(false),
+        _ => None,
+    }
+}
+
 // Other clients can complete or resume a workspace without a Harness PATCH.
 // Read the local versions first, then one fresh inventory for this grant. A
 // cached inventory could predate a newer local Complete or Resume.
 pub(crate) async fn reconcile(app: &App, actor: &Actor) -> Result<bool> {
-    let linked = sqlx::query_as::<_, (String, String, bool, String)>(
-        "SELECT id,core_id,completed,updated FROM areas WHERE owner=? AND core_id IS NOT NULL
+    let linked = sqlx::query_as::<_, (String, String, bool, String, Option<i64>)>(
+        "SELECT id,core_id,completed,updated,w.revision FROM areas
+         LEFT JOIN area_workflows w ON w.area=areas.id WHERE owner=? AND core_id IS NOT NULL
          AND preparing IS NULL AND deletion IS NULL",
     )
     .bind(&actor.user)
@@ -26,37 +35,25 @@ pub(crate) async fn reconcile(app: &App, actor: &Actor) -> Result<bool> {
             let id = ws["id"].as_str()?;
             let workflow = &ws["workflow"];
             let revision = workflow["revision"].as_i64()?;
-            let done = match workflow["state"].as_str()? {
-                "completed" => true,
-                "in-progress" if workflow["closure"].is_null() => false,
-                _ => return None,
-            };
-            Some((id, (done, revision)))
+            Some((id, (completed(workflow)?, revision)))
         })
         .collect();
     let mut modified = false;
-    for (area, core, completed, updated) in linked {
+    for (area, core, completed, updated, pending) in linked {
         let Some(&(done, revision)) = states.get(core.as_str()) else {
             continue;
         };
-        if completed == done {
+        if completed == done && pending.is_none_or(|expected| expected >= revision) {
             continue;
         }
         let _guard = app.views.writer(&area).await;
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-        if done && let Err(error) = operations::ensure_quiet(&mut tx, &area, true).await {
-            if error.0 == StatusCode::CONFLICT {
-                continue;
-            }
-            return Err(error);
-        }
-        // Never overwrite an intervening local edit or release a pending
-        // request until Core confirms its target at a newer revision.
+        // A newer revision fences the original request, even if another
+        // client already reopened the workspace. Keep the queue intact.
         let changed = sqlx::query(
             "UPDATE areas SET completed=?,updated=? WHERE id=? AND owner=? AND core_id=?
              AND updated=? AND completed=? AND preparing IS NULL AND deletion IS NULL
-             AND NOT EXISTS(SELECT 1 FROM area_workflows WHERE area=areas.id
-                            AND (action<>? OR revision>=?))",
+             AND NOT EXISTS(SELECT 1 FROM area_workflows WHERE area=areas.id AND revision>=?)",
         )
         .bind(done)
         .bind(now())
@@ -65,7 +62,6 @@ pub(crate) async fn reconcile(app: &App, actor: &Actor) -> Result<bool> {
         .bind(core)
         .bind(updated)
         .bind(completed)
-        .bind(if done { "complete" } else { "resume" })
         .bind(revision)
         .execute(&mut *tx)
         .await?;
@@ -91,19 +87,23 @@ pub(super) async fn change(
     done: bool,
 ) -> Result<()> {
     let path = format!("/workspace-inspection/{core}/workflow");
-    let (action, target) = if done {
-        ("complete", "completed")
-    } else {
-        ("resume", "in-progress")
-    };
+    let action = if done { "complete" } else { "resume" };
     let current = app
         .bridge
         .call(&actor.token, Method::GET, &path, None)
         .await?;
-    if current["state"] == target && (done || current["closure"].is_null()) {
+    let revision = current["revision"].as_i64().ok_or_else(bad)?;
+    if completed(&current) == Some(done) {
+        let pending =
+            sqlx::query_scalar::<_, i64>("SELECT revision FROM area_workflows WHERE area=?")
+                .bind(area)
+                .fetch_optional(&app.db)
+                .await?;
+        if pending.is_some_and(|expected| expected >= revision) {
+            return Err(conflict("Core ещё не подтвердил изменение статуса области"));
+        }
         return Ok(());
     }
-    let revision = current["revision"].as_i64().ok_or_else(bad)?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if done {
         operations::ensure_quiet(&mut tx, area, true).await?;
@@ -131,20 +131,31 @@ pub(super) async fn change(
             Some(&json!({"requestId":request,"expectedRevision":expected})),
         )
         .await;
-    match result {
-        Ok(state) if state["state"] == target => Ok(()),
-        Ok(_) => Err(conflict("Core не подтвердил изменение статуса области")),
-        Err(error) => {
-            if error.0.is_client_error() {
-                sqlx::query("DELETE FROM area_workflows WHERE area=? AND request=?")
-                    .bind(area)
-                    .bind(request)
-                    .execute(&app.db)
-                    .await?;
-            }
-            Err(error)
+    let error = match result {
+        Ok(state) if completed(&state) == Some(done) => return Ok(()),
+        Ok(_) => conflict("Core не подтвердил изменение статуса области"),
+        Err(error) if error.0.is_client_error() => {
+            sqlx::query("DELETE FROM area_workflows WHERE area=? AND request=?")
+                .bind(area)
+                .bind(request)
+                .execute(&app.db)
+                .await?;
+            return Err(error);
         }
+        Err(error) => error,
+    };
+    // The response can be lost after Core commits. A read is safe here.
+    // An inconclusive read must keep the original request and revision for retry.
+    if let Ok(state) = app
+        .bridge
+        .call(&actor.token, Method::GET, &path, None)
+        .await
+        && completed(&state) == Some(done)
+        && state["revision"].as_i64().is_some_and(|r| r > expected)
+    {
+        return Ok(());
     }
+    Err(error)
 }
 
 // Core diagnostics can contain absolute host paths and provider details.

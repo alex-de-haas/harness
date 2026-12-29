@@ -7,13 +7,36 @@ type Snapshot = { chats: Chat[]; workspaces: Workspace[] }
 type Changes<T> = { updated: T[]; removed: string[] }
 type Patch = { chats?: Changes<Chat>; workspaces?: Changes<Workspace> }
 
+// Harness emits UTC with zero to nine fractional digits. Keep sub-millisecond
+// ordering when a PATCH and a sidebar event arrive in the same millisecond.
+function timestampKey(value: string) {
+  return value.replace(/(?:\.(\d+))?Z$/, (_, fraction = '') => '.' + fraction.padEnd(9, '0'))
+}
+
+function compareUpdated(a: string, b: string) {
+  if (a === b) return 0
+  const left = timestampKey(a)
+  const right = timestampKey(b)
+  return left > right ? 1 : left < right ? -1 : 0
+}
+
+// A PATCH response can precede its sidebar event. Don't let an older snapshot
+// or an unrelated chat event put the composer back into the previous state.
+function latestWorkspaces(previous: Workspace[], incoming: Workspace[]) {
+  const known = new Map(previous.map(row => [row.id, row]))
+  return incoming.map(row => {
+    const old = known.get(row.id)
+    return old && compareUpdated(old.updatedAt, row.updatedAt) > 0 ? { ...old, summary: row.summary } : row
+  })
+}
+
 function merge<T extends { id: string; updatedAt: string; pinned?: boolean }>(rows: T[], patch?: Changes<T>) {
   if (!patch) return rows
   const byId = new Map(rows.map(row => [row.id, row]))
   for (const id of patch.removed) byId.delete(id)
   for (const row of patch.updated) byId.set(row.id, row)
   return [...byId.values()].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)
-    || (a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : 0))
+    || compareUpdated(b.updatedAt, a.updatedAt))
 }
 
 // Harness emits one JSON data line per event. Each connection starts at
@@ -56,6 +79,18 @@ export function useSidebar() {
   const [state, setState] = useState<{ data?: Snapshot; error?: Error }>({})
   const retry = useRef<() => void>(() => {})
   const refresh = useCallback(() => retry.current(), [])
+  function applyWorkspace(workspace: Workspace) {
+    setState(old => {
+      if (!old.data) return old
+      const workspaces = old.data.workspaces.map(row =>
+        row.id === workspace.id && compareUpdated(row.updatedAt, workspace.updatedAt) <= 0
+          ? { ...workspace, summary: row.summary } : row)
+      return { data: { ...old.data, workspaces } }
+    })
+  }
+  function receive(data: Snapshot) {
+    setState(old => ({ data: { ...data, workspaces: latestWorkspaces(old.data?.workspaces ?? [], data.workspaces) } }))
+  }
   useEffect(() => {
     let attempt: AbortController | undefined
     let timer: number
@@ -88,7 +123,7 @@ export function useSidebar() {
           for await (const data of readSidebar(response.body, heartbeat)) {
             if (signal.aborted) return
             connected = true
-            setState({ data })
+            receive(data)
           }
         }
       } catch (error) {
@@ -109,7 +144,7 @@ export function useSidebar() {
       try {
         const data = await api<Snapshot>(legacy ? 'chats' : 'sidebar', 'GET', undefined,
           AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
-        if (!signal.aborted) setState({ data: { chats: data.chats, workspaces: data.workspaces ?? [] } })
+        if (!signal.aborted) receive({ chats: data.chats, workspaces: data.workspaces ?? [] })
       } catch (error) {
         if (signal.aborted) return
         setState(old => ({ ...old, error: error as Error }))
@@ -133,5 +168,5 @@ export function useSidebar() {
       document.removeEventListener('visibilitychange', visible)
     }
   }, [])
-  return { ...state, refresh }
+  return { ...state, refresh, applyWorkspace }
 }

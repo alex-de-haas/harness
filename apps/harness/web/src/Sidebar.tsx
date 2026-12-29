@@ -142,7 +142,8 @@ function FolderRow({ folder, controls, expanded, toggle, active, select }: {
   const { area, members, pending, running, finished } = folder
   const removing = !!area.deleteRequestId
   const Icon = finished ? CircleCheck : expanded ? FolderOpen : Folder
-  const label = removing ? 'Удаление' : running ? 'Агент работает' : area.completed ? 'Завершена' : 'Открыта'
+  const label = removing ? 'Удаление' : area.pendingWorkflow ? 'Ждём подтверждения Core'
+    : running ? 'Агент работает' : area.completed ? 'Завершена' : 'Открыта'
   const { details, content } = indicators(finished ? null : area.summary)
   const description = details ? label + ' · ' + details : label
   return <ContextMenu.Root>
@@ -158,7 +159,9 @@ function FolderRow({ folder, controls, expanded, toggle, active, select }: {
           {area.pinned && <Pin aria-label="Закреплена" className="size-[13px] rotate-[32deg] text-muted" />}
           {content}
         </button>
-        {!expanded && pending > 0 ? <button className="nav-pending" aria-label={'Требует внимания · ' + area.title + ' · ' + pending}
+        {area.pendingWorkflow && !removing ? <IconButton title={'Проверить статус · ' + area.title} size="xs"
+          className="nav-action" onClick={() => controls.open(area.id)}><CircleAlert /></IconButton>
+          : !expanded && pending > 0 ? <button className="nav-pending" aria-label={'Требует внимания · ' + area.title + ' · ' + pending}
           onClick={() => select(members.find(chat => chat.pendingCount)!.id)}>
           <Badge variant="warning">{pending}</Badge></button> :
           <IconButton title={(finished ? 'Удалить · ' : 'Новый чат · ') + area.title} size="xs"

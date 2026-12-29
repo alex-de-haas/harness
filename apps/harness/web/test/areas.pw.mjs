@@ -404,6 +404,53 @@ test('completion shows progress until the linked workspace is confirmed', async 
   expect(calls.map(call => call.body)).toEqual([{ completed: true }])
 })
 
+for (const width of [390, 1440]) {
+  test('recovers a pending completion across chats even when sidebar events lag at ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mock(page)
+    const area = { id: 'w', title: 'Редактор', coreId: 'core', completed: false, updatedAt: '2026-12-29T11:48:55.1Z', pendingWorkflow: 'complete' }
+    const chats = ['a', 'b'].map(id => ({ ...target, id, title: 'Чат ' + id, status: 'idle', workspaceId: 'w' }))
+    await page.addInitScript(({ area, chats }) => {
+      const original = window.fetch
+      window.fetch = async (path, init) => {
+        if (path !== '/api/sidebar/events') return original(path, init)
+        const body = new ReadableStream({
+          start(controller) {
+            let id = 0
+            const emit = (event, data) => controller.enqueue(new TextEncoder().encode(
+              'id: ' + ++id + '\nevent: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'))
+            emit('snapshot', { chats, workspaces: [area] })
+            window.delayedUpdate = () => emit('patch', { workspaces: { updated: [area], removed: [] } })
+          },
+        })
+        return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+    }, { area, chats })
+    await page.route(/\/api\/chats\/[ab]$/, route => route.fulfill({ json: {
+      chat: chats.find(chat => route.request().url().endsWith('/' + chat.id)), messages: [], queue: [],
+    } }))
+    const actions = []
+    await page.route('**/api/workspaces/w', route => {
+      if (route.request().method() !== 'PATCH') return route.fallback()
+      const { completed } = route.request().postDataJSON()
+      actions.push(completed)
+      const updatedAt = completed ? '2026-12-29T11:48:55.11Z' : '2026-12-29T11:48:55.110000001Z'
+      return route.fulfill({ json: { ok: true, workspace: { ...area, completed, pendingWorkflow: undefined, updatedAt } } })
+    })
+    await page.goto('/?chat=a')
+    const input = page.getByRole('textbox', { name: 'Сообщение' })
+    await btn(page, 'Проверить и повторить').click()
+    await expect(btn(page, 'Открыть заново')).toBeVisible()
+    await page.evaluate(() => window.delayedUpdate())
+    if (width < 900) await btn(page, 'Открыть меню').click()
+    await page.getByRole('navigation').getByText('Чат b').click()
+    await expect(input).toHaveCount(0)
+    await btn(page, 'Открыть заново').click()
+    await expect(input).toBeVisible()
+    expect(actions).toEqual([true, false])
+  })
+}
+
 test('switches all reviewed participants, accepts compatibility, controls test environments and confirms cleanup with stable id', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/?chat=chat&panel=area')
