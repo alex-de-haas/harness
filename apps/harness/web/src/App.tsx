@@ -16,7 +16,7 @@ import { McpCatalog } from './McpCatalog'
 import { Composer, draftKey } from './Composer'
 import { useShellReadiness } from './shell'
 import { ManageArea, stopChat, type AreaAction, type AreaControls } from './WorkspaceActions'
-import { workspacePath } from './workspaces'
+import { workspacePath, type Workspace } from './workspaces'
 
 const Preferences = lazy(async () => ({ default: (await import('./Settings')).Preferences }))
 const WorkspacePanel = lazy(async () => ({ default: (await import('./WorkspacePanel')).WorkspacePanel }))
@@ -145,6 +145,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const { screen } = view
   const [action, manage] = useState<ChatAction | null>(null)
   const [areaAction, manageArea] = useState<AreaAction | null>(null)
+  const [changingArea, setChangingArea] = useState('')
   const [openCount, setOpenCount] = useState<number>()
   const mutation = useAction()
   const open = mobile ? drawer : !collapsed
@@ -221,11 +222,23 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
       const notice = area.coreId && patch.completed !== undefined
         ? toast.loading(patch.completed ? 'Завершаем рабочую область…' : 'Открываем рабочую область…', { description: area.title })
         : undefined
+      if (notice !== undefined) setChangingArea(area.id)
       try {
-        await api(workspacePath(area.id), 'PATCH', patch)
+        const result = await api<{ workspace?: Workspace }>(workspacePath(area.id), 'PATCH', patch,
+          notice !== undefined ? AbortSignal.timeout(200_000) : undefined)
+        if (result?.workspace) chats.applyWorkspace(result.workspace)
       } catch (error) {
         if (notice !== undefined) toast.dismiss(notice)
+        if (patch.completed !== undefined) {
+          // A lost browser response can still be a committed operation.
+          const snapshot = await api<{ workspaces: Workspace[] }>('chats').catch(() => undefined)
+          const current = snapshot?.workspaces?.find(row => row.id === area.id)
+          if (current) chats.applyWorkspace(current)
+          if (current?.completed === patch.completed && !current.pendingWorkflow) return
+        }
         throw error
+      } finally {
+        if (notice !== undefined) setChangingArea('')
       }
       if (notice !== undefined) toast.success(patch.completed ? 'Рабочая область завершена' : 'Рабочая область открыта',
         { id: notice, description: area.title })
@@ -311,7 +324,15 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
                 <LiveTimeline key={'history-' + view.chat} catalog={catalog} path={path} history={history.data} refresh={refresh}
                   onFeed={connected => { following.current = connected }} reconcile={history.reconcile}
                   select={followLink} inspect={inspect} anchor={anchor} jump={jump} />
-                {area?.completed || area?.deleteRequestId ?
+                {area?.pendingWorkflow && !area.deleteRequestId ?
+                  <div role="status" className="column mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-panel p-3 text-muted">
+                    {changingArea === area.id ? 'Ждём ответа Core…' : area.pendingWorkflow === 'complete'
+                      ? 'Core пока не подтвердил завершение области.' : 'Core пока не подтвердил открытие области.'}
+                    <Button size="sm" variant="outline" disabled={changingArea === area.id}
+                      onClick={() => controls.update(area, { completed: area.pendingWorkflow === 'complete' })}>
+                      Проверить и повторить
+                    </Button>
+                  </div> : area?.completed || area?.deleteRequestId ?
                   <div className="column mb-3 flex items-center justify-between gap-2 rounded-xl border bg-panel p-3 text-muted">
                     {area.deleteRequestId ? 'Область удаляется' : 'Область завершена'}
                     <Button size="sm" variant="outline" onClick={() => area.deleteRequestId

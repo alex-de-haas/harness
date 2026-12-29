@@ -7,6 +7,16 @@ type Snapshot = { chats: Chat[]; workspaces: Workspace[] }
 type Changes<T> = { updated: T[]; removed: string[] }
 type Patch = { chats?: Changes<Chat>; workspaces?: Changes<Workspace> }
 
+// A PATCH response can precede its sidebar event. Don't let an older snapshot
+// or an unrelated chat event put the composer back into the previous state.
+function latestWorkspaces(previous: Workspace[], incoming: Workspace[]) {
+  const known = new Map(previous.map(row => [row.id, row]))
+  return incoming.map(row => {
+    const old = known.get(row.id)
+    return old && old.updatedAt > row.updatedAt ? { ...old, summary: row.summary } : row
+  })
+}
+
 function merge<T extends { id: string; updatedAt: string; pinned?: boolean }>(rows: T[], patch?: Changes<T>) {
   if (!patch) return rows
   const byId = new Map(rows.map(row => [row.id, row]))
@@ -56,6 +66,18 @@ export function useSidebar() {
   const [state, setState] = useState<{ data?: Snapshot; error?: Error }>({})
   const retry = useRef<() => void>(() => {})
   const refresh = useCallback(() => retry.current(), [])
+  function applyWorkspace(workspace: Workspace) {
+    setState(old => {
+      if (!old.data) return old
+      const workspaces = old.data.workspaces.map(row =>
+        row.id === workspace.id && !(row.updatedAt > workspace.updatedAt)
+          ? { ...workspace, summary: row.summary } : row)
+      return { data: { ...old.data, workspaces } }
+    })
+  }
+  function receive(data: Snapshot) {
+    setState(old => ({ data: { ...data, workspaces: latestWorkspaces(old.data?.workspaces ?? [], data.workspaces) } }))
+  }
   useEffect(() => {
     let attempt: AbortController | undefined
     let timer: number
@@ -88,7 +110,7 @@ export function useSidebar() {
           for await (const data of readSidebar(response.body, heartbeat)) {
             if (signal.aborted) return
             connected = true
-            setState({ data })
+            receive(data)
           }
         }
       } catch (error) {
@@ -109,7 +131,7 @@ export function useSidebar() {
       try {
         const data = await api<Snapshot>(legacy ? 'chats' : 'sidebar', 'GET', undefined,
           AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
-        if (!signal.aborted) setState({ data: { chats: data.chats, workspaces: data.workspaces ?? [] } })
+        if (!signal.aborted) receive({ chats: data.chats, workspaces: data.workspaces ?? [] })
       } catch (error) {
         if (signal.aborted) return
         setState(old => ({ ...old, error: error as Error }))
@@ -133,5 +155,5 @@ export function useSidebar() {
       document.removeEventListener('visibilitychange', visible)
     }
   }, [])
-  return { ...state, refresh }
+  return { ...state, refresh, applyWorkspace }
 }

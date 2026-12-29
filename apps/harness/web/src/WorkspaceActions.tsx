@@ -61,6 +61,9 @@ export function areaItems(Item: typeof DropdownMenu.Item, area: Workspace, contr
   if (area.deleteRequestId) return <Item onSelect={() => controls.manage({ type: 'delete', area })}>
     <Trash2 />Продолжить удаление
   </Item>
+  if (area.pendingWorkflow) return <Item onSelect={() => controls.update(area, { completed: area.pendingWorkflow === 'complete' })}>
+    <RotateCcw />{area.pendingWorkflow === 'complete' ? 'Повторить завершение' : 'Повторить открытие'}
+  </Item>
   return <>
     {!panel && <Item onSelect={() => controls.open(area.id)}><PanelRight />Открыть область</Item>}
     {!area.completed && <>
@@ -224,7 +227,7 @@ export function ManageArea({ action, chats, areas, close, deleted, done }: {
     chats={chats.filter(c => c.workspaceId === action.area.id)} close={close} done={() => deleted(action.area)} />
   const addChat = action.type === 'attach'
   const options = addChat ? chats.filter(c => !c.workspaceId && c.status !== 'running')
-    : action.type === 'add' ? areas.filter(a => !a.completed && !a.deleteRequestId && !a.pendingAppId) : null
+    : action.type === 'add' ? areas.filter(a => !a.completed && !a.deleteRequestId && !a.pendingAppId && !a.pendingWorkflow) : null
   const title = { create: 'Новая рабочая область', rename: 'Переименовать область',
     attach: 'Добавить из чатов', add: 'Добавить в область' }[action.type]
   const valid = options ? options.some(option => option.id === selected)

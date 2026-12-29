@@ -687,6 +687,83 @@ async fn set_completion(f: &Fixture, path: &str, completed: bool, expected: Stat
 }
 
 #[tokio::test]
+async fn closing_the_browser_does_not_interrupt_an_admitted_completion() {
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let entered = started.clone();
+    let release = finish.clone();
+    let routes = sources()
+        .route(
+            "/workspace-inspection/{id}/workflow",
+            get(async || Json(json!({"state":"in-progress","revision":0}))),
+        )
+        .route(
+            "/workspace-inspection/{id}/workflow/complete",
+            post(async move || {
+                entered.notify_one();
+                release.notified().await;
+                Json(json!({"state":"completed","revision":1}))
+            }),
+        );
+    let (f, path, chat) = linked_area(routes).await;
+    sqlx::query("DELETE FROM jobs WHERE chat=?")
+        .bind(chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    tokio::select! {
+        _ = set_completion(&f, &path, true, StatusCode::OK) => panic!("Core has not replied"),
+        _ = started.notified() => {}
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("Core did not receive Complete"),
+    }
+    let list = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(list["workspaces"][0]["pendingWorkflow"], "complete");
+    finish.notify_one();
+    let _guard = f
+        .app
+        .views
+        .writer(path.trim_start_matches("/api/workspaces/"))
+        .await;
+    let list = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(list["workspaces"][0]["completed"], true);
+    assert!(list["workspaces"][0]["pendingWorkflow"].is_null());
+}
+
+#[tokio::test]
+async fn lost_completion_reply_checks_core_before_leaving_the_chats_blocked() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let observed = attempts.clone();
+    let routes = sources()
+        .route(
+            "/workspace-inspection/{id}/workflow",
+            get(async move || {
+                if observed.load(Ordering::SeqCst) == 0 {
+                    Json(json!({"state":"in-progress","revision":0}))
+                } else {
+                    Json(json!({"state":"completed","revision":1}))
+                }
+            }),
+        )
+        .route(
+            "/workspace-inspection/{id}/workflow/complete",
+            post(async move || {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                StatusCode::BAD_GATEWAY
+            }),
+        );
+    let (f, path, chat) = linked_area(routes).await;
+    sqlx::query("DELETE FROM jobs WHERE chat=?")
+        .bind(chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    set_completion(&f, &path, true, StatusCode::OK).await;
+    let list = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(list["workspaces"][0]["completed"], true);
+    assert!(list["workspaces"][0]["pendingWorkflow"].is_null());
+}
+
+#[tokio::test]
 async fn completing_an_already_finished_workspace_only_reads_core() {
     let routes = sources().route(
         "/workspace-inspection/{id}/workflow",
@@ -704,7 +781,7 @@ async fn completing_an_already_finished_workspace_only_reads_core() {
 }
 
 #[tokio::test]
-async fn external_completion_waits_for_the_queue_and_a_confirmed_revision() {
+async fn external_completion_preserves_the_queue_and_requires_a_newer_revision_for_recovery() {
     let routes = sources().route(
         "/workspace-inspection",
         get(async || {
@@ -729,9 +806,16 @@ async fn external_completion_waits_for_the_queue_and_a_confirmed_revision() {
         .unwrap()
     };
     areas::reconcile(&f.app, &actor).await.unwrap();
-    assert_eq!(status().await, (false, None));
-    sqlx::query("DELETE FROM jobs WHERE chat=?")
-        .bind(chat)
+    assert_eq!(status().await, (true, None));
+    let queued: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE chat=? AND state='queued'")
+            .bind(chat)
+            .fetch_one(&f.app.db)
+            .await
+            .unwrap();
+    assert_eq!(queued, 1, "external completion must preserve the queue");
+    sqlx::query("UPDATE areas SET completed=0 WHERE id=?")
+        .bind(area)
         .execute(&f.app.db)
         .await
         .unwrap();
@@ -748,6 +832,89 @@ async fn external_completion_waits_for_the_queue_and_a_confirmed_revision() {
         .unwrap();
     areas::reconcile(&f.app, &actor).await.unwrap();
     assert_eq!(status().await, (true, None));
+}
+
+#[tokio::test]
+async fn completing_and_reopening_only_affects_messages_in_the_linked_chats() {
+    let routes = sources()
+        .route(
+            "/workspace-inspection/{id}/workflow",
+            get(async || Json(json!({"state":"completed","revision":1}))),
+        )
+        .route(
+            "/workspace-inspection/{id}/workflow/resume",
+            post(async || Json(json!({"state":"in-progress","revision":2}))),
+        );
+    let (f, path, first) = linked_area(routes).await;
+    let second = f.new_chat("second").await;
+    let other = f.new_chat("independent").await;
+    sqlx::query("INSERT INTO area_chats(chat,area) SELECT ?,area FROM area_chats WHERE chat=?")
+        .bind(second.trim_start_matches("/api/chats/"))
+        .bind(&first)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    let linked = [format!("/api/chats/{first}"), second];
+    let send = async |chat: &str, status| {
+        f.post(
+            &format!("{chat}/messages"),
+            "owner",
+            &json!({"requestId":id(),"text":"next"}),
+            status,
+        )
+        .await
+    };
+    set_completion(&f, &path, true, StatusCode::OK).await;
+    for chat in &linked {
+        let response = send(chat, StatusCode::CONFLICT).await;
+        assert_eq!(response["error"], "Сначала возобновите рабочую область");
+    }
+    send(&other, StatusCode::OK).await;
+    set_completion(&f, &path, false, StatusCode::OK).await;
+    for chat in &linked {
+        send(chat, StatusCode::OK).await;
+    }
+}
+
+#[tokio::test]
+async fn unconfirmed_completion_is_visible_and_retries_the_original_request() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    let routes = sources()
+        .route(
+            "/workspace-inspection/{id}/workflow",
+            get(async || Json(json!({"state":"in-progress","revision":2}))),
+        )
+        .route(
+            "/workspace-inspection/{id}/workflow/complete",
+            post(async move |Json(body): Json<Value>| {
+                let mut requests = requests.lock().await;
+                requests.push(body);
+                if requests.len() == 1 {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                Json(json!({"state":"completed","revision":3})).into_response()
+            }),
+        );
+    let (f, path, chat) = linked_area(routes).await;
+    sqlx::query("DELETE FROM jobs WHERE chat=?")
+        .bind(&chat)
+        .execute(&f.app.db)
+        .await
+        .unwrap();
+    set_completion(&f, &path, true, StatusCode::BAD_GATEWAY).await;
+    let list = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(list["workspaces"][0]["pendingWorkflow"], "complete");
+    assert_eq!(list["workspaces"][0]["completed"], false);
+    set_completion(&f, &path, false, StatusCode::CONFLICT).await;
+    set_completion(&f, &path, true, StatusCode::OK).await;
+    let list = f.get("/api/chats", "owner", StatusCode::OK).await;
+    assert_eq!(list["workspaces"][0]["completed"], true);
+    assert!(list["workspaces"][0]["pendingWorkflow"].is_null());
+    let requests = seen.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["expectedRevision"], 2);
+    assert_eq!(requests[0], requests[1]);
 }
 
 #[tokio::test]

@@ -20,6 +20,7 @@ export type Workspace = {
   summary?: WorkspaceSummary | null
   deleteRequestId?: string
   pendingAppId?: string
+  pendingWorkflow?: 'complete' | 'resume'
 }
 
 export type Tree = {

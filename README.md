@@ -102,7 +102,9 @@ The new profile belongs to the signed-in user and starts with `mcpLaunch: false`
 
 The sidebar uses one authenticated event stream for the chat and folder list. Harness sends the initial list immediately, then replaces or removes individual rows after database changes commit. Tabs using the same session share one subscription to Core. If streaming fails, the browser clears stale indicators, reads a snapshot and retries with backoff.
 
-When the sidebar connects or its linked workspaces change, Harness checks the Core inventory for workspaces completed or reopened from another client. It repeats this check once a minute while the sidebar is connected. A workspace with running or queued work stays open until those jobs clear. Completing all plan steps alone leaves the workspace open.
+When the sidebar connects or its linked workspaces change, Harness checks the Core inventory for workspaces completed or reopened from another client. It repeats this check once a minute while the sidebar is connected. Running or queued work blocks a new completion request. If Core already completed the workspace, Harness shows it as completed and preserves the queue. Completing all plan steps alone leaves the workspace open.
+
+Closing the browser during completion or reopening leaves Harness processing the request. If the response is lost, Harness checks Core again. While the result remains unknown, linked chats show **Проверить и повторить**. The button checks the current state and reuses the saved request and revision if needed.
 
 With Core 0.205.0 or later, open workspaces show settled steps over total steps and a single Git icon when available. Hover for completed and skipped counts and the PR breakdown. Marking a workspace complete hides these indicators until you reopen it. Local edits take priority over unpublished commits and PR states. A gray draft has its own icon. A purple merge requires evidence for the current code across repositories. Missing or stale evidence can show a question mark. The sidebar reads retained observations only. Workspace completion and deletion still run their own checks.
 

@@ -59,6 +59,9 @@ fn workspace(row: &SqliteRow) -> Result<Value> {
     if let Some(core) = row.get::<Option<&str>, _>("core_id") {
         value["coreId"] = json!(core)
     }
+    if let Some(action) = row.get::<Option<&str>, _>("pending_workflow") {
+        value["pendingWorkflow"] = json!(action)
+    }
     if let Some(raw) = row.get::<Option<&str>, _>("deletion") {
         value["deleteRequestId"] = read_json(raw)?["requestId"].clone()
     }
@@ -81,7 +84,8 @@ fn workspace(row: &SqliteRow) -> Result<Value> {
     Ok(value)
 }
 pub async fn list(db: &mut SqliteConnection, owner: &str) -> Result<Vec<Value>> {
-    sqlx::query("SELECT * FROM areas WHERE owner=? ORDER BY pinned DESC, updated DESC")
+    sqlx::query("SELECT a.*, w.action pending_workflow FROM areas a LEFT JOIN area_workflows w ON w.area=a.id
+        WHERE a.owner=? ORDER BY a.pinned DESC, a.updated DESC")
         .bind(owner)
         .fetch_all(db)
         .await?
@@ -90,7 +94,8 @@ pub async fn list(db: &mut SqliteConnection, owner: &str) -> Result<Vec<Value>> 
         .collect()
 }
 async fn owned(app: &App, a: &Actor, id: &str) -> Result<SqliteRow> {
-    Ok(sqlx::query("SELECT * FROM areas WHERE id=? AND owner=?")
+    Ok(sqlx::query("SELECT a.*, w.action pending_workflow FROM areas a LEFT JOIN area_workflows w ON w.area=a.id
+        WHERE a.id=? AND a.owner=?")
         .bind(id)
         .bind(&a.user)
         .fetch_one(&app.db)
@@ -204,6 +209,20 @@ async fn change(
     Param(area): Param<String>,
     Json(v): Json<Value>,
 ) -> Reply {
+    // Keep the Core request and its local commit together even if the browser
+    // disconnects while Core checks the repositories or stops previews.
+    if v.get("completed").is_some() {
+        return tokio::spawn(update(app, a, area, v)).await.map_err(|_| {
+            Problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Не удалось обновить область",
+            )
+        })?;
+    }
+    update(app, a, area, v).await
+}
+
+async fn update(app: App, a: Actor, area: String, v: Value) -> Reply {
     let _guard = app.views.writer(&area).await;
     let row = owned(&app, &a, &area).await?;
     require_idle(&row)?;
@@ -244,7 +263,9 @@ async fn change(
         app.views.invalidate().await;
     }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    if completed == Some(true) {
+    // A linked workspace was checked before asking Core to complete it.
+    // Once Core has closed it, queued work must not mask that fact.
+    if completed == Some(true) && core(&row).is_err() {
         operations::ensure_quiet(&mut tx, &area, true).await?;
     }
     if completed.is_some() {
@@ -259,6 +280,11 @@ async fn change(
     sqlx::query("UPDATE areas SET title=COALESCE(?,title), pinned=COALESCE(?,pinned), completed=COALESCE(?,completed), updated=? WHERE id=?")
         .bind(name).bind(pinned).bind(completed).bind(now()).bind(&area).execute(&mut *tx).await?;
     tx.commit().await?;
+    if completed.is_some() {
+        return Ok(Json(
+            json!({"ok":true,"workspace":workspace(&owned(&app, &a, &area).await?)?}),
+        ));
+    }
     ok()
 }
 

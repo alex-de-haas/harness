@@ -20,6 +20,10 @@ CREATE TEMP TRIGGER sidebar_areas_delete AFTER DELETE ON main.areas
 BEGIN INSERT INTO sidebar_changes VALUES (OLD.owner); END;
 CREATE TEMP TRIGGER sidebar_areas_update AFTER UPDATE ON main.areas
 BEGIN INSERT INTO sidebar_changes VALUES (NEW.owner); END;
+CREATE TEMP TRIGGER sidebar_workflow_insert AFTER INSERT ON main.area_workflows
+BEGIN INSERT INTO sidebar_changes SELECT owner FROM areas WHERE id=NEW.area; END;
+CREATE TEMP TRIGGER sidebar_workflow_delete AFTER DELETE ON main.area_workflows
+BEGIN INSERT INTO sidebar_changes SELECT owner FROM areas WHERE id=OLD.area; END;
 CREATE TEMP TRIGGER sidebar_area_chats_insert AFTER INSERT ON main.area_chats
 BEGIN INSERT INTO sidebar_changes SELECT owner FROM chats WHERE id=NEW.chat; END;
 CREATE TEMP TRIGGER sidebar_area_chats_delete AFTER DELETE ON main.area_chats
