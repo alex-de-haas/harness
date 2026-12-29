@@ -176,6 +176,9 @@ pub(super) fn profile(data: Value, id: &str) -> Result<Value> {
             .ok_or_else(bad)?
     );
     p["mcpLaunch"] = json!(data["mcpLaunch"] == true);
+    if data["mcpEdit"] == true {
+        p["mcpEdit"] = json!(true);
+    }
     p["skillIds"] = tools::skill_ids(&data)?;
     Ok(p)
 }

@@ -73,6 +73,7 @@ function EditProfile({ catalog, profile, done }: {
   const [description, describe] = useState(profile?.description ?? '')
   const [instructions, setInstructions] = useState(profile?.instructions ?? '')
   const [mcpLaunch, allow] = useState(profile?.mcpLaunch ?? false)
+  const [mcpEdit, allowEdit] = useState(profile?.mcpEdit ?? false)
   const skills = useProfileSkills(profile?.skillIds)
   const [target, change] = useState(profile ? { ...asSelection(profile), profileId: null } : initialTarget(catalog.connections))
   const [confirm, ask] = useState(false)
@@ -81,7 +82,7 @@ function EditProfile({ catalog, profile, done }: {
   return <form className="fields" onSubmit={event => {
     event.preventDefault()
     const { connectionId, model, effort } = target
-    const data: ProfileData = { name: name.trim(), connectionId, model, effort, instructions, mcpLaunch }
+    const data: ProfileData = { name: name.trim(), connectionId, model, effort, instructions, mcpLaunch, mcpEdit }
     if (description) data.description = description
     // Keep an explicit legacy platform ID and its position on unrelated profile edits.
     const skillIds = skills.changed ? skills.ids : profile?.skillIds
@@ -103,6 +104,13 @@ function EditProfile({ catalog, profile, done }: {
     </div>
     <label>Название профиля<Input required value={name} placeholder="Например, Ревьюер" onChange={e => rename(e.target.value)} /></label>
     <label>Описание профиля<Input maxLength={2000} value={description} onChange={e => describe(e.target.value)} /></label>
+    <label className="flex-row! items-start gap-2.5! font-normal!">
+      <Checkbox className="mt-1" checked={mcpEdit} onCheckedChange={checked => allowEdit(checked === true)}
+        aria-label="Разрешить агентам читать и редактировать профиль через MCP" />
+      <span>Разрешить агентам читать и редактировать профиль через MCP
+        <small>Агенты смогут читать и менять инструкции, навыки и другие настройки. После правки агентом запуск через MCP нужно разрешить заново.</small>
+      </span>
+    </label>
     <label className="flex-row! items-start gap-2.5! font-normal!">
       <Checkbox className="mt-1" checked={mcpLaunch} onCheckedChange={checked => allow(checked === true)}
         aria-label="Разрешить агентам запускать этот профиль через MCP" />
@@ -180,7 +188,7 @@ export function Preferences({ catalog, refresh, close, section, running, refresh
         })}
       </nav>
       <div className="pref-card">
-        {page === 'profiles' ? <EditProfile key={profile?.id ?? 'new'} catalog={catalog} profile={profile}
+        {page === 'profiles' ? <EditProfile key={JSON.stringify(profile) ?? 'new'} catalog={catalog} profile={profile}
           done={next => { select(next); refresh() }} /> :
           page === 'runs' || page === 'instructions' ? <Global runs={page === 'runs'} running={running} /> :
           page === 'mcp' ? <McpSettings showNew={section === 'mcp-new'} /> : page === 'skills' ? <SkillLibrary /> :

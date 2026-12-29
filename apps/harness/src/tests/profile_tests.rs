@@ -68,7 +68,7 @@ impl Turn {
         )
         .await
         .expect("admit conversation tools");
-        assert!(context_text(&command, "profile-creation").contains("profile_list"));
+        assert!(context_text(&command, "profile-management").contains("profile_edit"));
         Self {
             f,
             path: format!("/api/agent-sessions/v1/sessions/{chat}/workflow"),
@@ -91,6 +91,34 @@ impl Turn {
 
     async fn list(&self) -> Value {
         self.call("profile-list", json!({}), StatusCode::OK).await
+    }
+
+    async fn save_profile(&self, user: &str, access: Value) -> Value {
+        let mut profile = json!({
+            "name":"Review", "description":"Original", "instructions":"Write tests",
+            "connectionId":self.connection, "model":"model", "effort":"low"
+        });
+        profile["mcpLaunch"] = access["mcpLaunch"].clone();
+        profile["mcpEdit"] = access["mcpEdit"].clone();
+        self.f
+            .post("/api/profiles", user, &profile, StatusCode::OK)
+            .await["id"]
+            .clone()
+    }
+
+    async fn edit(
+        &self,
+        id: &Value,
+        revision: &Value,
+        changes: Value,
+        status: StatusCode,
+    ) -> Value {
+        self.call(
+            "profile-edit",
+            json!({"profileId":id,"expectedRevision":revision,"changes":changes}),
+            status,
+        )
+        .await
     }
 }
 
@@ -182,7 +210,14 @@ async fn creation_rejects_consent_overrides_invalid_choices_and_revoked_access()
     let mut turn = Turn::new().await;
     let revision = &turn.list().await["directoryRevision"];
     let request = json!({"expectedRevision":revision,"profile":{"name":"Review"}});
-    for field in ["mcpLaunch", "mcp_launch", "owner", "id", "profileId"] {
+    for field in [
+        "mcpLaunch",
+        "mcpEdit",
+        "mcp_launch",
+        "owner",
+        "id",
+        "profileId",
+    ] {
         let mut input = request.clone();
         input["profile"][field] = json!(true);
         turn.call("profile-create", input, StatusCode::BAD_REQUEST)
@@ -255,11 +290,176 @@ async fn a_concurrent_create_consumes_the_revision_once_and_cannot_edit_the_winn
     );
     let edit = json!({"expectedRevision":turn.list().await["directoryRevision"],
         "profileId":saved["profiles"][0]["id"],"changes":{"mcpLaunch":true}});
-    turn.call("profile-edit", edit, StatusCode::FORBIDDEN).await;
+    turn.call("profile-edit", edit, StatusCode::BAD_REQUEST)
+        .await;
     assert_eq!(
         turn.f.get("/api/profiles", "owner", StatusCode::OK).await,
         saved
     );
+}
+
+#[tokio::test]
+async fn edits_preserve_omitted_fields_and_require_new_launch_consent() {
+    let turn = Turn::new().await;
+    let id = turn
+        .save_profile("owner", json!({"mcpEdit":true,"mcpLaunch":true}))
+        .await;
+    let before = turn.list().await;
+    assert_eq!(before["profiles"][0]["editable"], true);
+    assert!(!before.to_string().contains("Write tests"));
+    let select = json!({"profileId":id});
+    let detail = turn
+        .call("profile-list", select.clone(), StatusCode::OK)
+        .await;
+    assert_eq!(detail["profile"]["instructions"], "Write tests");
+    assert_eq!(detail["profile"]["reasoningEffort"], "low");
+    assert!(detail["profile"]["connectionId"].is_null());
+    let skill = &turn.call("skill-list", json!({}), StatusCode::OK).await["skills"][0]["id"];
+    let patch = json!({"name":" Reviewer ", "instructions":"Review tests", "skillIds":[skill]});
+    let edited = turn
+        .edit(&id, &detail["directoryRevision"], patch, StatusCode::OK)
+        .await;
+    assert_ne!(edited["directoryRevision"], before["directoryRevision"]);
+    assert_ne!(edited["profile"]["revision"], detail["profile"]["revision"]);
+    assert_eq!(
+        edited,
+        turn.call("profile-list", select, StatusCode::OK).await
+    );
+    assert_eq!(
+        turn.call("subagent-profiles", json!({}), StatusCode::OK)
+            .await["profiles"],
+        json!([])
+    );
+    let saved = turn.f.get("/api/profiles", "owner", StatusCode::OK).await;
+    assert_eq!(
+        saved["profiles"],
+        json!([{
+            "id":id, "name":"Reviewer", "description":"Original", "instructions":"Review tests",
+            "connectionId":turn.connection, "model":"model", "effort":"low", "skillIds":[skill],
+            "mcpEdit":true, "mcpLaunch":false
+        }])
+    );
+    turn.edit(
+        &id,
+        &before["directoryRevision"],
+        json!({"name":"Stale"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let patch =
+        json!({"description":"", "model":"reviewer", "reasoningEffort":null, "skillIds":[]});
+    let cleared = turn
+        .edit(&id, &edited["directoryRevision"], patch, StatusCode::OK)
+        .await;
+    assert_eq!(cleared["profile"]["name"], "Reviewer");
+    assert_eq!(cleared["profile"]["description"], "");
+    assert_eq!(cleared["profile"]["model"], "reviewer");
+    assert_eq!(cleared["profile"]["reasoningEffort"], Value::Null);
+    assert_eq!(cleared["profile"]["skillIds"], json!([]));
+}
+
+#[tokio::test]
+async fn edit_permission_is_owner_only_and_independent_of_launch() {
+    let turn = Turn::new().await;
+    let other = turn.save_profile("other", json!({"mcpEdit":true})).await;
+    let private = turn.save_profile("owner", json!({})).await;
+    let launch = turn.save_profile("owner", json!({"mcpLaunch":true})).await;
+    let editable = turn.save_profile("owner", json!({"mcpEdit":true})).await;
+    let before = turn.list().await;
+    let revision = &before["directoryRevision"];
+    assert_eq!(before["profiles"].as_array().expect("summaries").len(), 2);
+    let summary = turn
+        .call("profile-list", json!({"profileId":launch}), StatusCode::OK)
+        .await;
+    assert_eq!(summary["profile"]["editable"], false);
+    assert!(!summary.to_string().contains("Write tests"));
+    for id in [&other, &private, &launch] {
+        turn.edit(
+            id,
+            revision,
+            json!({"name":"Denied"}),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+    let mut profile =
+        turn.f.get("/api/profiles", "owner", StatusCode::OK).await["profiles"][2].take();
+    profile["mcpEdit"] = json!(false);
+    put(
+        &turn.f,
+        &format!("/api/profiles/{}", editable.as_str().expect("profile id")),
+        &profile,
+    )
+    .await;
+    turn.edit(
+        &editable,
+        revision,
+        json!({"name":"Stale"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    turn.edit(
+        &editable,
+        &turn.list().await["directoryRevision"],
+        json!({"name":"Denied"}),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn invalid_edits_and_revoked_tool_cannot_mutate_the_directory() {
+    let mut turn = Turn::new().await;
+    let id = turn.save_profile("owner", json!({"mcpEdit":true})).await;
+    let before = turn.list().await;
+    let revision = &before["directoryRevision"];
+    for changes in [
+        json!({}),
+        json!({"mcpLaunch":true}),
+        json!({"mcpEdit":false}),
+        json!({"owner":"bob"}),
+        json!({"id":"different"}),
+        json!({"effort":"high"}),
+        json!({"instructions":null}),
+        json!({"name":" "}),
+        json!({"name":"x".repeat(101)}),
+        json!({"instructions":"x".repeat(8001)}),
+    ] {
+        turn.edit(&id, revision, changes, StatusCode::BAD_REQUEST)
+            .await;
+    }
+    for changes in [
+        json!({"skillIds":["b".repeat(64)]}),
+        json!({"model":"missing"}),
+        json!({"reasoningEffort":"unsupported"}),
+    ] {
+        turn.edit(&id, revision, changes, StatusCode::CONFLICT)
+            .await;
+    }
+    turn.edit(
+        &id,
+        revision,
+        json!({"connectionId":"unknown","model":"model"}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let policy = turn.f.get("/api/mcp", "owner", StatusCode::OK).await;
+    turn.policy["targets"][TARGET]["rules"]["profile_edit"] =
+        json!({"mode":"disabled","definition":"0".repeat(64)});
+    put(
+        &turn.f,
+        "/api/mcp",
+        &json!({"revision":policy["revision"],"policy":turn.policy}),
+    )
+    .await;
+    turn.edit(
+        &id,
+        revision,
+        json!({"name":"Denied"}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(turn.list().await, before);
 }
 
 #[tokio::test]

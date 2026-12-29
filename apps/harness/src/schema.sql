@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS profiles (
 );
 CREATE INDEX IF NOT EXISTS profile_owner ON profiles(owner);
 -- The chat workflow uses one revision for all of the owner's profiles, including
--- private ones. UI saves and deletions must invalidate outstanding create calls.
+-- private ones. UI saves and deletions must invalidate outstanding workflow writes.
 CREATE TABLE IF NOT EXISTS profile_directories (
     owner TEXT PRIMARY KEY, revision INTEGER NOT NULL
 );

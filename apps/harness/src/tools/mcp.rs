@@ -223,10 +223,10 @@ const DELEGATION: [(&str, &str, &str); 3] = [
     ),
 ];
 
-const PROFILE_TOOLS: [(&str, &str, &str); 4] = [
+const PROFILE_TOOLS: [(&str, &str, &str); 5] = [
     (
         "profile_list",
-        "Получить ревизию списка и сведения о профилях, разрешённых для запуска агентами.",
+        "Получить список доступных профилей. По ID можно прочитать настройки профиля, открытого для редактирования.",
         "690722b9821659294db453438f9ee3a2491602dd71ea86502dd61600b2790d3c",
     ),
     (
@@ -243,6 +243,11 @@ const PROFILE_TOOLS: [(&str, &str, &str); 4] = [
         "profile_create",
         "Создать профиль в настройках без разрешения на запуск агентами.",
         "6826995ad0cd305d6edacf50ad3d6281cee6c014cf95e530cd33b9aaa0cbe066",
+    ),
+    (
+        "profile_edit",
+        "Изменить выбранные поля профиля. После изменения владелец должен заново разрешить запуск через MCP.",
+        "63f70f2efb3f05238970946daa8cecc4d5b4950eeea05d94af293a16abe987f5",
     ),
 ];
 
@@ -262,7 +267,7 @@ const WORKFLOWS: [Workflow; 2] = [
     },
     Workflow {
         id: PROFILES,
-        title: "Создание профилей",
+        title: "Управление профилями",
         capability: "workflow.profile-management",
         tools: &PROFILE_TOOLS,
     },

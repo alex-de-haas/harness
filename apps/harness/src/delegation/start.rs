@@ -94,10 +94,10 @@ pub(crate) async fn prepare(
             "text": "Use available subagent_* workflow tools only for requested delegation to a separate Harness chat. Use an approved profile and its current revision. Supply a fresh request UUID per assignment and reuse it for exact retries. Only your explicit prompt and the shared workspace are passed on. Inspect results with subagent_status. If a child is waiting for capacity, end this turn to free a slot."
         }));
     }
-    if rules.get("profile_create").is_some() {
+    if rules.get("profile_create").is_some() || rules.get("profile_edit").is_some() {
         context.push(json!({
-            "id":"profile-creation",
-            "text":"Only create a saved profile when the operator asks. Use profile_list.directoryRevision as expectedRevision, profile_options for approved connections and models, and skill_list for installed skill IDs. Omit connectionId and model to reuse this turn's selection. Use reasoningEffort for effort. New profiles are private. Only the user can enable agent launches in Harness settings. If a save outcome is uncertain, check Settings before trying again."
+            "id":"profile-management",
+            "text":"Only create or edit a saved profile when the operator asks. Use profile_list.directoryRevision as expectedRevision, profile_options for approved connections and models, and skill_list for installed skill IDs. On creation omit connectionId and model to reuse this turn's selection. New profiles are private. Before profile_edit, read profile_list with profileId and check editable. Send only requested fields in changes. Use reasoningEffort for effort. Only the owner can allow editing or launch in Harness settings. Changing a profile disables MCP launch until the owner reapproves it. After a conflict or uncertain save, check the stored profile before retrying."
         }));
     }
     sqlx::query("INSERT INTO workflow_admissions(job,workflow) VALUES(?,?)")
