@@ -464,6 +464,33 @@ for (const width of [390, 1440]) test(`allow agents to read and edit without all
   await expect.poll(() => calls[0]?.body).toMatchObject({ name: 'Редактор', mcpEdit: true, mcpLaunch: false })
 })
 
+for (const width of [390, 1440]) test(`stale profile saves keep the local draft at ${width}px`, async ({ page }) => {
+  await mock(page)
+  let profile = { ...target, id: 'p', revision: 1, name: 'Редактор', instructions: 'Исходный текст', mcpEdit: true, mcpLaunch: true }
+  await page.route('**/api/profiles', route => route.fulfill({ json: { profiles: [profile] } }))
+  await page.route('**/api/profiles/p', async route => {
+    expect(route.request().postDataJSON().expectedRevision).toBe(1)
+    profile = { ...profile, revision: 2, instructions: 'Версия агента', mcpLaunch: false }
+    await route.fulfill({ status: 409, json: { error: 'Профиль изменился.' } })
+  })
+  await page.setViewportSize({ width, height: 850 })
+  await page.goto('/')
+  if (width === 390) await btn(page, 'Открыть меню').click()
+  await btn(page, 'Настройки').click()
+  const settings = page.getByRole('region', { name: 'Настройки' })
+  const instructions = settings.getByLabel('Инструкции профиля')
+  await instructions.fill('Черновик')
+  await btn(settings, 'Сохранить').click()
+  const reload = btn(settings, 'Загрузить новую версию')
+  await expect(reload).toBeVisible()
+  await expect(instructions).toHaveValue('Черновик')
+  await expect(btn(settings, 'Сохранить')).toBeDisabled()
+  expect(await settings.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await reload.click()
+  await expect(instructions).toHaveValue('Версия агента')
+  await expect(settings.getByRole('checkbox', { name: /запускать этот профиль/ })).not.toBeChecked()
+})
+
 test('profile is opt-in and removable', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/')

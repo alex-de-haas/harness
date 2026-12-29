@@ -187,6 +187,31 @@ it('selects multiple skills for a profile without enabling MCP launch', async ()
   await waitFor(() => expect(calls[0]).toMatchObject({ path: 'profiles', body: { name: 'Review', mcpLaunch: false, skillIds: ['review', 'performance'] } }))
 })
 
+it('preserves a profile draft on refresh and requires a reload before saving a newer revision', async () => {
+  const calls = mock({})
+  const profile = { id: 'p', revision: 1, name: 'Test', connectionId: 'c', model: 'm', effort: null,
+    instructions: 'Initial', mcpLaunch: true, mcpEdit: true }
+  const connections = [{ id: 'c', provider: 'Test', name: 'A', models: [{ id: 'm', name: 'M', efforts: [] }] }]
+  const view = (p: typeof profile) => <Preferences catalog={{ profiles: [p], connections }} refresh={() => {}} close={() => {}} />
+  const { rerender } = render(view(profile))
+  const instructions = () => screen.getByLabelText<HTMLInputElement>('Инструкции профиля')
+  rerender(view({ ...profile, revision: 2, instructions: 'Updated' }))
+  expect(instructions().value).toBe('Updated')
+  fireEvent.change(instructions(), { target: { value: 'Draft' } })
+  rerender(view({ ...profile, revision: 3, instructions: 'Agent edit', mcpLaunch: false }))
+  expect(instructions().value).toBe('Draft')
+  expect(screen.getByText('Сохранить').hasAttribute('disabled')).toBe(true)
+  fireEvent.submit(instructions().form!)
+  expect(calls).toHaveLength(0)
+  fireEvent.click(screen.getByText('Загрузить новую версию'))
+  expect(instructions().value).toBe('Agent edit')
+  fireEvent.change(instructions(), { target: { value: 'Reviewed' } })
+  fireEvent.click(screen.getByText('Сохранить'))
+  await waitFor(() => expect(calls[0]).toMatchObject({ method: 'PUT', body: {
+    instructions: 'Reviewed', expectedRevision: 3, mcpLaunch: false,
+  } }))
+})
+
 it('keeps the Core platform skill mandatory and saves only optional choices from a legacy profile', async () => {
   const platform = { id: 'platform', name: 'hosty-platform', sourceKind: 'core', introductionPath: 'references/introduction.md', description: 'Core guidance' }
   const other = { ...platform, id: 'other', sourceKind: 'git', description: 'Git copy' }

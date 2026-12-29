@@ -123,13 +123,17 @@ impl Turn {
 }
 
 async fn put(f: &Fixture, path: &str, data: &Value) {
+    put_status(f, path, data, StatusCode::OK).await;
+}
+
+async fn put_status(f: &Fixture, path: &str, data: &Value, status: StatusCode) {
     let request = Request::put(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer owner")
         .header("X-Harness-Request", "1")
         .body(Body::from(data.to_string()))
         .expect("UI request");
-    f.send(request, StatusCode::OK).await;
+    f.send(request, status).await;
 }
 
 #[tokio::test]
@@ -164,15 +168,17 @@ async fn only_the_owner_ui_can_enable_a_created_profile_for_launch() {
     )
     .await;
     let f = &turn.f;
+    let revision = delegation::revision(&profile.to_string());
+    let mut listed = profile.clone();
+    listed["revision"] = json!(revision);
     assert_eq!(
         f.get("/api/profiles", "owner", StatusCode::OK).await["profiles"],
-        json!([profile])
+        json!([listed])
     );
     assert_eq!(
         f.get("/api/profiles", "other", StatusCode::OK).await["profiles"],
         json!([])
     );
-    let revision = delegation::revision(&profile.to_string());
     let launch = json!({"profileId":profile["id"],"profileRevision":revision,"requestId":id(),"prompt":"Review"});
     turn.call("subagent-spawn", launch.clone(), StatusCode::CONFLICT)
         .await;
@@ -336,7 +342,7 @@ async fn edits_preserve_omitted_fields_and_require_new_launch_consent() {
         json!([{
             "id":id, "name":"Reviewer", "description":"Original", "instructions":"Review tests",
             "connectionId":turn.connection, "model":"model", "effort":"low", "skillIds":[skill],
-            "mcpEdit":true, "mcpLaunch":false
+            "mcpEdit":true, "mcpLaunch":false, "revision":edited["profile"]["revision"]
         }])
     );
     turn.edit(
@@ -356,6 +362,37 @@ async fn edits_preserve_omitted_fields_and_require_new_launch_consent() {
     assert_eq!(cleared["profile"]["model"], "reviewer");
     assert_eq!(cleared["profile"]["reasoningEffort"], Value::Null);
     assert_eq!(cleared["profile"]["skillIds"], json!([]));
+}
+
+#[tokio::test]
+async fn stale_settings_cannot_overwrite_an_agent_edit_or_restore_launch() {
+    let turn = Turn::new().await;
+    let id = turn
+        .save_profile("owner", json!({"mcpEdit":true,"mcpLaunch":true}))
+        .await;
+    let path = format!("/api/profiles/{}", id.as_str().expect("profile id"));
+    let mut draft =
+        turn.f.get("/api/profiles", "owner", StatusCode::OK).await["profiles"][0].take();
+    draft["expectedRevision"] = draft["revision"].take();
+    draft["name"] = json!("Renamed");
+    let edit = turn
+        .edit(
+            &id,
+            &turn.list().await["directoryRevision"],
+            json!({"instructions":"New"}),
+            StatusCode::OK,
+        )
+        .await;
+    put_status(&turn.f, &path, &draft, StatusCode::CONFLICT).await;
+    let mut latest =
+        turn.f.get("/api/profiles", "owner", StatusCode::OK).await["profiles"][0].take();
+    assert_eq!(latest["instructions"], "New");
+    assert_eq!(latest["mcpLaunch"], false);
+    assert_eq!(latest["revision"], edit["profile"]["revision"]);
+    latest["expectedRevision"] = latest["revision"].take();
+    latest["name"] = json!("Renamed");
+    put(&turn.f, &path, &latest).await;
+    assert_eq!(turn.list().await["profiles"][0]["name"], "Renamed");
 }
 
 #[tokio::test]

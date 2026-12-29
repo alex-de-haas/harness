@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Blocks, BookOpen, ChartNoAxesColumn, Check, CodeXml, FileText, Headphones, Plus, ScanSearch, SlidersHorizontal, Trash2, Waypoints, Zap } from 'lucide-react'
 import { toast } from 'sonner'
-import { api } from './api'
+import { api, HttpError } from './api'
 import { useAction, useData } from './data'
 import { asSelection, initialTarget, settingsOf } from './model'
 import type { Catalog, Profile, ProfileData, Settings } from './model'
@@ -66,8 +66,26 @@ function Global({ runs, running }: { runs: boolean; running?: number }) {
   </form>
 }
 
-function EditProfile({ catalog, profile, done }: {
-  catalog: Catalog; profile?: Profile; done: (id?: string) => void
+type EditorProps = { catalog: Catalog; profile?: Profile; done: (id?: string) => void; refresh: () => void }
+
+function EditProfile({ profile, done, ...props }: EditorProps) {
+  // Follow refreshes until the first local edit. Keep the entire version that
+  // the user saw, including skills and launch consent, while editing.
+  const [base, pin] = useState<Profile>()
+  const initial = base ?? profile
+  const stale = initial?.revision !== profile?.revision
+  return <>
+    {stale && <div role="alert" className="mb-3 space-y-2">
+      <p>Профиль изменился. Скопируйте нужные правки перед загрузкой новой версии. Она заменит черновик.</p>
+      <Button variant="outline" onClick={() => pin(undefined)}>Загрузить новую версию</Button>
+    </div>}
+    <ProfileForm key={initial?.revision} {...props} profile={initial} stale={stale}
+      onEdit={() => pin(initial)} done={id => { pin(undefined); done(id) }} />
+  </>
+}
+
+function ProfileForm({ catalog, profile, done, refresh, stale, onEdit }: EditorProps & {
+  stale: boolean; onEdit: () => void
 }) {
   const [name, rename] = useState(profile?.name ?? '')
   const [description, describe] = useState(profile?.description ?? '')
@@ -81,6 +99,7 @@ function EditProfile({ catalog, profile, done }: {
   const path = profile ? 'profiles/' + encodeURIComponent(profile.id) : 'profiles'
   return <form className="fields" onSubmit={event => {
     event.preventDefault()
+    if (stale) return
     const { connectionId, model, effort } = target
     const data: ProfileData = { name: name.trim(), connectionId, model, effort, instructions, mcpLaunch, mcpEdit }
     if (description) data.description = description
@@ -88,42 +107,46 @@ function EditProfile({ catalog, profile, done }: {
     const skillIds = skills.changed ? skills.ids : profile?.skillIds
     if (skillIds) data.skillIds = skillIds
     void run(async () => {
-      const result = await api<{ id?: string }>(path, profile ? 'PUT' : 'POST', data)
+      const body = profile ? { ...data, expectedRevision: profile.revision } : data
+      const result = await api<{ id?: string }>(path, profile ? 'PUT' : 'POST', body).catch(error => {
+        if (error instanceof HttpError && error.status === 409) refresh()
+        throw error
+      })
       toast.success('Профиль сохранён')
       done(profile?.id ?? result?.id)
     })
   }}>
     <div className="pref-heading">
       <h2>{profile?.name || 'Новый профиль'}</h2>
-      {profile && <IconButton title="Удалить профиль" aria-label="Удалить" className="hover:text-danger" disabled={busy} onClick={() => ask(true)}>
+      {profile && <IconButton title="Удалить профиль" aria-label="Удалить" className="hover:text-danger" disabled={busy || stale} onClick={() => ask(true)}>
         <Trash2 />
       </IconButton>}
-      <Button type="submit" disabled={busy || !name.trim() || !settingsOf(catalog, target).valid}>
+      <Button type="submit" disabled={busy || stale || !name.trim() || !settingsOf(catalog, target).valid}>
         <Check />Сохранить
       </Button>
     </div>
-    <label>Название профиля<Input required value={name} placeholder="Например, Ревьюер" onChange={e => rename(e.target.value)} /></label>
-    <label>Описание профиля<Input maxLength={2000} value={description} onChange={e => describe(e.target.value)} /></label>
+    <label>Название профиля<Input required value={name} placeholder="Например, Ревьюер" onChange={e => { onEdit(); rename(e.target.value) }} /></label>
+    <label>Описание профиля<Input maxLength={2000} value={description} onChange={e => { onEdit(); describe(e.target.value) }} /></label>
     <label className="flex-row! items-start gap-2.5! font-normal!">
-      <Checkbox className="mt-1" checked={mcpEdit} onCheckedChange={checked => allowEdit(checked === true)}
+      <Checkbox className="mt-1" checked={mcpEdit} onCheckedChange={checked => { onEdit(); allowEdit(checked === true) }}
         aria-label="Разрешить агентам читать и редактировать профиль через MCP" />
       <span>Разрешить агентам читать и редактировать профиль через MCP
         <small>Агенты смогут читать и менять инструкции, навыки и другие настройки. После правки агентом запуск через MCP нужно разрешить заново.</small>
       </span>
     </label>
     <label className="flex-row! items-start gap-2.5! font-normal!">
-      <Checkbox className="mt-1" checked={mcpLaunch} onCheckedChange={checked => allow(checked === true)}
+      <Checkbox className="mt-1" checked={mcpLaunch} onCheckedChange={checked => { onEdit(); allow(checked === true) }}
         aria-label="Разрешить агентам запускать этот профиль через MCP" />
       <span>Разрешить агентам запускать этот профиль через MCP
         <small>{mcpLaunch ? 'Доступен для делегирования и внешнего ассистента.' : 'Только ручной выбор.'}</small>
       </span>
     </label>
-    <div className="pref-target"><TargetFields catalog={catalog} value={target} change={change} /></div>
-    <label>Инструкции профиля<Textarea rows={5} value={instructions} onChange={e => setInstructions(e.target.value)} /></label>
-    <SkillPicker {...skills} />
+    <div className="pref-target"><TargetFields catalog={catalog} value={target} change={next => { onEdit(); change(next) }} /></div>
+    <label>Инструкции профиля<Textarea rows={5} value={instructions} onChange={e => { onEdit(); setInstructions(e.target.value) }} /></label>
+    <SkillPicker {...skills} change={ids => { onEdit(); skills.change(ids) }} />
     {profile && skills.changed &&
       <small>После смены навыков следующий запуск откроет новую сессию у провайдера с последним обменом сообщениями. История чата сохранится.</small>}
-    {confirm && profile && <Modal title="Удалить профиль?" close={() => ask(false)}>
+    {confirm && profile && !stale && <Modal title="Удалить профиль?" close={() => ask(false)}>
       <p className="wrap-anywhere">«{profile.name}» исчезнет из списка профилей и станет недоступен для новых запусков через MCP.</p>
       <p className="mt-2 text-[13px] text-muted">Текущие чаты и сообщения в очереди сохранят свои параметры.</p>
       <div className="mt-5 flex justify-end gap-2">
@@ -188,7 +211,7 @@ export function Preferences({ catalog, refresh, close, section, running, refresh
         })}
       </nav>
       <div className="pref-card">
-        {page === 'profiles' ? <EditProfile key={JSON.stringify(profile) ?? 'new'} catalog={catalog} profile={profile}
+        {page === 'profiles' ? <EditProfile key={profile?.id ?? 'new'} catalog={catalog} profile={profile} refresh={refresh}
           done={next => { select(next); refresh() }} /> :
           page === 'runs' || page === 'instructions' ? <Global runs={page === 'runs'} running={running} /> :
           page === 'mcp' ? <McpSettings showNew={section === 'mcp-new'} /> : page === 'skills' ? <SkillLibrary /> :
