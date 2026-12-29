@@ -176,6 +176,9 @@ pub(super) fn profile(data: Value, id: &str) -> Result<Value> {
             .ok_or_else(bad)?
     );
     p["mcpLaunch"] = json!(data["mcpLaunch"] == true);
+    if data["mcpEdit"] == true {
+        p["mcpEdit"] = json!(true);
+    }
     p["skillIds"] = tools::skill_ids(&data)?;
     Ok(p)
 }
@@ -186,7 +189,11 @@ async fn profiles(State(app): State<App>, Extension(a): Extension<Actor>) -> Rep
             .fetch_all(&app.db)
             .await?
             .into_iter()
-            .map(|s| read_json(&s))
+            .map(|raw| {
+                let mut profile = read_json(&raw)?;
+                profile["revision"] = json!(delegation::revision(&raw));
+                Ok(profile)
+            })
             .collect::<Result<Vec<_>>>()?;
     Ok(Json(json!({"profiles":profiles})))
 }
@@ -210,17 +217,38 @@ async fn update_profile(
     Param(id): Param<String>,
     Json(v): Json<Value>,
 ) -> Reply {
+    let expected = v
+        .get("expectedRevision")
+        .map(|value| value.as_i64().ok_or_else(bad))
+        .transpose()?;
+    let data = profile(v, &id)?.to_string();
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if let Some(expected) = expected {
+        let current: String =
+            sqlx::query_scalar("SELECT data FROM profiles WHERE owner=? AND id=?")
+                .bind(&a.user)
+                .bind(&id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(missing)?;
+        if delegation::revision(&current) != expected {
+            return Err(conflict(
+                "Профиль изменился. Загрузите новую версию перед сохранением.",
+            ));
+        }
+    }
     if sqlx::query("UPDATE profiles SET data=? WHERE owner=? AND id=?")
-        .bind(profile(v, &id)?.to_string())
+        .bind(data)
         .bind(a.user)
         .bind(id)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?
         .rows_affected()
         == 0
     {
         return Err(missing());
     }
+    tx.commit().await?;
     ok()
 }
 async fn remove_profile(
