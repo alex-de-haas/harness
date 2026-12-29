@@ -408,7 +408,7 @@ for (const width of [390, 1440]) {
   test('recovers a pending completion across chats even when sidebar events lag at ' + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await mock(page)
-    const area = { id: 'w', title: 'Редактор', coreId: 'core', completed: false, updatedAt: '1', pendingWorkflow: 'complete' }
+    const area = { id: 'w', title: 'Редактор', coreId: 'core', completed: false, updatedAt: '2026-12-29T11:48:55.1Z', pendingWorkflow: 'complete' }
     const chats = ['a', 'b'].map(id => ({ ...target, id, title: 'Чат ' + id, status: 'idle', workspaceId: 'w' }))
     await page.addInitScript(({ area, chats }) => {
       const original = window.fetch
@@ -434,7 +434,8 @@ for (const width of [390, 1440]) {
       if (route.request().method() !== 'PATCH') return route.fallback()
       const { completed } = route.request().postDataJSON()
       actions.push(completed)
-      return route.fulfill({ json: { ok: true, workspace: { ...area, completed, pendingWorkflow: undefined, updatedAt: String(actions.length + 1) } } })
+      const updatedAt = completed ? '2026-12-29T11:48:55.11Z' : '2026-12-29T11:48:55.110000001Z'
+      return route.fulfill({ json: { ok: true, workspace: { ...area, completed, pendingWorkflow: undefined, updatedAt } } })
     })
     await page.goto('/?chat=a')
     const input = page.getByRole('textbox', { name: 'Сообщение' })

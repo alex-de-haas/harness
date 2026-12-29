@@ -28,6 +28,17 @@ it('decodes split UTF-8 frames, skips pings, merges rows and ignores an incomple
   expect(result[2].chats).toEqual([])
 })
 
+it('orders workspace updates within the same UTC second at full precision', async () => {
+  const updated = ['Z', '.1Z', '.11Z', '.110000001Z'].map((suffix, index) => ({
+    id: String(index), updatedAt: '2026-12-29T11:48:55' + suffix,
+  }))
+  const patch = { workspaces: { updated, removed: ['a'] } }
+  const events = readSidebar(stream(first, 'id: 2\nevent: patch\ndata: ' + JSON.stringify(patch) + '\n\n'), () => {})
+  const result = []
+  for await (const snapshot of events) result.push(snapshot)
+  expect(result[1].workspaces.map(row => row.id)).toEqual(['3', '2', '1', '0'])
+})
+
 it('rejects gaps before a potentially stale merged badge can be applied', async () => {
   const events = readSidebar(stream(first, 'id: 3\nevent: patch\ndata: {}\n\n'), () => {})
   await events.next()

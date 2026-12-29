@@ -7,13 +7,26 @@ type Snapshot = { chats: Chat[]; workspaces: Workspace[] }
 type Changes<T> = { updated: T[]; removed: string[] }
 type Patch = { chats?: Changes<Chat>; workspaces?: Changes<Workspace> }
 
+// Harness emits UTC with zero to nine fractional digits. Keep sub-millisecond
+// ordering when a PATCH and a sidebar event arrive in the same millisecond.
+function timestampKey(value: string) {
+  return value.replace(/(?:\.(\d+))?Z$/, (_, fraction = '') => '.' + fraction.padEnd(9, '0'))
+}
+
+function compareUpdated(a: string, b: string) {
+  if (a === b) return 0
+  const left = timestampKey(a)
+  const right = timestampKey(b)
+  return left > right ? 1 : left < right ? -1 : 0
+}
+
 // A PATCH response can precede its sidebar event. Don't let an older snapshot
 // or an unrelated chat event put the composer back into the previous state.
 function latestWorkspaces(previous: Workspace[], incoming: Workspace[]) {
   const known = new Map(previous.map(row => [row.id, row]))
   return incoming.map(row => {
     const old = known.get(row.id)
-    return old && old.updatedAt > row.updatedAt ? { ...old, summary: row.summary } : row
+    return old && compareUpdated(old.updatedAt, row.updatedAt) > 0 ? { ...old, summary: row.summary } : row
   })
 }
 
@@ -23,7 +36,7 @@ function merge<T extends { id: string; updatedAt: string; pinned?: boolean }>(ro
   for (const id of patch.removed) byId.delete(id)
   for (const row of patch.updated) byId.set(row.id, row)
   return [...byId.values()].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)
-    || (a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : 0))
+    || compareUpdated(b.updatedAt, a.updatedAt))
 }
 
 // Harness emits one JSON data line per event. Each connection starts at
@@ -70,7 +83,7 @@ export function useSidebar() {
     setState(old => {
       if (!old.data) return old
       const workspaces = old.data.workspaces.map(row =>
-        row.id === workspace.id && !(row.updatedAt > workspace.updatedAt)
+        row.id === workspace.id && compareUpdated(row.updatedAt, workspace.updatedAt) <= 0
           ? { ...workspace, summary: row.summary } : row)
       return { data: { ...old.data, workspaces } }
     })
