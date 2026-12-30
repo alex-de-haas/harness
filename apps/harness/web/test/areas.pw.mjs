@@ -451,6 +451,44 @@ for (const width of [390, 1440]) {
   })
 }
 
+test('recovers a released build after a Core restart and shows progress across reloads', async ({ page }) => {
+  await mock(page)
+  const previous = { id: 'expired', phase: 'preparing', apps: ['app'], preparationReleased: true, coreInstance: 'old' }
+  const detail = {
+    workspace: { id: 'w', title: 'Редактор', coreId: 'core' }, environments: [], applications: {},
+    detail: { worktrees: [{ id: 't', repository: 'acme/demo', branch: 'feat', pullRequests: [],
+      apps: [{ appId: 'app', name: 'Movie Studio', installed: true }] }] },
+    activations: [previous], activationPending: false,
+  }
+  const attempts = []
+  await page.route('**/api/workspaces/w', route => route.fulfill({ json: detail }))
+  await page.route('**/api/workspaces/w/activation/plan', route => route.fulfill({ json: {
+    plan: { coreInstance: 'new', participants: [{ id: 'app', name: 'Movie Studio', kind: 'app', selected: true }] },
+    planDigest: 'fresh', consequences: [],
+  } }))
+  await page.route('**/api/workspaces/w/activation/apply', route => {
+    attempts.push(route.request().postDataJSON())
+    detail.activationPending = true
+    return route.abort('connectionreset')
+  })
+  await page.goto('/?chat=chat&panel=area')
+  await btn(page, 'Продолжить переключение').click()
+  await expect(page.getByText(/начнётся новая попытка/)).toBeVisible()
+  expect(attempts).toEqual([])
+  await btn(page, 'Переключить').click()
+  await expect(btn(page, 'Идёт подготовка')).toBeDisabled()
+  await page.reload()
+  await expect(btn(page, 'Идёт подготовка')).toBeDisabled()
+  expect(attempts).toEqual([{ requestId: expect.any(String), planDigest: 'fresh', selection: { coreSelected: false } }])
+  expect(attempts[0].requestId).not.toBe('expired')
+  detail.activationPending = false
+  detail.activations.push({ id: attempts[0].requestId, phase: 'active', apps: ['app'] })
+  await page.reload()
+  await expect(page.getByText('Эта область', { exact: true })).toBeVisible()
+  await expect(btn(page, 'Вернуть все обратно')).toBeEnabled()
+  await expect(btn(page, 'Продолжить переключение')).toHaveCount(0)
+})
+
 test('switches all reviewed participants, accepts compatibility, controls test environments and confirms cleanup with stable id', async ({ page }) => {
   const calls = await mock(page)
   await page.goto('/?chat=chat&panel=area')

@@ -252,6 +252,9 @@ pub(super) fn project_activations(list: &mut Value) {
                         key.as_str(),
                         "id" | "apps"
                             | "phase"
+                            | "preparationReleased"
+                            | "coreInstance"
+                            | "coreSourceRevision"
                             | "returnedApps"
                             | "coreWorktreeId"
                             | "coreReturned"
@@ -275,6 +278,29 @@ pub(super) async fn activation(
         "plan" | "apply" | "list" | "status" | "return" | "resume"
     ) {
         return Err(bad());
+    }
+    if kind == "apply" {
+        owned(&app, &a, &area).await?;
+        if !app.views.applying.lock().await.insert(area.clone()) {
+            return Err(conflict("Подготовка компонентов уже выполняется"));
+        }
+        // A dropped HTTP response must not cancel Core's preparation. Keep the
+        // writer through completion, including when the user closes the panel.
+        return tokio::spawn(async move {
+            let _guard = app.views.writer(&area).await;
+            let result = async {
+                let row = owned(&app, &a, &area).await?;
+                require_idle(&row)?;
+                app.bridge.apply_activation(&a.token, core(&row)?, &v).await
+            }
+            .await;
+            app.views.invalidate().await;
+            app.views.applying.lock().await.remove(&area);
+            result?;
+            ok()
+        })
+        .await
+        .map_err(|_| conflict("Проверьте состояние переключения в рабочей области"))?;
     }
     let _guard = app.views.writer(&area).await;
     let row = owned(&app, &a, &area).await?;

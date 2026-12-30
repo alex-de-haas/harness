@@ -22,7 +22,8 @@ pub struct Views {
     inventory: Cache,
     repositories: Cache,
     worktrees: Cache,
-    writes: [Mutex<()>; 32],
+    pub(crate) applying: Mutex<std::collections::HashSet<String>>,
+    writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 type Slot = Arc<Mutex<Option<(Instant, Arc<Value>)>>>;
 #[derive(Default)]
@@ -62,9 +63,14 @@ impl Cache {
     }
 }
 impl Views {
-    pub async fn writer(&self, area: &str) -> tokio::sync::MutexGuard<'_, ()> {
-        let index = area.as_bytes().first().copied().unwrap_or(0) as usize;
-        self.writes[index % self.writes.len()].lock().await
+    pub async fn writer(&self, area: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        // A build can take minutes. Serialize only writers for this exact area.
+        let lock = {
+            let mut writes = self.writes.lock().await;
+            writes.retain(|_, slot| Arc::strong_count(slot) > 1);
+            writes.entry(area.to_owned()).or_default().clone()
+        };
+        lock.lock_owned().await
     }
     pub async fn invalidate(&self) {
         self.inventory.0.lock().await.clear();

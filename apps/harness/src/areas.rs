@@ -470,6 +470,7 @@ async fn detail(
         } else {
             out["activationsUnavailable"] = json!(true)
         }
+        out["activationPending"] = json!(app.views.applying.lock().await.contains(&area));
     }
     Ok(Json(out))
 }

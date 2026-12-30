@@ -13,7 +13,7 @@ type Participant = {
   targetRuntime?: string; availableRuntimes?: string[]
 }
 type Review = {
-  plan: { participants: Participant[] }
+  plan: { participants: Participant[]; coreInstance?: string; coreSourceRevision?: string }
   planDigest: string
   consequences: string[]
 }
@@ -24,6 +24,15 @@ function targets(activation: Activation) {
   return { apps, core }
 }
 
+// Only a released, pre-stop preparation can be replaced. Core rejects its old
+// request ID after a restart or change of Core source, even with a new digest.
+function obsoletePreparation(previous: Activation | undefined, { plan }: Review) {
+  return previous?.phase === 'preparing' && previous.preparationReleased && (
+    (previous.coreInstance && plan.coreInstance && previous.coreInstance !== plan.coreInstance)
+    || (previous.coreSourceRevision && plan.coreSourceRevision && previous.coreSourceRevision !== plan.coreSourceRevision)
+  )
+}
+
 type SwitchRequest =
   | { kind: 'apply'; review: Review; selection: Selection; requestId: string; coreDenied?: boolean }
   | { kind: 'return'; commands: { activationId: string; return: ReturnType<typeof targets> & { requestId: string } }[] }
@@ -32,20 +41,30 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
   const directory = useContext(Directory)
   const { busy, run } = useAction()
   const [operation, setOperation] = useState<SwitchRequest>()
+  const [applying, setApplying] = useState(false)
   const [reviewing, preview] = useState<Set<string>>()
   const [accept, check] = useState(false)
   const path = workspacePath(data.workspace.id) + '/activation/'
   const trees = data.detail?.worktrees ?? []
   const apps = new Map(trees.flatMap(tree => tree.apps.map(app => [app.appId, app] as const)))
-  const live = (data.activations ?? []).filter(a => !['returned', 'cancelled'].includes(a.phase))
+  const activations = data.activations ?? []
+  const released = (a: Activation) => a.phase === 'preparing' && a.preparationReleased
+  const live = activations.filter(a => !['returned', 'cancelled'].includes(a.phase) && !released(a))
   const hasCore = trees.some(tree => tree.core) || live.some(a => a.coreWorktreeId)
   const boundCore = (worktreeId?: string) => trees.some(tree => tree.core && tree.id === worktreeId)
   if (hasCore) apps.set(coreComponentId, { appId: coreComponentId, name: 'Hosty Core', installed: true })
-  const waiting = live.find(a => a.phase !== 'active')
   const active = new Set(live.filter(a => a.phase === 'active').flatMap(a => {
     const { apps, core } = targets(a)
     return core ? [...apps, coreComponentId] : apps
   }))
+  // Dashboard app switches have a source binding but no group activation to return.
+  const selected = new Set(trees.flatMap(tree => (tree.consumers ?? [])
+    .filter(c => c.kind === 'source-selection' && tree.apps.some(app => app.appId === c.reference && app.installed))
+    .map(c => c.reference)))
+  const pending = applying || data.activationPending
+  const waiting = live.find(a => a.phase !== 'active')
+    ?? (!active.size && !selected.size ? activations.find(released) : undefined)
+  const retained = operation?.kind === 'apply' && operation.requestId === waiting?.id ? waiting : undefined
 
   const plan = (selection: Selection) => api<Review>(path + 'plan', 'POST', { selection })
   const reviewSwitch = async (before: Review, chosen: Set<string>, id: string, change?: { appId: string; runtime: string }) => {
@@ -86,13 +105,13 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
     }
   }
   const toggle = (id: string, runtime?: string) => run(async () => {
-    if (operation?.kind !== 'apply' || (waiting && !(runtime && waiting.apps.includes(id)))) return
-    const chosen = new Set(waiting?.apps ?? operation.review.plan.participants.filter(p => p.selected).map(p => p.id))
-    if (waiting?.coreWorktreeId) chosen.add(coreComponentId)
+    if (operation?.kind !== 'apply' || (retained && !(runtime && retained.apps.includes(id)))) return
+    const chosen = new Set(retained?.apps ?? operation.review.plan.participants.filter(p => p.selected).map(p => p.id))
+    if (retained?.coreWorktreeId) chosen.add(coreComponentId)
     if (!runtime && chosen.has(id)) chosen.delete(id)
     else chosen.add(id)
     preview(chosen)
-    try { await reviewSwitch(operation.review, chosen, waiting?.id ?? requestId(), runtime ? { appId: id, runtime } : undefined) }
+    try { await reviewSwitch(operation.review, chosen, retained?.id ?? requestId(), runtime ? { appId: id, runtime } : undefined) }
     finally { preview(undefined) }
   })
   const prepare = () => run(async () => {
@@ -116,7 +135,7 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
     const chosen = new Set(waiting?.apps ?? participants.filter(p => p.kind === 'app' && p.selected).map(p => p.id))
     const core = participants.find(p => p.kind === 'core')
     if (waiting ? waiting.coreWorktreeId : core && !core.unavailable && boundCore(core.worktreeId)) chosen.add(coreComponentId)
-    const id = waiting?.id ?? requestId()
+    const id = waiting && !obsoletePreparation(waiting, review) ? waiting.id : requestId()
     if (!chosen.has(coreComponentId) && participants.every(p => p.kind !== 'app' || chosen.has(p.id))) {
       setOperation({ kind: 'apply', selection: initial, requestId: id, review })
     } else await reviewSwitch(review, chosen, id)
@@ -125,9 +144,10 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
     if (!operation) return
     try {
       if (operation.kind === 'apply') {
+        setApplying(true)
         await api(path + 'apply', 'POST', {
           requestId: operation.requestId, selection: operation.selection, planDigest: operation.review.planDigest,
-        })
+        }, AbortSignal.timeout(61 * 60_000))
       } else {
         if (!accept) return
         for (const command of operation.commands) {
@@ -137,7 +157,13 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
         }
       }
       setOperation(undefined)
-    } finally { refresh() }
+    } catch (error) {
+      if (operation.kind === 'apply') setOperation(undefined)
+      throw error
+    } finally {
+      setApplying(false)
+      refresh()
+    }
   })
 
   return <section>
@@ -145,7 +171,7 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
       Компоненты<span>{apps.size}</span>
     </h3>
     {[...apps.values()].map(app => {
-      const current = active.has(app.appId)
+      const current = active.has(app.appId) || selected.has(app.appId)
       const Icon = app.appId === coreComponentId ? Cpu : AppWindow
       return <div key={app.appId} className="workspace-app">
         {app.appId === 'haas.harness' ? <Logo className="size-[23px] rounded-md" />
@@ -162,20 +188,25 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
       </div>
     })}
     {!apps.size && <p className="text-xs text-muted">Добавьте репозиторий, чтобы подключить ядро или приложение.</p>}
-    {waiting && <p role="status" className={waiting.error ? 'text-danger' : 'text-muted'}>
-      {waiting.error || 'Переключение компонентов…'}
+    {pending ? <p role="status" className="flex items-center gap-2 text-muted">
+      <LoaderCircle className="shrink-0 motion-safe:animate-spin" /> Подготовка компонентов… Можно закрыть панель.
+    </p> : waiting && <p role="status" className={waiting.error ? 'text-danger' : 'text-muted'}>
+      {released(waiting) ? 'Подготовка прервалась до переключения. Проверьте компоненты и повторите попытку.'
+        : waiting.error || 'Переключение компонентов…'}
     </p>}
-    {(apps.size > 0 || live.length > 0) && <Button variant="outline" size="sm" className="workspace-switch" onClick={prepare}
-      disabled={busy || !!data.workspace.deleteRequestId || !!data.workspace.pendingAppId || data.activationsUnavailable}>
+    {(apps.size > selected.size || live.length > 0 || pending) && <Button variant="outline" size="sm" className="workspace-switch" onClick={prepare}
+      disabled={busy || pending || !!data.workspace.deleteRequestId || !!data.workspace.pendingAppId || data.activationsUnavailable}>
       {active.size && !waiting ? <RotateCcw /> : <ArrowRightLeft />}
-      {waiting ? 'Продолжить переключение' : active.size ? 'Вернуть все обратно' : 'Переключить компоненты'}
+      {pending ? 'Идёт подготовка' : waiting ? 'Продолжить переключение' : active.size ? 'Вернуть все обратно' : 'Переключить компоненты'}
     </Button>}
     {data.activationsUnavailable && <p className="text-caution">Состояние переключения недоступно</p>}
     {operation && <Modal title={operation.kind === 'apply' ? 'Переключить компоненты?' : 'Вернуть компоненты?'}
-      close={() => { if (!busy) setOperation(undefined) }}>
+      close={() => { if (!busy || applying) setOperation(undefined) }}>
       <div className="space-y-4 wrap-anywhere">
         {operation.kind === 'apply' ? <>
           <p>Рабочая область «{data.workspace.title}»</p>
+          {applying ? <p role="status" className="text-muted">Сборка может занять несколько минут. Окно можно закрыть.</p>
+            : obsoletePreparation(waiting, operation.review) && <p className="text-caution">Core изменился. После подтверждения начнётся новая попытка.</p>}
           <ul className="divide-y" aria-busy={busy}>
             {operation.review.plan.participants.filter(p => hasCore || p.kind !== 'core' || p.worktreeId || p.selected).map(p => {
               const core = p.kind === 'core'
@@ -183,7 +214,7 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
               const disabled = !!p.unavailable || (core && !!operation.coreDenied)
               return <li key={p.id} className="py-2">
                 <label className={cn('flex items-center gap-2 font-medium', disabled ? 'text-muted' : 'cursor-pointer')}>
-                  <Checkbox aria-label={name} checked={reviewing?.has(p.id) ?? p.selected} disabled={disabled || busy || !!waiting}
+                  <Checkbox aria-label={name} checked={reviewing?.has(p.id) ?? p.selected} disabled={disabled || busy || !!retained}
                     onCheckedChange={() => toggle(p.id)} />
                   {name}
                 </label>
@@ -191,7 +222,7 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
                   <Select aria-label={`Профиль запуска ${name}`} className="mt-2"
                     placeholder="Выберите профиль запуска" value={p.targetRuntime ?? ''}
                     options={p.availableRuntimes.map(value => ({ value, label: value }))}
-                    disabled={busy || (!!waiting && !waiting.apps.includes(p.id))}
+                    disabled={busy || (!!retained && !retained.apps.includes(p.id))}
                     onValueChange={runtime => toggle(p.id, runtime)} />}
                 {p.unavailable && (p.targetRuntime || (p.availableRuntimes?.length ?? 0) <= 1) &&
                   <p className="mt-1 text-xs text-caution">{p.unavailable}</p>}
@@ -218,10 +249,10 @@ export function WorkspaceSwitch({ data, refresh }: { data: Inspection; refresh: 
           </label>
         </>}
         <div className="flex justify-end gap-2">
-          <Button variant="outline" disabled={busy} onClick={() => setOperation(undefined)}>Отмена</Button>
-          <Button disabled={busy || (operation.kind === 'apply'
+          <Button variant="outline" disabled={busy && !applying} onClick={() => setOperation(undefined)}>{applying ? 'Свернуть' : 'Отмена'}</Button>
+          <Button disabled={busy || pending || (operation.kind === 'apply'
             ? !operation.review.plan.participants.some(p => p.selected)
-              || waiting?.apps.some(id => !operation.review.plan.participants.some(p => p.id === id && p.selected))
+              || retained?.apps.some(id => !operation.review.plan.participants.some(p => p.id === id && p.selected))
             : !accept)}
             onClick={submit}>{operation.kind === 'apply' ? 'Переключить' : 'Вернуть'}</Button>
         </div>

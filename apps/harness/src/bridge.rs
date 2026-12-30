@@ -69,6 +69,20 @@ impl Bridge {
         .await
     }
 
+    // Core performs the builds before replying to apply. Keep the ordinary
+    // request deadline for inventory, review and status calls.
+    pub async fn apply_activation(&self, token: &str, core: &str, body: &Value) -> Result<()> {
+        let path = format!("/workspace-inspection/{core}/activation/apply");
+        decode(
+            self.internal(Method::POST, &path)
+                .header("X-Hosty-User-Token", token)
+                .timeout(Duration::from_secs(60 * 60)),
+            Some(body),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn identity(
         &self,
         token: &str,
@@ -244,6 +258,9 @@ async fn checked(res: reqwest::Response) -> Result<Vec<u8>> {
                         | "dev_review_stale",
                     ) => {
                         "После проверки изменились исходники или настройки. Закройте окно и заново выберите компоненты."
+                    }
+                    Some("activation_core_changed") => {
+                        "Core перезапустился. Обновите сведения об области и заново проверьте компоненты."
                     }
                     Some("activation_core_source_busy") => {
                         "Ядро занято. Дождитесь завершения работы агентов и операций Git или снимите галочку Hosty Core."
