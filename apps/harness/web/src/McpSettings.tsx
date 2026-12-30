@@ -101,10 +101,10 @@ function Workflows({ catalog, targets, refresh }: { catalog: Catalog; targets: T
       return <div key={target.id}>
         <label className="flex items-center gap-2 font-medium">
           <Checkbox checked={access.enabled} onCheckedChange={checked => change({ ...access, rules, enabled: checked === true })} />
-          {profiles ? 'Разрешить создание профилей через MCP' : 'Разрешить делегирование'}
+          {profiles ? 'Разрешить управление профилями через MCP' : 'Разрешить делегирование'}
         </label>
         <small className="mt-1">{profiles
-          ? 'Новые профили доступны только вам. Разрешить агентам запускать профиль можно вручную в его настройках.'
+          ? 'Новые профили доступны только вам. Редактирование и запуск разрешаются отдельно в настройках каждого профиля.'
           : 'Доступ к другим профилям настраивается отдельно в Harness.'}</small>
         {replaced && <small className="text-caution">Установка изменилась. Проверьте доступ перед включением.</small>}
         {access.enabled && (target.tools ?? []).map(item => <div key={item.name} className="mcp-tool">

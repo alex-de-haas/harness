@@ -31,9 +31,10 @@ pub(super) async fn list(app: &App, owner: &str, input: &Value) -> Result<Value>
         .transpose()?;
     let mut tx = app.db.begin().await?;
     let directory = directory_revision(&mut tx, owner).await?;
-    // Private profiles affect the revision, but never appear in chat discovery.
+    // Launch alone allows discovery, never access to instructions or skills.
     let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT id,data FROM profiles WHERE owner=? AND json_type(data,'$.mcpLaunch')='true'
+        "SELECT id,data FROM profiles WHERE owner=?
+         AND (json_type(data,'$.mcpLaunch')='true' OR json_type(data,'$.mcpEdit')='true')
          AND (? IS NULL OR id=?) ORDER BY rowid LIMIT 501",
     )
     .bind(owner)
@@ -41,18 +42,35 @@ pub(super) async fn list(app: &App, owner: &str, input: &Value) -> Result<Value>
     .bind(selected)
     .fetch_all(&mut *tx)
     .await?;
-    tx.commit().await?;
     let mut profiles = Vec::new();
     for (id, raw) in rows.iter().take(500) {
         let p = read_json(raw)?;
-        profiles
-            .push(json!({"id":id,"name":p["name"],"model":p["model"],"revision":revision(raw)}));
+        if selected.is_some() && p["mcpEdit"] == true {
+            profiles.push(detail(&mut tx, owner, &p, raw).await?);
+        } else {
+            profiles.push(json!({"id":id,"name":p["name"],"model":p["model"],
+                "revision":revision(raw),"editable":p["mcpEdit"] == true}));
+        }
     }
+    tx.commit().await?;
     if selected.is_some() {
         let profile = profiles.pop().ok_or_else(missing)?;
         return Ok(json!({"directoryRevision":directory,"profile":profile}));
     }
     Ok(json!({"directoryRevision":directory,"profiles":profiles,"truncated":rows.len()>500}))
+}
+
+async fn detail(db: &mut SqliteConnection, owner: &str, p: &Value, raw: &str) -> Result<Value> {
+    // A profile grant does not grant discovery of the underlying account.
+    let connection = api::field(p, "connectionId", 128)?;
+    let direct = grant(db, owner, connection).await?;
+    Ok(json!({
+        "id":p["id"], "name":p["name"], "revision":revision(raw), "editable":true,
+        "description":p["description"].as_str().unwrap_or_default(),
+        "instructions":p["instructions"], "skillIds":tools::skill_ids(p)?,
+        "connectionId":direct.map(|_| connection), "model":p["model"],
+        "reasoningEffort":p["effort"], "mcpLaunch":p["mcpLaunch"] == true
+    }))
 }
 
 pub(super) async fn options(app: &App, actor: &Actor, input: &Value) -> Result<Value> {
@@ -93,13 +111,94 @@ pub(super) async fn skills(app: &App, input: &Value) -> Result<Value> {
     Ok(json!({"skills":skills,"truncated":available.len()>skills.len()}))
 }
 
-// Separate from browser input. Reject consent fields (even false), owner, IDs,
-// and any future UI-only settings at both levels of the workflow request.
+// The signed envelope also includes agent identity. Both input types are closed
+// so the caller cannot supply consent, ownership or future UI-only settings.
+#[derive(Deserialize)]
+#[serde(tag = "action", content = "input")]
+enum Save {
+    #[serde(rename = "profile-create")]
+    Create(Create),
+    #[serde(rename = "profile-edit")]
+    Edit(Edit),
+}
+
+impl Save {
+    fn selects_provider(&self) -> bool {
+        match self {
+            Self::Create(_) => true,
+            Self::Edit(edit) => ["connectionId", "model", "reasoningEffort"]
+                .iter()
+                .any(|key| edit.changes.contains_key(*key)),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Create {
     expected_revision: i64,
     profile: Draft,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Edit {
+    profile_id: String,
+    expected_revision: i64,
+    changes: serde_json::Map<String, Value>,
+}
+
+impl Edit {
+    async fn apply(self, app: &App, owner: &str) -> Result<Value> {
+        if self.changes.is_empty() || Uuid::parse_str(&self.profile_id).is_err() {
+            return Err(bad());
+        }
+        for (key, value) in &self.changes {
+            let valid = match key.as_str() {
+                "name" => value
+                    .as_str()
+                    .is_some_and(|s| s.encode_utf16().count() <= 100),
+                "instructions" => value
+                    .as_str()
+                    .is_some_and(|s| s.encode_utf16().count() <= 8000),
+                "model" => value
+                    .as_str()
+                    .is_some_and(|s| s.encode_utf16().count() <= 256),
+                "description" | "connectionId" | "reasoningEffort" | "skillIds" => true,
+                _ => false,
+            };
+            if !valid {
+                return Err(bad());
+            }
+        }
+        let mut tx = app.db.begin().await?;
+        check_revision(&mut tx, owner, self.expected_revision).await?;
+        let raw: String = sqlx::query_scalar(
+            "SELECT data FROM profiles WHERE owner=? AND id=? AND json_type(data,'$.mcpEdit')='true'",
+        )
+        .bind(owner)
+        .bind(&self.profile_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(missing)?;
+        tx.commit().await?;
+        let original = read_json(&raw)?;
+        let mut profile = original.clone();
+        for (key, value) in self.changes {
+            let field = if key == "reasoningEffort" {
+                "effort"
+            } else {
+                &key
+            };
+            profile[field] = value;
+        }
+        let mut profile = api::profile(profile, &self.profile_id)?;
+        // Launch consent covers the configuration reviewed by the owner.
+        if profile != original {
+            profile["mcpLaunch"] = json!(false);
+        }
+        Ok(profile)
+    }
 }
 
 #[derive(Deserialize)]
@@ -156,39 +255,58 @@ impl Draft {
     }
 }
 
-async fn grant(db: &mut SqliteConnection, owner: &str, connection: &str) -> Result<String> {
-    sqlx::query_scalar(
+async fn grant(db: &mut SqliteConnection, owner: &str, connection: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
         "SELECT revision FROM external_connection_access WHERE owner=? AND connection_id=?",
     )
     .bind(owner)
     .bind(connection)
     .fetch_optional(db)
-    .await?
-    .ok_or_else(auth::denied)
+    .await?)
 }
 
-pub(super) async fn create(app: &App, actor: &Actor, job: &str, input: &Value) -> Result<Value> {
-    let request: Create = serde_json::from_value(input.clone()).map_err(|_| bad())?;
-    if request.expected_revision < 0 {
+async fn check_revision(db: &mut SqliteConnection, owner: &str, expected: i64) -> Result<()> {
+    if expected < 0 {
         return Err(bad());
     }
+    if directory_revision(db, owner).await? != expected {
+        return Err(conflict(
+            "Список профилей изменился. Повторите profile_list.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn save(app: &App, actor: &Actor, job: &str, body: &Value) -> Result<Value> {
+    let request: Save = serde_json::from_value(body.clone()).map_err(|_| bad())?;
     let owner = &actor.user;
     let raw: String = sqlx::query_scalar("SELECT selection FROM jobs WHERE id=?")
         .bind(job)
         .fetch_one(&app.db)
         .await?;
     let current = read_json(&raw)?;
-    let profile = request.profile.build(&current)?;
+    let creating = matches!(request, Save::Create(_));
+    let selects_provider = request.selects_provider();
+    let (expected, profile) = match request {
+        Save::Create(create) => (create.expected_revision, create.profile.build(&current)?),
+        Save::Edit(edit) => (edit.expected_revision, edit.apply(app, owner).await?),
+    };
     let connection = api::field(&profile, "connectionId", 128)?;
-    // Reusing this turn's selection grants no new access to its connection.
-    // Other connections need the owner's direct approval on both sides of discovery.
-    let approval = if current["connectionId"] == connection {
+    // Text and skill edits leave the saved account untouched, even when it
+    // is offline or hidden. A new selection follows the same rules as creation.
+    let approval = if !selects_provider || current["connectionId"] == connection {
         None
     } else {
         let mut db = app.db.acquire().await?;
-        Some(grant(&mut db, owner, connection).await?)
+        Some(
+            grant(&mut db, owner, connection)
+                .await?
+                .ok_or_else(auth::denied)?,
+        )
     };
-    providers::resolve(app, actor, &profile).await?;
+    if selects_provider {
+        providers::resolve(app, actor, &profile).await?;
+    }
     tools::platform::validate_skills(app, &profile["skillIds"]).await?;
 
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -201,25 +319,41 @@ pub(super) async fn create(app: &App, actor: &Actor, job: &str, input: &Value) -
         owner,
         &installation().ok_or_else(auth::denied)?,
         &read_json(&workflow)?,
-        "profile_create",
+        if creating {
+            "profile_create"
+        } else {
+            "profile_edit"
+        },
     )
     .await?;
-    if let Some(previous) = approval
-        && grant(&mut tx, owner, connection).await? != previous
-    {
+    if approval.is_some() && grant(&mut tx, owner, connection).await? != approval {
         return Err(auth::denied());
     }
-    if directory_revision(&mut tx, owner).await? != request.expected_revision {
-        return Err(conflict(
-            "Список профилей изменился. Повторите profile_list.",
-        ));
-    }
-    sqlx::query("INSERT INTO profiles(id,owner,data) VALUES(?,?,?)")
-        .bind(api::field(&profile, "id", 36)?)
+    check_revision(&mut tx, owner, expected).await?;
+    let profile_id = api::field(&profile, "id", 36)?;
+    let raw = profile.to_string();
+    let profile = if creating {
+        sqlx::query("INSERT INTO profiles(id,owner,data) VALUES(?,?,?)")
+            .bind(profile_id)
+            .bind(owner)
+            .bind(raw)
+            .execute(&mut *tx)
+            .await?;
+        profile
+    } else {
+        let result = sqlx::query(
+            "UPDATE profiles SET data=? WHERE owner=? AND id=? AND json_type(data,'$.mcpEdit')='true'",
+        )
+        .bind(&raw)
         .bind(owner)
-        .bind(profile.to_string())
+        .bind(profile_id)
         .execute(&mut *tx)
         .await?;
+        if result.rows_affected() != 1 {
+            return Err(missing());
+        }
+        detail(&mut tx, owner, &profile, &raw).await?
+    };
     let directory = directory_revision(&mut tx, owner).await?;
     tx.commit().await?;
     Ok(json!({"directoryRevision":directory, "profile":profile}))

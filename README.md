@@ -90,15 +90,18 @@ Each new run uses the approved names for available sources within the provider l
 
 When Core explicitly rejects a stale MCP grant before dispatch (`403 mcp_access_denied`), the provider can refresh it once for the same call. The target, catalog and reviewed tool rule must still match. Newly enabled tools remain unavailable to the running turn. An approval is valid for one invocation only. A failed Core read returns an error to the agent. Loss of a write response still pauses the queue for inspection.
 
-### Create a profile from chat
+### Create or edit a profile from chat
 
-Harness 0.22.0 adds **Настройки → Инструменты MCP → Разрешить создание профилей через MCP**. Enable it and choose **Сохранить в Harness**. The four tools initially ask for confirmation. They become available on the next operator turn with a provider supporting `workflow.profile-management` and Core approval of `session.profile-management`. Delegation and externally launched sessions do not grant these tools.
+In Harness 0.28.0, enable **Настройки → Инструменты MCP → Разрешить управление профилями через MCP** and choose **Сохранить в Harness**. Each tool initially asks for confirmation, including `profile_edit` after an upgrade. The tools become available on the next operator turn with a provider supporting `workflow.profile-management` and Core approval of `session.profile-management`. Delegation and externally launched sessions do not grant these tools.
 
-1. Read `profile_list` for the current `directoryRevision`. It lists only profiles already approved for agent launches.
-2. Omit the connection and model to reuse the current turn's selection. To select a different connection, use `profile_options` for approved direct connections, then pass its `connectionId` to see models and efforts. Use `skill_list` for installed skill IDs.
-3. Call `profile_create` with that revision and a new profile. For example, with a directory revision of 3, send `{"input":{"expectedRevision":3,"profile":{"name":"Reviewer","instructions":"Check changes for regressions."}}}`. Optional fields include `description`, `connectionId`, `model`, `reasoningEffort` and `skillIds`. A stale revision prevents the write. After a lost response check the owner's profile list in Settings before retrying.
+To allow edits, open a profile in Settings, check **Разрешить агентам читать и редактировать профиль через MCP** and save. This allows access to its instructions and skills. Existing and newly created profiles start with editing disabled. Launch access is separate. Only the owner can grant either permission in Settings. After an agent changes a profile, review it and re-enable **Разрешить агентам запускать этот профиль через MCP** if needed.
 
-The new profile belongs to the signed-in user and starts with `mcpLaunch: false`. Requests containing a launch flag or an existing ID are rejected. Only the owner can allow launches and delegation by opening the profile in Settings, checking **Разрешить агентам запускать этот профиль через MCP** and saving it.
+1. Read `profile_list` for the current `directoryRevision` and summaries of profiles approved for editing or launch. For an edit, pass the selected `profileId` to `profile_list` to read its configuration. Launch-only profiles return a summary with `editable: false`.
+2. Use `profile_options` to find approved direct connections and pass a `connectionId` to see models and efforts. A hidden connection ID appears as `null` in profile details. Use `skill_list` for installed skill IDs.
+3. To create a private profile using this turn's connection and model, call `profile_create` with e.g. `{"input":{"expectedRevision":3,"profile":{"name":"Reviewer","instructions":"Check changes for regressions."}}}`.
+4. To update a profile, call `profile_edit` with e.g. `{"input":{"profileId":"<id from profile_list>","expectedRevision":4,"changes":{"description":"Reviews pull requests"}}}`. Supply only the fields to change. You can set `name`, `description`, `instructions`, `connectionId`, `model`, `reasoningEffort` and `skillIds`. Use `null` to clear the effort and `[]` to clear optional skills. Leave the connection and model out to keep the saved selection.
+
+Both writes require the latest directory revision. After a conflict or a lost response, check the saved values in `profile_list` or Settings before retrying.
 
 ### Workspace progress
 

@@ -250,7 +250,7 @@ function Harness({ user, logout }: { user: string; logout: () => void }) {
   const pinTitle = 'Закреплённые сообщения · ' + pinCount
 
   const openSettings = (section = '') => {
-    // A profile may have been created by the current chat.
+    // A chat may have created or edited a profile.
     profiles.refresh()
     visit('profiles', section)
   }

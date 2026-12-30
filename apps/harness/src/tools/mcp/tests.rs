@@ -72,10 +72,12 @@ fn profile_workflow_requires_its_own_opt_in_and_matching_capabilities() {
             "profile_list",
             "profile_options",
             "skill_list",
-            "profile_create"
+            "profile_create",
+            "profile_edit"
         ])
     );
     assert_eq!(only["policy"]["tools"]["profile_create"]["mode"], "ask");
+    assert_eq!(only["policy"]["tools"]["profile_edit"]["mode"], "ask");
     assert!(workflow_supported(&only, &profiles["capabilities"]));
     let mixed = workflow_selection(&policy, "test", None).expect("mixed selection");
     assert!(!workflow_supported(&mixed, &profiles["capabilities"]));
@@ -86,6 +88,7 @@ fn profile_workflow_requires_its_own_opt_in_and_matching_capabilities() {
     let legacy = json!({"capabilities":["workflow.subagents"]});
     let old = workflow_selection(&policy, "test", Some(&legacy)).expect("delegation still works");
     assert!(old["policy"]["tools"]["profile_create"].is_null());
+    assert!(old["policy"]["tools"]["profile_edit"].is_null());
     assert!(workflow_selection(&policy, "other", None).is_none());
 }
 

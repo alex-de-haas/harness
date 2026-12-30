@@ -283,8 +283,8 @@ async fn workflow(app: &App, chat: &str, headers: &HeaderMap, bytes: &[u8]) -> R
         Some("profile-list") => profiles::list(app, &actor.user, input).await,
         Some("profile-options") => profiles::options(app, &actor, input).await,
         Some("skill-list") => profiles::skills(app, input).await,
-        Some("profile-create") => {
-            profiles::create(app, &actor, api::field(&body["agent"], "runId", 36)?, input).await
+        Some("profile-create" | "profile-edit") => {
+            profiles::save(app, &actor, api::field(&body["agent"], "runId", 36)?, &body).await
         }
         Some("subagent-profiles") => profiles(app, &actor.user).await,
         Some("subagent-spawn") => {
