@@ -519,7 +519,8 @@ fn platform() -> Router {
     .route("/workspace-inspection/{id}/worktrees/{tree}",get(async ||Json(json!({"id":tree_id(),"workspaceId":core_id(),
         "pullRequests":[{"url":"https://github.com/org/repo/pull/42","historical":true,"observation":{"state":"merged"}}]}))))
     .route("/workspace-inspection/{id}/previews",get(async ||Json(json!({"environments":[{"id":"env","revision":8}],"applications":{}}))))
-    .route("/workspace-inspection/{id}/activation/list",post(async ||Json(json!([{"id":"active","apps":["example.app"],"authority":{"omit":true}}]))))
+    .route("/workspace-inspection/{id}/activation/list",post(async ||Json(json!([{"id":"active","apps":["example.app"],"authority":{"omit":true},
+        "preparationReleased":false,"coreInstance":"instance","coreSourceRevision":"rev"}]))))
     .route("/workspace-inspection/{id}/environments/env/stop",post(async |Json(v):Json<Value>|{
         assert_eq!(v["expectedRevision"],8);Json(json!({"state":"stopped"}))
     }))
@@ -1177,13 +1178,85 @@ async fn local_cleanup_rechecks_core_and_fails_closed_on_ambiguous_results() {
 }
 
 #[tokio::test]
+async fn disconnected_activation_keeps_preparing_and_rejects_duplicate_apply() {
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let entered = started.clone();
+    let release = finish.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let routes = platform().route(
+        "/workspace-inspection/{id}/activation/apply",
+        post(async move |Json(cmd): Json<Value>| {
+            assert_eq!(cmd["planDigest"], "review");
+            count.fetch_add(1, Ordering::SeqCst);
+            entered.notify_one();
+            release.notified().await;
+            Json(json!({"authority":"private"}))
+        }),
+    );
+    let (f, path, _) = linked_area(routes).await;
+    let apply = format!("{path}/activation/apply");
+    let cmd = json!({"requestId":id(),"planDigest":"review","selection":{"coreSelected":false}});
+    tokio::select! {
+        _ = f.post(&apply, "owner", &cmd, StatusCode::OK) => panic!("Core has not replied"),
+        _ = started.notified() => {}
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("Core did not receive apply"),
+    }
+    let detail = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(detail["activationPending"], true);
+    let other = format!("{}-other", path.trim_start_matches("/api/workspaces/"));
+    let _other = tokio::time::timeout(Duration::from_secs(2), f.app.views.writer(&other))
+        .await
+        .expect("a build must not block an unrelated workspace");
+    f.post(&apply, "owner", &cmd, StatusCode::CONFLICT).await;
+    finish.notify_one();
+    let _guard = f
+        .app
+        .views
+        .writer(path.trim_start_matches("/api/workspaces/"))
+        .await;
+    let detail = f.get(&path, "owner", StatusCode::OK).await;
+    assert_eq!(detail["activationPending"], false);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn rejected_apply_releases_the_panel_for_another_review() {
+    let routes = platform().route(
+        "/workspace-inspection/{id}/activation/apply",
+        post(async || {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"code":"activation_core_changed","message":"private"})),
+            )
+        }),
+    );
+    let (f, path, _) = linked_area(routes).await;
+    let apply = format!("{path}/activation/apply");
+    let cmd = json!({"requestId":id(),"planDigest":"review","selection":{"coreSelected":false}});
+    for _ in 0..2 {
+        let error = f.post(&apply, "owner", &cmd, StatusCode::CONFLICT).await;
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("Core перезапустился")
+        );
+        let view = f.get(&path, "owner", StatusCode::OK).await;
+        assert_eq!(view["activationPending"], false);
+    }
+}
+
+#[tokio::test]
 async fn real_worktree_revisions_and_recoverable_cleanup() {
     let (f, path, chat) = linked_area(platform()).await;
     let details = f.get(&path, "owner", StatusCode::OK).await;
     assert_eq!(details["detail"]["id"], core_id());
     assert_eq!(
         details["activations"][0],
-        json!({"id":"active","apps":["example.app"]})
+        json!({"id":"active","apps":["example.app"],"preparationReleased":false,
+            "coreInstance":"instance","coreSourceRevision":"rev"})
     );
     f.post(
         &format!("{path}/environments"),

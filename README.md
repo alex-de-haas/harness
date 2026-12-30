@@ -76,6 +76,8 @@ A repository can be the only component. The agent receives its working directory
 
 Adding Core retains the running versions. A test environment uses the selected checkout's Core project. Live activation is a separate decision. If an app shares the repository, the inspector distinguishes the explicit Core binding from a possible activation candidate.
 
+After you confirm a switch, Harness keeps the preparation running if you close the panel or disconnect. Reopen the workspace to check progress. If Core released a failed preparation and has since restarted or changed source, Harness asks you to review the components again before starting a new request. An application already selected in Dashboard appears in its workspace. Use Dashboard to return individually selected applications to their packages.
+
 ### MCP access
 
 Review the updated `prepare_workspace` and `list_workspaces` definitions after upgrading Core. For Core source, agents send `target: {"kind":"core"}` and omit `appId`. The short query `{"summary":true,"hasCore":true}` finds bound worktrees without inspecting Git.

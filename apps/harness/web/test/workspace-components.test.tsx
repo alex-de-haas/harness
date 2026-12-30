@@ -129,7 +129,7 @@ function review({ denied = false, pending, separateBinding = false, changeSource
     const { coreSelected, apps: choices = [] } = body.selection
     if (coreSelected && denied) return Response.json({}, { status: 403 })
     return Response.json({
-      plan: { participants: [
+      plan: { coreInstance: 'current', coreSourceRevision: 'rev', participants: [
         ...apps.map(({ id, name }) => ({ id, name, kind: 'app',
           selected: !choices.some((p: { appId: string; selected: boolean }) => p.appId === id && !p.selected) })),
         { id: 'hosty:core', name: 'Core', worktreeId: changeSource && coreSelected ? 'other' : 't', kind: 'core', selected: coreSelected },
@@ -264,4 +264,78 @@ it('does not reselect Core or other apps when resuming an app-only switch', asyn
   await waitFor(() => expect(calls).toHaveLength(3))
   expect(calls[2].body).toEqual({ requestId: 'existing', planDigest: 'digest-2',
     selection: { coreSelected: false, apps: [{ appId: 'editor', selected: false }] } })
+})
+
+it.each([
+  ['previous', 'rev', true, true],
+  ['current', 'old', true, true],
+  ['current', 'rev', true, false],
+  ['previous', 'rev', false, false],
+] as const)('checks retained preparation %s/%s released=%s before replacing its ID', async (coreInstance, coreSourceRevision, preparationReleased, replace) => {
+  const calls = review({ pending: { phase: 'preparing', id: 'existing', apps: ['stats'],
+    coreInstance, coreSourceRevision, preparationReleased } })
+  await screen.findByText('План 2')
+  expect(calls.every(c => c.path.endsWith('/plan'))).toBe(true)
+  expect(!!screen.queryByText(/начнётся новая попытка/)).toBe(replace)
+  expect(disabled(checkbox('Статистика'))).toBe(!replace)
+  fireEvent.click(button('Переключить'))
+  await waitFor(() => expect(calls).toHaveLength(3))
+  expect(calls[2].body).toEqual({
+    requestId: replace ? expect.any(String) : 'existing', planDigest: 'digest-2',
+    selection: { coreSelected: false, apps: [{ appId: 'editor', selected: false }] },
+  })
+  expect(calls[2].body.requestId !== 'existing').toBe(replace)
+})
+
+function movieStudio(): Inspection {
+  return {
+    workspace: { id: 'movie', title: 'Киностудия', pinned: false, completed: false, updatedAt: '' },
+    applications: {}, environments: [], activations: [{
+      phase: 'preparing', id: 'old', apps: ['studio'], coreInstance: 'old',
+      preparationReleased: true, error: 'Preparation failed',
+    }],
+    detail: { worktrees: [{ id: 't', repository: 'acme/repo', branch: 'feat',
+      apps: [{ appId: 'studio', name: 'Movie Studio', installed: true }], pullRequests: [] }] },
+  }
+}
+
+it('keeps the approved build alive past the ordinary browser timeout and lets the user collapse it', async () => {
+  const data = movieStudio()
+  const refresh = vi.fn()
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+    plan: { coreInstance: 'new', participants: [{ id: 'studio', name: 'Movie Studio', kind: 'app', selected: true }] },
+    planDigest: 'new-digest', consequences: [],
+  })).mockReturnValueOnce(pending)
+  vi.stubGlobal('fetch', fetch)
+  render(<WorkspaceSwitch data={data} refresh={refresh} />)
+  fireEvent.click(button('Продолжить переключение'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Переключить' }))
+  expect(timeout.mock.calls.at(-1)?.[0]).toBeGreaterThan(90_000)
+  timeout.mockRestore()
+  expect(JSON.parse(fetch.mock.calls[1][1].body).requestId).not.toBe('old')
+  fireEvent.click(button('Свернуть'))
+  expect(disabled(button('Идёт подготовка'))).toBe(true)
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(false)
+  finish(Response.json({ ok: true }))
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('recovers in-flight progress and prefers the actual app selection over a released preparation', () => {
+  const data = movieStudio()
+  const { rerender } = render(<WorkspaceSwitch data={{ ...data, activationPending: true }} refresh={vi.fn()} />)
+  expect(disabled(button('Идёт подготовка'))).toBe(true)
+  expect(screen.queryByText('Preparation failed')).toBeNull()
+  data.detail!.worktrees[0].consumers = [{ kind: 'source-selection', reference: 'studio' }]
+  rerender(<WorkspaceSwitch data={data} refresh={vi.fn()} />)
+  expect(screen.getByText('Эта область')).toBeTruthy()
+  expect(screen.queryByText('Продолжить переключение')).toBeNull()
+  expect(screen.queryByText('Вернуть все обратно')).toBeNull()
+  data.activations.push({ id: 'active', phase: 'active', apps: ['studio'] })
+  rerender(<WorkspaceSwitch data={data} refresh={vi.fn()} />)
+  fireEvent.click(button('Вернуть все обратно'))
+  expect(screen.getByText('Вернуть компоненты?')).toBeTruthy()
 })

@@ -31,6 +31,7 @@ export type Tree = {
   repository: string
   branch: string
   apps: { appId: string; name: string; installed: boolean }[]
+  consumers?: { kind: string; reference: string }[]
   sessionChanges?: { path: string; status: string; lineStats?: Stats }[]
   observation?: {
     error?: string; conflict?: boolean
@@ -47,12 +48,14 @@ export type Environment = {
 }
 export type Activation = {
   id: string; apps: string[]; phase: string; returnedApps?: string[]
+  preparationReleased?: boolean; coreInstance?: string; coreSourceRevision?: string
   coreWorktreeId?: string; coreProject?: string; coreReturned?: boolean; coreSupersededBy?: string; error?: string
 }
 export type Inspection = {
   workspace: Workspace
   previewsUnavailable?: boolean
   activationsUnavailable?: boolean
+  activationPending?: boolean
   detail?: { worktrees: Tree[] }
   environments: Environment[]
   applications: Record<string, {
